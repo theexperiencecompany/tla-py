@@ -13,6 +13,8 @@ from tla_py.translate import MODULE_NAME
 WORKERS_ENVIRONMENT_VARIABLE = "TLA_PY_WORKERS"
 # TLC's parallel search stops scaling on these models past about this many threads.
 MAX_WORKERS = 8
+# A model one worker checks in this long never pays for starting a second JVM.
+RACE_AFTER_SECONDS = 2.0
 PASSED_LINE = "Model checking completed. No error has been found."
 # Lines TLC prints as it moves from one phase to the next, in order.
 PHASE_MARKERS = (
@@ -40,14 +42,14 @@ def search(java: str, directory: Path) -> tuple[str, dict[str, float]]:
     One worker searches breadth-first, so its counterexample is a shortest one and its state count
     at a bound is exact. Several workers finish a passing search sooner but may find a longer trace
     first. Both run at once: a pass from the parallel run is the answer, anything else is the
-    single worker's.
+    single worker's. The parallel run starts only once the single one has run RACE_AFTER_SECONDS.
     """
     workers = search_workers()
     single = _Run(_command(java, directory, 1))
-    if workers == 1:
-        return single.wait()
     finished: queue.Queue[_Run] = queue.Queue()
     single.notify(finished)
+    if workers == 1 or _exits_within(finished, RACE_AFTER_SECONDS):
+        return single.wait()
     parallel = _Run(_command(java, directory, workers))
     parallel.notify(finished)
     first = finished.get()
@@ -56,6 +58,14 @@ def search(java: str, directory: Path) -> tuple[str, dict[str, float]]:
         return parallel.wait()
     parallel.kill()
     return single.wait()
+
+
+def _exits_within(finished: "queue.Queue[_Run]", seconds: float) -> bool:
+    try:
+        finished.get(timeout=seconds)
+    except queue.Empty:
+        return False
+    return True
 
 
 def _command(java: str, directory: Path, workers: int) -> list[str]:

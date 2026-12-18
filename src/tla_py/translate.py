@@ -441,6 +441,17 @@ class _Translator:
     def _invariants(self, variables: list[str], lines: list[str]) -> list[str]:
         names = []
         for prop in self.model.properties:
+            names.append(f"Inv_{prop.name}")
+            returned = self._returned_expression(self.functions[prop.name])
+            if returned is not None:
+                value = self._fresh("v")
+                lines += [
+                    f"Inv_{prop.name} ==",
+                    f"  LET {value} == {returned} IN",
+                    f'  /\\ IsExc({value}) => ThrowCheck([ctl |-> "raise", exc |-> {value}], "{prop.name}")',
+                    f'  /\\ ~(~IsExc({value}) /\\ {value}.t = "bool" /\\ ~{value}.v)',
+                ]
+                continue
             call = f"F_{prop.name}(Env_{prop.name}({', '.join(self._state_args())}))"
             lines += [
                 f"Inv_{prop.name} ==",
@@ -449,8 +460,28 @@ class _Translator:
                 f'  /\\ Assert({_record(variables, "r.")} = {STATE}, "tla-py-gap: {prop.name} changed state")',
                 '  /\\ ~(r.ctl # "raise" /\\ r.ret.t = "bool" /\\ ~r.ret.v)',
             ]
-            names.append(f"Inv_{prop.name}")
         return names
+
+    def _returned_expression(self, function: _Function) -> str | None:
+        """The TLA+ of a body that is one return of an expression over state, evaluated on the state itself.
+
+        Such a property needs no env: it binds no local, so it can't change state or read an unbound
+        name. None for any other body, and for comprehensions, whose operators extend an env.
+        """
+        statements = [
+            statement
+            for statement in function.node.body
+            if not (isinstance(statement, ast.Global | ast.Pass) or _is_docstring(statement))
+        ]
+        if len(statements) != 1 or not isinstance(statements[0], ast.Return) or statements[0].value is None:
+            return None
+        value = statements[0].value
+        for sub in ast.walk(value):
+            if isinstance(sub, ast.comprehension | ast.Lambda | ast.NamedExpr):
+                return None
+            if isinstance(sub, ast.Name) and sub.id in function.locals:
+                return None
+        return self._expr(value, function, STATE, {})
 
     def _state_args(self) -> list[str]:
         return [STATE] if self.state else []
@@ -584,6 +615,9 @@ class _Translator:
         first = self._statement(statements[0], function, env, renames)
         if len(statements) == 1:
             return first
+        if first == env:
+            # A statement that does nothing (pass, global, a docstring) needs no binding: a block starts normal.
+            return self._block(statements[1:], function, env, renames)
         after = self._fresh("e")
         rest = self._block(statements[1:], function, after, renames)
         return f'(LET {after} == {first} IN IF {after}.ctl # "normal" THEN {after} ELSE {rest})'
@@ -803,6 +837,8 @@ class _Translator:
         """Read root[k1]...[kn], let change() replace it, and write each level back."""
         field_name = self._field(root, function, renames, line=None)
         root_value = f"{env}.{field_name}"
+        if field_name.startswith("g_"):
+            self.plain_reads.add(root_value)
         key_expressions = [self._expr(key, function, env, renames) for key in keys]
 
         def descend(container: str, remaining: list[str], containers: list[str], key_values: list[str]) -> str:

@@ -92,3 +92,12 @@ def test_unfingerprintable_constant_is_untracked_not_a_crash():
     assert "QUEUE" in model.state_names
     result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=10_000)
     assert result.outcome is Outcome.INVARIANT
+
+
+def test_relative_imports_keyword_only_and_non_function_exports():
+    model = load_model(MODELS / "pkg" / "relative.py")
+    assert {name for name, reason in model.skipped if "plain function" in reason} == {"exported_text"}
+    result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=10_000)
+    assert result.outcome is Outcome.EXCEPTION
+    assert "AssertionError" in result.message
+    assert any("keyword_only(amount=" in label for label in labels(result))

@@ -59,13 +59,10 @@ def list_values(hint: object) -> list[object]:
 
 
 def _dedupe(values: Iterable[object]) -> list[object]:
-    """Drop repeats by type and value, so True and 1 both stay."""
-    seen: set[tuple[type, object]] = set()
-    kept = []
+    """Drop repeats by type and value, so True and 1 both stay; values need not be hashable."""
+    kept: list[object] = []
     for value in values:
-        key = (type(value), value)
-        if key not in seen:
-            seen.add(key)
+        if not any(type(value) is type(other) and value == other for other in kept):
             kept.append(value)
     return kept
 

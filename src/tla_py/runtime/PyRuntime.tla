@@ -1,0 +1,412 @@
+---------------------------- MODULE PyRuntime ----------------------------
+(* Python values and operations in TLA+. Every Python value is a record    *)
+(* tagged with its type in field t, so TLC never compares values of        *)
+(* different kinds. An operation returns a value or an exception record;  *)
+(* generated code checks IsExc after each one, in Python's eval order.    *)
+EXTENDS Integers, Sequences, FiniteSets, TLC
+
+PyInt(n) == [t |-> "int", v |-> n]
+PyBool(b) == [t |-> "bool", v |-> b]
+PyStr(s) == [t |-> "str", v |-> s]
+PyNone == [t |-> "none"]
+PyList(s) == [t |-> "list", v |-> s]
+PyTuple(s) == [t |-> "tuple", v |-> s]
+PyDict(ks, vs) == [t |-> "dict", k |-> ks, v |-> vs]
+PySet(s) == [t |-> "set", v |-> s]
+PyFrozenSet(s) == [t |-> "frozenset", v |-> s]
+Unbound == [t |-> "unbound"]
+MethodResult(c, r) == [t |-> "mres", c |-> c, r |-> r]
+
+Exc(cls, msg, user) == [t |-> "exc", cls |-> cls, msg |-> msg, user |-> user]
+Err(cls, msg) == Exc(cls, msg, FALSE)
+(* A construct tla-py can't model. It is never caught by except.           *)
+Gap(msg) == Exc("TlaPyGap", msg, FALSE)
+IsExc(x) == x.t = "exc"
+
+SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
+TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE x.t
+IsNum(x) == x.t \in {"int", "bool"}
+Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
+
+RECURSIVE Join(_)
+Join(s) == IF s = <<>> THEN "" ELSE IF Len(s) = 1 THEN Head(s) ELSE Head(s) \o ", " \o Join(Tail(s))
+
+RECURSIVE Repr(_)
+Repr(x) ==
+  CASE x.t = "int" -> ToString(x.v)
+    [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
+    [] x.t = "none" -> "None"
+    [] x.t = "str" -> "'" \o x.v \o "'"
+    [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
+    [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
+    [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
+    [] OTHER -> "<" \o x.t \o ">"
+
+ExcText(x) == IF x.t = "str" THEN x.v ELSE Repr(x)
+
+RECURSIVE Eq(_, _)
+Eq(a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN Num(a) = Num(b)
+  ELSE IF a.t \in {"set", "frozenset"} /\ b.t \in {"set", "frozenset"}
+    THEN (\A x \in a.v : \E y \in b.v : Eq(x, y)) /\ (\A y \in b.v : \E x \in a.v : Eq(x, y))
+  ELSE IF a.t # b.t THEN FALSE
+  ELSE CASE a.t = "str" -> a.v = b.v
+         [] a.t = "none" -> TRUE
+         [] a.t \in {"list", "tuple", "range"} ->
+              Len(a.v) = Len(b.v) /\ \A i \in 1..Len(a.v) : Eq(a.v[i], b.v[i])
+         [] a.t = "dict" ->
+              Len(a.k) = Len(b.k)
+              /\ \A i \in 1..Len(a.k) : \E j \in 1..Len(b.k) : Eq(a.k[i], b.k[j]) /\ Eq(a.v[i], b.v[j])
+         [] OTHER -> a = b
+
+RECURSIVE Hashable(_)
+Hashable(x) ==
+  \/ x.t \in {"int", "bool", "str", "none", "frozenset", "range"}
+  \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
+
+Unhashable(x) == Err("TypeError", "unhashable type: '" \o TypeName(x) \o "'")
+
+KeyIndex(ks, key) ==
+  IF \E i \in 1..Len(ks) : Eq(ks[i], key) THEN CHOOSE i \in 1..Len(ks) : Eq(ks[i], key) ELSE 0
+
+SetHas(s, x) == \E y \in s : Eq(y, x)
+
+Truthy(x) ==
+  CASE x.t = "bool" -> x.v
+    [] x.t = "int" -> x.v # 0
+    [] x.t = "none" -> FALSE
+    [] x.t = "str" -> x.v # ""
+    [] x.t \in SeqKinds -> x.v # <<>>
+    [] x.t = "dict" -> x.k # <<>>
+    [] x.t \in {"set", "frozenset"} -> x.v # {}
+    [] OTHER -> TRUE
+
+PyLen(x) ==
+  CASE x.t = "str" -> PyInt(Len(x.v))
+    [] x.t \in SeqKinds -> PyInt(Len(x.v))
+    [] x.t = "dict" -> PyInt(Len(x.k))
+    [] x.t \in {"set", "frozenset"} -> PyInt(Cardinality(x.v))
+    [] OTHER -> Err("TypeError", "object of type '" \o TypeName(x) \o "' has no len()")
+
+----------------------------------------------------------------------------
+(* Arithmetic                                                              *)
+
+BinTypeError(op, a, b) ==
+  Err("TypeError", "unsupported operand type(s) for " \o op \o ": '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+
+RECURSIVE Repeat(_, _)
+Repeat(s, n) == IF n <= 0 THEN <<>> ELSE s \o Repeat(s, n - 1)
+
+RECURSIVE RepeatStr(_, _)
+RepeatStr(s, n) == IF n <= 0 THEN "" ELSE s \o RepeatStr(s, n - 1)
+
+FloorDiv(x, y) == IF y > 0 THEN x \div y ELSE (-x) \div (-y)
+
+SetMinus(a, b) == {x \in a : ~SetHas(b, x)}
+SetUnion(a, b) == a \cup SetMinus(b, a)
+SetInter(a, b) == {x \in a : SetHas(b, x)}
+IsSet(x) == x.t \in {"set", "frozenset"}
+
+Add(a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) + Num(b))
+  ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
+  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN [a EXCEPT !.v = a.v \o b.v]
+  ELSE BinTypeError("+", a, b)
+
+Sub(a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) - Num(b))
+  ELSE IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetMinus(a.v, b.v)]
+  ELSE BinTypeError("-", a, b)
+
+Mul(a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) * Num(b))
+  ELSE IF a.t \in {"list", "tuple"} /\ IsNum(b) THEN [a EXCEPT !.v = Repeat(a.v, Num(b))]
+  ELSE IF IsNum(a) /\ b.t \in {"list", "tuple"} THEN [b EXCEPT !.v = Repeat(b.v, Num(a))]
+  ELSE IF a.t = "str" /\ IsNum(b) THEN PyStr(RepeatStr(a.v, Num(b)))
+  ELSE IF IsNum(a) /\ b.t = "str" THEN PyStr(RepeatStr(b.v, Num(a)))
+  ELSE BinTypeError("*", a, b)
+
+Div(a, b) ==
+  IF IsNum(a) /\ IsNum(b)
+    THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
+         ELSE PyInt(FloorDiv(Num(a), Num(b)))
+  ELSE BinTypeError("//", a, b)
+
+Mod(a, b) ==
+  IF IsNum(a) /\ IsNum(b)
+    THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer modulo by zero")
+         ELSE PyInt(Num(a) - Num(b) * FloorDiv(Num(a), Num(b)))
+  ELSE IF a.t = "str" THEN Gap("% string formatting")
+  ELSE BinTypeError("%", a, b)
+
+BitOr(a, b) ==
+  IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetUnion(a.v, b.v)]
+  ELSE IF IsNum(a) /\ IsNum(b) THEN Gap("bitwise | on integers")
+  ELSE BinTypeError("|", a, b)
+
+BitAnd(a, b) ==
+  IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetInter(a.v, b.v)]
+  ELSE IF IsNum(a) /\ IsNum(b) THEN Gap("bitwise & on integers")
+  ELSE BinTypeError("&", a, b)
+
+Neg(a) == IF IsNum(a) THEN PyInt(-Num(a)) ELSE Err("TypeError", "bad operand type for unary -: '" \o TypeName(a) \o "'")
+Pos(a) == IF IsNum(a) THEN PyInt(Num(a)) ELSE Err("TypeError", "bad operand type for unary +: '" \o TypeName(a) \o "'")
+Not(a) == PyBool(~Truthy(a))
+Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE Err("TypeError", "bad operand type for abs(): '" \o TypeName(a) \o "'")
+
+----------------------------------------------------------------------------
+(* Comparison                                                              *)
+
+CompareTypeError(op, a, b) ==
+  Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+
+RECURSIVE Lt(_, _), SeqLt(_, _)
+SeqLt(s, u) ==
+  IF s = <<>> THEN PyBool(u # <<>>)
+  ELSE IF u = <<>> THEN PyBool(FALSE)
+  ELSE IF Eq(Head(s), Head(u)) THEN SeqLt(Tail(s), Tail(u))
+  ELSE Lt(Head(s), Head(u))
+
+Lt(a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN PyBool(Num(a) < Num(b))
+  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN SeqLt(a.v, b.v)
+  ELSE IF a.t = "str" /\ b.t = "str" THEN Gap("ordering strings")
+  ELSE IF IsSet(a) /\ IsSet(b) THEN Gap("ordering sets")
+  ELSE CompareTypeError("<", a, b)
+
+Le(a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN PyBool(Num(a) <= Num(b))
+  ELSE LET l == Lt(a, b) IN IF IsExc(l) THEN l ELSE PyBool(l.v \/ Eq(a, b))
+
+PyEq(a, b) == PyBool(Eq(a, b))
+PyNe(a, b) == PyBool(~Eq(a, b))
+PyLt(a, b) == Lt(a, b)
+PyLe(a, b) == Le(a, b)
+PyGt(a, b) == Lt(b, a)
+PyGe(a, b) == Le(b, a)
+
+PyIn(x, c) ==
+  CASE c.t \in SeqKinds -> PyBool(\E i \in 1..Len(c.v) : Eq(c.v[i], x))
+    [] c.t = "dict" -> IF Hashable(x) THEN PyBool(KeyIndex(c.k, x) > 0) ELSE Unhashable(x)
+    [] IsSet(c) -> IF Hashable(x) THEN PyBool(SetHas(c.v, x)) ELSE Unhashable(x)
+    [] c.t = "str" -> IF x.t # "str" THEN Err("TypeError", "'in <string>' requires string as left operand, not " \o TypeName(x))
+                      ELSE IF x.v = c.v \/ x.v = "" THEN PyBool(TRUE) ELSE Gap("substring search")
+    [] OTHER -> Err("TypeError", "argument of type '" \o TypeName(c) \o "' is not iterable")
+
+PyNotIn(x, c) == LET r == PyIn(x, c) IN IF IsExc(r) THEN r ELSE PyBool(~r.v)
+
+----------------------------------------------------------------------------
+(* Containers                                                              *)
+
+RemoveAt(s, j) == SubSeq(s, 1, j - 1) \o SubSeq(s, j + 1, Len(s))
+InsertAt(s, j, x) == SubSeq(s, 1, j - 1) \o <<x>> \o SubSeq(s, j, Len(s))
+
+(* Python index n into a sequence of length l: 0-based position, or -1.   *)
+Position(n, l) == LET j == IF n < 0 THEN n + l ELSE n IN IF j < 0 \/ j >= l THEN -1 ELSE j
+
+GetItem(c, i) ==
+  CASE c.t \in {"list", "tuple", "range"} ->
+         IF ~IsNum(i) THEN Err("TypeError", c.t \o " indices must be integers or slices, not " \o TypeName(i))
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", c.t \o " index out of range") ELSE c.v[j + 1]
+    [] c.t = "dict" ->
+         IF ~Hashable(i) THEN Unhashable(i)
+         ELSE LET j == KeyIndex(c.k, i) IN IF j = 0 THEN Err("KeyError", Repr(i)) ELSE c.v[j]
+    [] c.t = "str" -> Gap("indexing strings")
+    [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
+
+SetItem(c, i, x) ==
+  CASE c.t = "list" ->
+         IF ~IsNum(i) THEN Err("TypeError", "list indices must be integers or slices, not " \o TypeName(i))
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", "list assignment index out of range") ELSE [c EXCEPT !.v[j + 1] = x]
+    [] c.t = "dict" ->
+         IF ~Hashable(i) THEN Unhashable(i)
+         ELSE LET j == KeyIndex(c.k, i) IN
+              IF j = 0 THEN [c EXCEPT !.k = Append(@, i), !.v = Append(@, x)] ELSE [c EXCEPT !.v[j] = x]
+    [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object does not support item assignment")
+
+DelItem(c, i) ==
+  CASE c.t = "list" ->
+         IF ~IsNum(i) THEN Err("TypeError", "list indices must be integers or slices, not " \o TypeName(i))
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", "list assignment index out of range") ELSE [c EXCEPT !.v = RemoveAt(@, j + 1)]
+    [] c.t = "dict" ->
+         IF ~Hashable(i) THEN Unhashable(i)
+         ELSE LET j == KeyIndex(c.k, i) IN
+              IF j = 0 THEN Err("KeyError", Repr(i)) ELSE [c EXCEPT !.k = RemoveAt(@, j), !.v = RemoveAt(@, j)]
+    [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object doesn't support item deletion")
+
+GetField(x, name) == Gap("attribute access ." \o name)
+
+(* The items a for loop visits, or an exception.                           *)
+Iter(x) ==
+  CASE x.t \in SeqKinds -> PyTuple(x.v)
+    [] x.t = "dict" -> PyTuple(x.k)
+    [] IsSet(x) -> Gap("iterating a set, whose order is hash order")
+    [] x.t = "str" -> Gap("iterating a string")
+    [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
+
+RECURSIVE DedupeSeq(_, _)
+DedupeSeq(s, seen) ==
+  IF s = <<>> THEN seen
+  ELSE DedupeSeq(Tail(s), IF SetHas(seen, Head(s)) THEN seen ELSE seen \cup {Head(s)})
+
+RECURSIVE AllHashable(_)
+AllHashable(s) == IF s = <<>> THEN PyNone ELSE IF Hashable(Head(s)) THEN AllHashable(Tail(s)) ELSE Unhashable(Head(s))
+
+ToSet(s) == LET h == AllHashable(s) IN IF IsExc(h) THEN h ELSE PySet(DedupeSeq(s, {}))
+
+RECURSIVE Insert(_, _)
+(* Insert x into the sorted sequence s, after equal items, as sorted() does. *)
+Insert(x, s) ==
+  IF s = <<>> THEN <<x>>
+  ELSE LET l == Lt(x, Head(s)) IN
+       IF IsExc(l) THEN <<l>>
+       ELSE IF l.v THEN <<x>> \o s
+       ELSE LET rest == Insert(x, Tail(s)) IN IF IsExc(Head(rest)) THEN rest ELSE <<Head(s)>> \o rest
+
+RECURSIVE SortSeq(_, _)
+SortSeq(s, done) ==
+  IF s = <<>> THEN PyList(done)
+  ELSE LET next == Insert(Head(s), done) IN
+       IF IsExc(Head(next)) THEN Head(next) ELSE SortSeq(Tail(s), next)
+
+RECURSIVE Extreme(_, _, _)
+(* min (isMax FALSE) or max of a non-empty sequence; ties keep the first.  *)
+Extreme(s, best, isMax) ==
+  IF s = <<>> THEN best
+  ELSE LET l == IF isMax THEN Lt(best, Head(s)) ELSE Lt(Head(s), best) IN
+       IF IsExc(l) THEN l ELSE Extreme(Tail(s), IF l.v THEN Head(s) ELSE best, isMax)
+
+MinMax(s, isMax, name) ==
+  IF s = <<>> THEN Err("ValueError", name \o "() iterable argument is empty") ELSE Extreme(Tail(s), Head(s), isMax)
+
+RECURSIVE SumSeq(_, _)
+SumSeq(s, acc) == IF s = <<>> THEN acc ELSE LET n == Add(acc, Head(s)) IN IF IsExc(n) THEN n ELSE SumSeq(Tail(s), n)
+
+RangeOf(a, b, step) ==
+  IF ~(IsNum(a) /\ IsNum(b) /\ IsNum(step)) THEN Err("TypeError", "range() arguments must be integers")
+  ELSE IF Num(step) = 0 THEN Err("ValueError", "range() arg 3 must not be zero")
+  ELSE LET lo == Num(a)
+           s == Num(step)
+           count == IF s > 0 THEN (IF Num(b) > lo THEN (Num(b) - lo + s - 1) \div s ELSE 0)
+                    ELSE (IF lo > Num(b) THEN (lo - Num(b) - s - 1) \div (-s) ELSE 0)
+       IN [t |-> "range", v |-> [i \in 1..count |-> PyInt(lo + (i - 1) * s)]]
+
+----------------------------------------------------------------------------
+(* Methods. A mutating method returns MethodResult(new container, result). *)
+
+NoAttribute(x, name) == Err("AttributeError", "'" \o TypeName(x) \o "' object has no attribute '" \o name \o "'")
+
+MAppend(c, x) == IF c.t = "list" THEN MethodResult([c EXCEPT !.v = Append(@, x)], PyNone) ELSE NoAttribute(c, "append")
+
+MExtend(c, it) ==
+  IF c.t # "list" THEN NoAttribute(c, "extend")
+  ELSE LET items == Iter(it) IN IF IsExc(items) THEN items ELSE MethodResult([c EXCEPT !.v = @ \o items.v], PyNone)
+
+MInsert(c, i, x) ==
+  IF c.t # "list" THEN NoAttribute(c, "insert")
+  ELSE IF ~IsNum(i) THEN Err("TypeError", "'" \o TypeName(i) \o "' object cannot be interpreted as an integer")
+  ELSE LET l == Len(c.v)
+           n == IF Num(i) < 0 THEN Num(i) + l ELSE Num(i)
+           j == IF n < 0 THEN 0 ELSE IF n > l THEN l ELSE n
+       IN MethodResult([c EXCEPT !.v = InsertAt(@, j + 1, x)], PyNone)
+
+MPop0(c) ==
+  CASE c.t = "list" ->
+         IF c.v = <<>> THEN Err("IndexError", "pop from empty list")
+         ELSE MethodResult([c EXCEPT !.v = SubSeq(@, 1, Len(@) - 1)], c.v[Len(c.v)])
+    [] IsSet(c) /\ c.t = "set" -> Gap("set.pop, which picks by hash order")
+    [] c.t = "dict" -> Err("TypeError", "pop expected at least 1 argument, got 0")
+    [] OTHER -> NoAttribute(c, "pop")
+
+MPop1(c, i) ==
+  CASE c.t = "list" ->
+         IF ~IsNum(i) THEN Err("TypeError", "'" \o TypeName(i) \o "' object cannot be interpreted as an integer")
+         ELSE IF c.v = <<>> THEN Err("IndexError", "pop from empty list")
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", "pop index out of range")
+              ELSE MethodResult([c EXCEPT !.v = RemoveAt(@, j + 1)], c.v[j + 1])
+    [] c.t = "dict" ->
+         IF ~Hashable(i) THEN Unhashable(i)
+         ELSE LET j == KeyIndex(c.k, i) IN
+              IF j = 0 THEN Err("KeyError", Repr(i))
+              ELSE MethodResult([c EXCEPT !.k = RemoveAt(@, j), !.v = RemoveAt(@, j)], c.v[j])
+    [] OTHER -> NoAttribute(c, "pop")
+
+MPop2(c, k, d) ==
+  IF c.t # "dict" THEN NoAttribute(c, "pop")
+  ELSE IF ~Hashable(k) THEN Unhashable(k)
+  ELSE LET j == KeyIndex(c.k, k) IN
+       IF j = 0 THEN MethodResult(c, d)
+       ELSE MethodResult([c EXCEPT !.k = RemoveAt(@, j), !.v = RemoveAt(@, j)], c.v[j])
+
+MRemove(c, x) ==
+  CASE c.t = "list" ->
+         IF \E i \in 1..Len(c.v) : Eq(c.v[i], x)
+           THEN LET j == CHOOSE i \in 1..Len(c.v) : Eq(c.v[i], x) /\ \A h \in 1..(i - 1) : ~Eq(c.v[h], x)
+                IN MethodResult([c EXCEPT !.v = RemoveAt(@, j)], PyNone)
+         ELSE Err("ValueError", "list.remove(x): x not in list")
+    [] c.t = "set" ->
+         IF ~Hashable(x) THEN Unhashable(x)
+         ELSE IF SetHas(c.v, x) THEN MethodResult([c EXCEPT !.v = {y \in @ : ~Eq(y, x)}], PyNone)
+         ELSE Err("KeyError", Repr(x))
+    [] OTHER -> NoAttribute(c, "remove")
+
+MClear(c) ==
+  CASE c.t = "list" -> MethodResult([c EXCEPT !.v = <<>>], PyNone)
+    [] c.t = "dict" -> MethodResult([c EXCEPT !.k = <<>>, !.v = <<>>], PyNone)
+    [] c.t = "set" -> MethodResult([c EXCEPT !.v = {}], PyNone)
+    [] OTHER -> NoAttribute(c, "clear")
+
+MAdd(c, x) ==
+  IF c.t # "set" THEN NoAttribute(c, "add")
+  ELSE IF ~Hashable(x) THEN Unhashable(x)
+  ELSE MethodResult(IF SetHas(c.v, x) THEN c ELSE [c EXCEPT !.v = @ \cup {x}], PyNone)
+
+MDiscard(c, x) ==
+  IF c.t # "set" THEN NoAttribute(c, "discard")
+  ELSE IF ~Hashable(x) THEN Unhashable(x)
+  ELSE MethodResult([c EXCEPT !.v = {y \in @ : ~Eq(y, x)}], PyNone)
+
+MSetDefault(c, k, d) ==
+  IF c.t # "dict" THEN NoAttribute(c, "setdefault")
+  ELSE IF ~Hashable(k) THEN Unhashable(k)
+  ELSE LET j == KeyIndex(c.k, k) IN
+       IF j = 0 THEN MethodResult([c EXCEPT !.k = Append(@, k), !.v = Append(@, d)], d)
+       ELSE MethodResult(c, c.v[j])
+
+RECURSIVE UpdateSeq(_, _, _)
+UpdateSeq(c, ks, vs) == IF ks = <<>> THEN c ELSE UpdateSeq(SetItem(c, Head(ks), Head(vs)), Tail(ks), Tail(vs))
+
+MUpdate(c, other) ==
+  IF c.t # "dict" THEN NoAttribute(c, "update")
+  ELSE IF other.t # "dict" THEN Gap("dict.update from a non-dict")
+  ELSE MethodResult(UpdateSeq(c, other.k, other.v), PyNone)
+
+(* Read-only methods return a plain value.                                 *)
+MGet(c, k, d) ==
+  IF c.t # "dict" THEN NoAttribute(c, "get")
+  ELSE IF ~Hashable(k) THEN Unhashable(k)
+  ELSE LET j == KeyIndex(c.k, k) IN IF j = 0 THEN d ELSE c.v[j]
+
+MKeys(c) == IF c.t = "dict" THEN [t |-> "dict_keys", v |-> c.k] ELSE NoAttribute(c, "keys")
+MValues(c) == IF c.t = "dict" THEN [t |-> "dict_values", v |-> c.v] ELSE NoAttribute(c, "values")
+MItems(c) ==
+  IF c.t = "dict" THEN [t |-> "dict_items", v |-> [i \in 1..Len(c.k) |-> PyTuple(<<c.k[i], c.v[i]>>)]]
+  ELSE NoAttribute(c, "items")
+
+MCopy(c) == IF c.t \in {"list", "dict", "set"} THEN c ELSE NoAttribute(c, "copy")
+
+MIndex(c, x) ==
+  IF c.t \notin {"list", "tuple"} THEN NoAttribute(c, "index")
+  ELSE IF \E i \in 1..Len(c.v) : Eq(c.v[i], x)
+    THEN PyInt((CHOOSE i \in 1..Len(c.v) : Eq(c.v[i], x) /\ \A h \in 1..(i - 1) : ~Eq(c.v[h], x)) - 1)
+  ELSE Err("ValueError", Repr(x) \o " is not in " \o c.t)
+
+MCount(c, x) ==
+  IF c.t \notin {"list", "tuple"} THEN NoAttribute(c, "count")
+  ELSE PyInt(Cardinality({i \in 1..Len(c.v) : Eq(c.v[i], x)}))
+
+=============================================================================

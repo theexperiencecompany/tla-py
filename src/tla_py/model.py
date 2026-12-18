@@ -39,6 +39,18 @@ class Action:
     name: str
     function: Callable[..., object]
     argument_lists: tuple[tuple[object, ...], ...]
+    keyword_names: tuple[str, ...] = ()
+
+    def call(self, arguments: tuple[object, ...]) -> object:
+        """Call the function; the last len(keyword_names) arguments go by name."""
+        split = len(arguments) - len(self.keyword_names)
+        return self.function(*arguments[:split], **dict(zip(self.keyword_names, arguments[split:], strict=True)))
+
+    def label(self, arguments: tuple[object, ...]) -> str:
+        split = len(arguments) - len(self.keyword_names)
+        shown = [repr(value) for value in arguments[:split]]
+        shown += [f"{name}={value!r}" for name, value in zip(self.keyword_names, arguments[split:], strict=True)]
+        return f"{self.name}({', '.join(shown)})"
 
 
 @dataclass(frozen=True)
@@ -96,6 +108,9 @@ def load_model(path: Path) -> Model:
     skipped: list[tuple[str, str]] = []
     for name in exported:
         function = getattr(module, name)
+        if not inspect.isfunction(function):
+            skipped.append((name, "it is not a plain function"))
+            continue
         if inspect.iscoroutinefunction(function):
             skipped.append((name, "it is async"))
             continue
@@ -108,7 +123,10 @@ def load_model(path: Path) -> Model:
         except UnlistableTypeError as error:
             skipped.append((name, str(error)))
             continue
-        actions.append(Action(name, function, argument_lists))
+        keyword_names = tuple(
+            parameter.name for parameter in parameters.values() if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        )
+        actions.append(Action(name, function, argument_lists, keyword_names))
 
     base = {name: copy.deepcopy(getattr(module, name)) for name in state_names if name not in unset_hints}
     unset_values = [list_values(hint) for hint in unset_hints.values()]
@@ -137,6 +155,13 @@ def load_model(path: Path) -> Model:
 
 
 def _import(path: Path) -> types.ModuleType:
+    package_root = _package_root(path)
+    if package_root != path.parent:
+        # Inside a package: import it by its dotted name so relative imports resolve.
+        if str(package_root) not in sys.path:
+            sys.path.insert(0, str(package_root))
+        dotted = ".".join(path.relative_to(package_root).with_suffix("").parts)
+        return importlib.import_module(dotted)
     name = f"tla_py_model_{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
@@ -145,6 +170,14 @@ def _import(path: Path) -> types.ModuleType:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _package_root(path: Path) -> Path:
+    """Return the first directory above the file that is not a package."""
+    root = path.parent
+    while (root / "__init__.py").exists():
+        root = root.parent
+    return root
 
 
 def _assigned_names(tree: ast.Module) -> list[str]:
@@ -265,7 +298,9 @@ def _argument_lists(
 ) -> tuple[tuple[object, ...], ...]:
     hints = typing.get_type_hints(function)
     domains = []
-    for name in parameters:
+    for name, parameter in parameters.items():
+        if parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            continue
         if name not in hints:
             raise UnlistableTypeError(f"its parameter {name} has no type hint, so tla-py can't list its values")
         domains.append(list_values(hints[name]))

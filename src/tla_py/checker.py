@@ -90,10 +90,10 @@ def check(model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, 
         has_successor = False
         for action in model.actions:
             for arguments in action.argument_lists:
-                label = f"{action.name}({', '.join(map(repr, arguments))})"
+                label = action.label(arguments)
                 model.restore(node.state)
                 try:
-                    action.function(*arguments)
+                    action.call(arguments)
                 except Exception as error:
                     if is_strict_throws or not _is_user_throw(error, model):
                         return finish(

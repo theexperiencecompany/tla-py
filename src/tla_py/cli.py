@@ -10,12 +10,13 @@ from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
-from tla_py.tlc import TranslationGapError, run_tlc
+from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, explain, translate
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result
 
 EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
+EXIT_TLC_FAILED = 5
 
 EXIT_CODES = {
     Outcome.PASSED: 0,
@@ -73,11 +74,7 @@ def main() -> None:
         "max_tasks": options.max_tasks,
     }
     if options.engine == "python":
-        try:
-            result = check(model, **settings)
-        except (SharedStateError, UnschedulableAwaitError) as error:
-            print(f"tla-py can't check {path.name}: {error}")
-            sys.exit(EXIT_UNTRANSLATABLE)
+        result = _check_directly(model, settings)
         _report(model, result, time.monotonic() - started)
         sys.exit(EXIT_CODES[result.outcome])
     try:
@@ -89,15 +86,13 @@ def main() -> None:
         print(f"tla-py can't check {path.name} with TLC: {error}")
         print("Run it with --engine python to check it by running the Python directly.")
         sys.exit(EXIT_UNTRANSLATABLE)
+    except TlcError as error:
+        print(f"tla-py couldn't run TLC: {error}")
+        sys.exit(EXIT_TLC_FAILED)
     if options.emit_tla:
         (options.emit_tla / "tlc-output.txt").write_text(run.output)
     if not options.no_cross_check:
-        try:
-            direct = check(model, **settings)
-        except (SharedStateError, UnschedulableAwaitError) as error:
-            print(f"tla-py can't check {path.name}: {error}")
-            sys.exit(EXIT_UNTRANSLATABLE)
-        differences = find_differences(direct, run.result)
+        differences = find_differences(_check_directly(model, settings), run.result)
         if differences:
             print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
             for difference in differences:
@@ -105,6 +100,15 @@ def main() -> None:
             sys.exit(EXIT_DISAGREEMENT)
     _report(model, run.result, time.monotonic() - started)
     sys.exit(EXIT_CODES[run.result.outcome])
+
+
+def _check_directly(model: Model, settings: dict[str, bool | int]) -> Result:
+    """Run the Python engine; async code it can't schedule or key stops the run like untranslatable code."""
+    try:
+        return check(model, **settings)
+    except (SharedStateError, UnschedulableAwaitError) as error:
+        print(f"tla-py can't check {model.path.name}: {error}")
+        sys.exit(EXIT_UNTRANSLATABLE)
 
 
 def _explain_file(path: Path) -> dict[str, object]:

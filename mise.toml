@@ -1,0 +1,4 @@
+[tools]
+java = "temurin-21"
+python = "3.12"
+uv = "latest"

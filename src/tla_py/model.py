@@ -75,6 +75,7 @@ class Model:
     skipped: tuple[tuple[str, str], ...]
     untracked: tuple[tuple[str, str], ...]
     raise_lines: frozenset[int]
+    writes: dict[str, frozenset[str]]
 
     def restore(self, state: State) -> None:
         """Bind the module's globals to a fresh copy of the state."""
@@ -151,6 +152,7 @@ def load_model(path: Path) -> Model:
         skipped=tuple(skipped),
         untracked=tuple(untracked.items()),
         raise_lines=raise_lines,
+        writes=writes,
     )
 
 

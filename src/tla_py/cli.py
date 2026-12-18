@@ -6,7 +6,13 @@ import time
 from pathlib import Path
 
 from tla_py.checker import INITIAL_LABEL, Outcome, Result, check
+from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
+from tla_py.tlc import TranslationGapError, run_tlc
+from tla_py.translate import TranslationError, translate
+
+EXIT_UNTRANSLATABLE = 3
+EXIT_DISAGREEMENT = 4
 
 EXIT_CODES = {
     Outcome.PASSED: 0,
@@ -23,6 +29,16 @@ def main() -> None:
     parser.add_argument("--strict-throws", action="store_true", help="fail on errors the model raises itself too")
     parser.add_argument("--check-deadlock", action="store_true", help="fail on a state where no action changes state")
     parser.add_argument("--max-states", type=int, default=1_000_000, help="stop after this many distinct states")
+    parser.add_argument(
+        "--engine",
+        choices=("tlc", "python"),
+        default="tlc",
+        help="tlc: translate to TLA+ and check with TLC (default); python: run the Python directly",
+    )
+    parser.add_argument(
+        "--no-cross-check", action="store_true", help="with --engine tlc, skip checking TLC's verdict against Python"
+    )
+    parser.add_argument("--emit-tla", type=Path, help="write the TLA+ module, its config and TLC's output here")
     options = parser.parse_args()
 
     path = options.file.resolve()
@@ -37,14 +53,33 @@ def main() -> None:
         f"{len(model.initial_states)} initial states."
     )
     started = time.monotonic()
-    result = check(
-        model,
-        is_strict_throws=options.strict_throws,
-        should_check_deadlock=options.check_deadlock,
-        max_states=options.max_states,
-    )
-    _report(model, result, time.monotonic() - started)
-    sys.exit(EXIT_CODES[result.outcome])
+    settings = {
+        "is_strict_throws": options.strict_throws,
+        "should_check_deadlock": options.check_deadlock,
+        "max_states": options.max_states,
+    }
+    if options.engine == "python":
+        result = check(model, **settings)
+        _report(model, result, time.monotonic() - started)
+        sys.exit(EXIT_CODES[result.outcome])
+    try:
+        spec = translate(model, **settings)
+        run = run_tlc(model, spec, is_strict_throws=options.strict_throws, workdir=options.emit_tla)
+    except (TranslationError, TranslationGapError) as error:
+        print(f"tla-py can't check {path.name} with TLC: {error}")
+        print("Run it with --engine python to check it by running the Python directly.")
+        sys.exit(EXIT_UNTRANSLATABLE)
+    if options.emit_tla:
+        (options.emit_tla / "tlc-output.txt").write_text(run.output)
+    if not options.no_cross_check:
+        differences = find_differences(check(model, **settings), run.result)
+        if differences:
+            print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
+            for difference in differences:
+                print(f"  {difference}")
+            sys.exit(EXIT_DISAGREEMENT)
+    _report(model, run.result, time.monotonic() - started)
+    sys.exit(EXIT_CODES[run.result.outcome])
 
 
 def _report(model: Model, result: Result, seconds: float) -> None:
@@ -66,5 +101,6 @@ def _report(model: Model, result: Result, seconds: float) -> None:
     print(f"The depth of the state graph search is {result.depth}. Finished in {seconds:.2f}s.")
     if result.outcome is Outcome.PASSED and result.silent_actions:
         print(
-            f"These actions never changed state, so their bodies past the guard went unchecked: {', '.join(result.silent_actions)}"
+            "These actions never changed state, so their bodies past the guard went unchecked: "
+            + ", ".join(result.silent_actions)
         )

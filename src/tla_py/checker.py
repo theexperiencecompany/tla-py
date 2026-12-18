@@ -95,7 +95,7 @@ def check(model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, 
                 try:
                     action.call(arguments)
                 except Exception as error:
-                    if is_strict_throws or not _is_user_throw(error, model):
+                    if is_strict_throws or not is_user_throw(error, model):
                         return finish(
                             Outcome.EXCEPTION, _describe_error(error, model), [*trace_to(key), Step(label, {})]
                         )
@@ -128,7 +128,7 @@ def _evaluate_properties(
         try:
             result = prop.function()
         except Exception as error:
-            if is_strict_throws or not _is_user_throw(error, model):
+            if is_strict_throws or not is_user_throw(error, model):
                 return Outcome.EXCEPTION, f"Check {prop.name} raised {_describe_error(error, model)}"
             continue
         if fingerprint(model.snapshot()) != key:
@@ -145,7 +145,7 @@ def _innermost_frame(error: BaseException) -> traceback.FrameSummary:
     return traceback.extract_tb(error.__traceback__)[-1]
 
 
-def _is_user_throw(error: BaseException, model: Model) -> bool:
+def is_user_throw(error: BaseException, model: Model) -> bool:
     """True when the model's own raise statement threw the error, not the interpreter."""
     frame = _innermost_frame(error)
     return frame.filename == str(model.path) and frame.lineno in model.raise_lines

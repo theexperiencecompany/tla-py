@@ -1,0 +1,25 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: ./scripts/fetch-tlc.sh
+      - run: uv run --with ruff ruff format --check src tests
+      - run: uv run --with ruff ruff check src tests
+      - run: uv run --group dev pytest -q
+      - name: Fuzz 200 random models (TLC vs Python)
+        run: |
+          uv run python -m tests.fuzz.run 100000 200 fuzz-out
+          ! grep -vP '\tagree\t' fuzz-out/results.tsv

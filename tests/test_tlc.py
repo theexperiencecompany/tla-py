@@ -1,0 +1,65 @@
+"""TLC on the TLA+ translation must reach the same verdict as running the Python."""
+
+from pathlib import Path
+
+import pytest
+
+from tla_py.checker import Outcome, check
+from tla_py.crosscheck import find_differences
+from tla_py.model import load_model
+from tla_py.tlc import run_tlc
+from tla_py.translate import TranslationError, translate
+
+ROOT = Path(__file__).parent
+TRANSLATABLE = [
+    ROOT.parent / "examples" / "counter.py",
+    ROOT.parent / "examples" / "bank.py",
+    ROOT.parent / "examples" / "deposit.py",
+    ROOT.parent / "examples" / "accounts.py",
+    ROOT / "models" / "bank_fixed.py",
+    ROOT / "models" / "deposit_fixed.py",
+    ROOT / "models" / "user_throw.py",
+    ROOT / "models" / "unset.py",
+    ROOT / "models" / "try_lock.py",
+    ROOT / "models" / "stuck.py",
+]
+
+
+@pytest.mark.parametrize("path", TRANSLATABLE, ids=lambda path: path.stem)
+@pytest.mark.parametrize("is_strict_throws", [False, True])
+@pytest.mark.parametrize("should_check_deadlock", [False, True])
+def test_tlc_agrees_with_python(path: Path, is_strict_throws: bool, should_check_deadlock: bool, tmp_path: Path):
+    settings = {
+        "is_strict_throws": is_strict_throws,
+        "should_check_deadlock": should_check_deadlock,
+        "max_states": 10_000,
+    }
+    model = load_model(path)
+    direct = check(model, **settings)
+    tlc = run_tlc(model, translate(model, **settings), is_strict_throws=is_strict_throws, workdir=tmp_path).result
+    assert find_differences(direct, tlc) == []
+
+
+def test_deposit_race_trace_comes_back_from_tlc(tmp_path: Path):
+    model = load_model(ROOT.parent / "examples" / "deposit.py")
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
+    result = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path).result
+    assert result.outcome is Outcome.INVARIANT
+    assert [step.label for step in result.trace][1:] == [
+        "read('alice')",
+        "read('bob')",
+        "write('alice')",
+        "write('bob')",
+    ]
+    assert result.trace[-1].state["balance"] == 1
+
+
+def test_helper_that_changes_its_parameter_is_refused(tmp_path: Path):
+    source = tmp_path / "alias.py"
+    source.write_text(
+        "items = []\n\n\ndef _add(target: list, value: int) -> None:\n    target.append(value)\n\n\n"
+        "def push() -> None:\n    if len(items) < 2:\n        _add(items, 1)\n"
+    )
+    model = load_model(source)
+    with pytest.raises(TranslationError, match="changes its parameter target in place"):
+        translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)

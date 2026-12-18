@@ -1,0 +1,94 @@
+# tla-py
+
+Formally verify Python with [TLA+](https://lamport.azurewebsites.net/tla/tla.html).
+
+tla-py translates a Python module into a TLA+ spec and checks it with TLC, the official TLA+ model checker. It tries every action, with every argument, from every reachable state, and prints the shortest sequence of calls that breaks a rule you wrote down. It is a Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts).
+
+## How a module becomes a model
+
+```python
+# deposit.py: two clients read the balance, then write it back plus one
+from typing import Literal
+
+balance = 0
+seen: dict[str, int | None] = {"alice": None, "bob": None}
+done = {"alice": False, "bob": False}
+
+
+def read(client: Literal["alice", "bob"]) -> None:
+    if done[client] or seen[client] is not None:
+        return
+    seen[client] = balance
+
+
+def write(client: Literal["alice", "bob"]) -> None:
+    global balance
+    value = seen[client]
+    if value is None:
+        return
+    balance = value + 1
+    seen[client] = None
+    done[client] = True
+
+
+def counts_every_deposit() -> bool:
+    return not (done["alice"] and done["bob"]) or balance == 2
+```
+
+- Module-level data is state. A name declared with a type and no value starts at every value of that type.
+- A public function that changes state is an action. tla-py calls it with every value of its parameters' types.
+- A public function with no parameters that changes nothing is an invariant if it returns a bool (it must return `True` in every state) and a check otherwise (it must not raise an interpreter error).
+- A call that changes nothing, such as one stopped by a guard's early `return`, is not a step.
+
+```text
+$ tla-py deposit.py
+Error: Invariant counts_every_deposit is violated.
+State 1: <Initial predicate>
+State 2: <read('alice')>
+State 3: <read('bob')>
+State 4: <write('alice')>
+State 5: <write('bob')>     balance = 1
+```
+
+## Values each type gets
+
+| Type | Values |
+| --- | --- |
+| `bool` | `False`, `True` |
+| `int` | -3 to 3 |
+| `str` | `""`, `"a"`, `"b"` |
+| `Literal[...]` | each literal |
+| `list[T]`, `tuple[T, ...]` | every sequence of `T` up to 3 long |
+| `set[T]`, `dict[K, V]` | every subset or mapping with up to 3 keys |
+| `tuple[A, B]`, `TypedDict`, dataclass, `Enum`, `X \| None` | every combination |
+
+A pass means no rule broke within these values. Put boundary values into the types as literals.
+
+## Trusting the translation
+
+Every run checks the model twice: TLC on the TLA+ translation, and a direct search that runs the real Python. If the two verdicts differ, tla-py reports its own bug and exits 4 instead of reporting a result. The test suite runs the same comparison on every example and on 200 randomly generated programs in CI.
+
+Python that tla-py can't translate stops the run with the construct and line, never an approximation. Run `--engine python` to check such a module by running it directly.
+
+## Install and run
+
+```shell
+./scripts/fetch-tlc.sh          # pinned tla2tools.jar into vendor/, checksum verified; needs Java 11+
+uv run tla-py model.py
+uv run tla-py model.py --emit-tla out/   # keep the generated TLA+ and TLC's output
+```
+
+Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--engine python`, `--no-cross-check`.
+
+Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 11 deadlock, 12 invariant or check failed.
+
+## Not supported yet
+
+Temporal properties (`eventually`, fairness), `async` functions, classes and attribute access, slices, string indexing and ordering, iterating sets, and objects shared between two names (tla-py refuses to translate code that changes a shared object in place).
+
+## Development
+
+```shell
+uv run --group dev pytest -q
+uv run python -m tests.fuzz.run 0 500 fuzz-out   # every non-"agree" line in fuzz-out/results.tsv is a bug
+```

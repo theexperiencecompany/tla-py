@@ -22,6 +22,10 @@ Err(cls, msg) == Exc(cls, msg, FALSE)
 (* A construct tla-py can't model. It is never caught by except.           *)
 Gap(msg) == Exc("TlaPyGap", msg, FALSE)
 IsExc(x) == x.t = "exc"
+(* Leave env e by raising x.                                               *)
+Raise(e, x) == [e EXCEPT !.ctl = "raise", !.exc = x]
+(* Read a local that may not be bound yet.                                  *)
+Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable referenced before assignment") ELSE x
 
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE x.t
@@ -247,6 +251,15 @@ Iter(x) ==
     [] x.t = "str" -> Gap("iterating a string")
     [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
 
+(* The n items of x for a, b = x, or the error Python raises.             *)
+Unpack(x, n) ==
+  LET it == Iter(x) IN
+  IF IsExc(it) THEN it
+  ELSE IF Len(it.v) < n
+    THEN Err("ValueError", "not enough values to unpack (expected " \o ToString(n) \o ", got " \o ToString(Len(it.v)) \o ")")
+  ELSE IF Len(it.v) > n THEN Err("ValueError", "too many values to unpack (expected " \o ToString(n) \o ")")
+  ELSE it
+
 RECURSIVE DedupeSeq(_, _)
 DedupeSeq(s, seen) ==
   IF s = <<>> THEN seen
@@ -266,11 +279,11 @@ Insert(x, s) ==
        ELSE IF l.v THEN <<x>> \o s
        ELSE LET rest == Insert(x, Tail(s)) IN IF IsExc(Head(rest)) THEN rest ELSE <<Head(s)>> \o rest
 
-RECURSIVE SortSeq(_, _)
-SortSeq(s, done) ==
+RECURSIVE PySorted(_, _)
+PySorted(s, done) ==
   IF s = <<>> THEN PyList(done)
-  ELSE LET next == Insert(Head(s), done) IN
-       IF IsExc(Head(next)) THEN Head(next) ELSE SortSeq(Tail(s), next)
+  ELSE LET inserted == Insert(Head(s), done) IN
+       IF IsExc(Head(inserted)) THEN Head(inserted) ELSE PySorted(Tail(s), inserted)
 
 RECURSIVE Extreme(_, _, _)
 (* min (isMax FALSE) or max of a non-empty sequence; ties keep the first.  *)

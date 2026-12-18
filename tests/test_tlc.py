@@ -63,3 +63,21 @@ def test_helper_that_changes_its_parameter_is_refused(tmp_path: Path):
     model = load_model(source)
     with pytest.raises(TranslationError, match="changes its parameter target in place"):
         translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
+
+
+def test_failing_call_label_raises_the_error_tlc_reported(tmp_path: Path):
+    """Regression (fuzz seed 1083): two bugs one step deep; the label must name the call that raises TLC's error."""
+    model = load_model(ROOT / "models" / "two_bugs_same_depth.py")
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
+    result = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path).result
+    assert result.outcome is Outcome.EXCEPTION
+    error_class = result.message.split(":")[0]
+    action_name = result.trace[-1].label.partition("(")[0]
+    action = next(action for action in model.actions if action.name == action_name)
+    arguments = next(
+        arguments for arguments in action.argument_lists if action.label(arguments) == result.trace[-1].label
+    )
+    model.restore(result.trace[-2].state)
+    with pytest.raises(Exception) as raised:
+        action.call(arguments)
+    assert type(raised.value).__name__ == error_class

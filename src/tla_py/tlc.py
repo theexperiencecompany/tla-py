@@ -102,6 +102,7 @@ def _parse(model: Model, output: str, *, is_strict_throws: bool) -> Result:
             if name == BOUND_INVARIANT:
                 return Result(Outcome.BOUND, "Stopped at the state bound; the search is incomplete.", **counts)
             prop = name.removeprefix("Inv_")
+            _confirm_invariant_fails(model, prop, states[-1])
             return Result(Outcome.INVARIANT, f"Invariant {prop} is violated.", _label_trace(model, states), **counts)
         if "The first argument of Assert evaluated to FALSE" in line:
             message = ASSERT_MESSAGE.match(lines[index + 1]) if index + 1 < len(lines) else None
@@ -114,9 +115,11 @@ def _parse(model: Model, output: str, *, is_strict_throws: bool) -> Result:
             where, _bar, error = text.partition("|")
             if where:
                 # A check that raises while TLC computes initial states comes with no state printed.
-                trace = _label_trace(model, states or [_failing_initial_state(model, where, is_strict_throws)])
+                if not states:
+                    states = [_failing_initial_state(model, where, error.split(":")[0], is_strict_throws)]
+                trace = _label_trace(model, states)
                 return Result(Outcome.EXCEPTION, f"Check {where} raised {error}", trace, **counts)
-            failing = _find_failing_call(model, states[-1], is_strict_throws=is_strict_throws)
+            failing = _find_failing_call(model, states[-1], error.split(":")[0], is_strict_throws=is_strict_throws)
             return Result(Outcome.EXCEPTION, error, [*_label_trace(model, states), Step(failing, {})], **counts)
         if line.startswith("Error: Deadlock reached."):
             return Result(Outcome.DEADLOCK, "Deadlock reached.", _label_trace(model, states), **counts)
@@ -249,25 +252,34 @@ def _find_call(model: Model, before: State, after: State) -> str:
     raise TlcError("TLC reported a step no Python call makes; the translation disagrees with Python")
 
 
-def _failing_initial_state(model: Model, check_name: str, is_strict_throws: bool) -> State:
+def _confirm_invariant_fails(model: Model, name: str, state: State) -> None:
+    """Replay TLC's counterexample: the invariant must return False on that state in Python too."""
+    prop = next(prop for prop in model.properties if prop.name == name)
+    model.restore(state)
+    if prop.function() is not False:
+        raise TlcError(f"TLC says {name} fails on a state where Python's {name} holds; the translation disagrees")
+
+
+def _failing_initial_state(model: Model, check_name: str, error_class: str, is_strict_throws: bool) -> State:
     prop = next(prop for prop in model.properties if prop.name == check_name)
     for state in model.initial_states:
         model.restore(state)
         try:
             prop.function()
         except Exception as error:
-            if is_strict_throws or not is_user_throw(error, model):
+            if type(error).__name__ == error_class and (is_strict_throws or not is_user_throw(error, model)):
                 return state
     raise TlcError(f"TLC says {check_name} raised in an initial state, but it raises in none in Python")
 
 
-def _find_failing_call(model: Model, state: State, *, is_strict_throws: bool) -> str:
+def _find_failing_call(model: Model, state: State, error_class: str, *, is_strict_throws: bool) -> str:
+    """Replay TLC's counterexample: find the call that raises TLC's error class in Python."""
     for action in model.actions:
         for arguments in action.argument_lists:
             model.restore(state)
             try:
                 action.call(arguments)
             except Exception as error:
-                if is_strict_throws or not is_user_throw(error, model):
+                if type(error).__name__ == error_class and (is_strict_throws or not is_user_throw(error, model)):
                     return action.label(arguments)
-    raise TlcError("TLC reported an exception no Python call raises; the translation disagrees with Python")
+    raise TlcError(f"TLC reported a {error_class} that no Python call raises there; the translation disagrees")

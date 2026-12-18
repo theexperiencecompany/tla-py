@@ -15,8 +15,8 @@ class Outbox:
         raise NotImplementedError
 
 
-redis: Redis
-outbox: Outbox
+redis = Redis.from_url("redis://localhost:6379")  # production; models bind a stand-in
+outbox = Outbox()
 
 
 def dispatch_key(conversation_id: str, tool_call_id: str) -> str:

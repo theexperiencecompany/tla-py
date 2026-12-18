@@ -2,7 +2,7 @@
 
 from redis.asyncio import Redis
 
-redis: Redis
+redis = Redis.from_url("redis://localhost:6379")  # production; models bind a stand-in
 written: set[str] = set()
 
 

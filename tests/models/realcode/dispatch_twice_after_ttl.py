@@ -1,4 +1,4 @@
-"""Without faults, one tool call is enqueued once, until its claim's TTL runs out and a late delivery claims it again."""
+"""One tool call is enqueued once, until its claim's TTL runs out and a late delivery claims it again."""
 
 import fakeredis
 

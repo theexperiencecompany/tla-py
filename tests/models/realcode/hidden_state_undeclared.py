@@ -11,7 +11,6 @@ tla.bind(app, redis=redis)
 tla.environment(redis)
 
 
-
 async def write() -> None:
     await app.write_once("k")
 

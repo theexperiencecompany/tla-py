@@ -190,6 +190,7 @@ class Point:
     faults: tuple[Fault, ...]
     is_async: bool
     is_quiet: bool = False  # runs atomically, never fails and never suspends: cleanup such as releasing a connection
+    on_loop: bool = False  # the stand-in waits on futures, so it runs on an event loop
     describe: Callable[[tuple[object, ...], dict[str, object]], str] | None = None
 
     def description(self, arguments: tuple[object, ...], keywords: dict[str, object]) -> str:
@@ -288,18 +289,39 @@ def _loop() -> asyncio.AbstractEventLoop:
     return _environment_loop
 
 
-def run_atomically(awaitable: Awaitable[object]) -> object:
-    """Run a stand-in's awaitable to completion now, on tla-py's own loop, so it is one step of the task."""
+def run_atomically(awaitable: Awaitable[object], *, on_loop: bool = True) -> object:
+    """Run a stand-in's awaitable to completion now, so it is one step of the task.
+
+    on_loop runs it on tla-py's own event loop, for a stand-in that waits on futures (fakeredis does);
+    otherwise it is driven directly, which is much faster and suits an in-memory object.
+    """
     global _inside_stand_in
     outer = asyncio.events._get_running_loop()
     asyncio.events._set_running_loop(None)
     _inside_stand_in = True
     try:
         with clock.applied():
-            return _loop().run_until_complete(_bounded(awaitable))
+            if on_loop:
+                return _loop().run_until_complete(_bounded(awaitable))
+            return _drive(awaitable)
     finally:
         _inside_stand_in = False
         asyncio.events._set_running_loop(outer)
+
+
+def _drive(awaitable: Awaitable[object]) -> object:
+    steps = awaitable.__await__()
+    while True:
+        try:
+            waited = steps.send(None)
+        except StopIteration as done:
+            return done.value
+        if waited is not None:
+            steps.close()
+            raise EnvironmentDeclarationError(
+                f"a stand-in waited on {waited!r}; declare it with environment(..., on_loop=True) so tla-py "
+                "runs it on an event loop"
+            )
 
 
 async def _bounded(awaitable: Awaitable[object]) -> object:
@@ -339,7 +361,7 @@ def _perform(point: Point, original: Callable[..., object], arguments: tuple, ke
                 f"{point.name} returned an awaitable, but tla-py read it as a plain call; declare it with "
                 "environment(..., awaitable=[...]) so awaiting it is a place other tasks can run"
             )
-        result = run_atomically(result)
+        result = run_atomically(result, on_loop=point.on_loop)
     if fault is not None:
         raise fault.make(description)
     if point.is_async and not point.is_quiet:
@@ -444,6 +466,7 @@ def environment(
     awaitable: Iterable[str] = (),
     state: bool = True,
     name: str | None = None,
+    on_loop: bool = False,
 ) -> None:
     """Declare calls that are I/O: each one is a place other tasks can run and a place the call can fail.
 
@@ -453,7 +476,8 @@ def environment(
     contents are state, with expiry on tla-py's logical clock). A method is awaited I/O when it is an async
     def, or when it is named in awaitable; any other method is a plain call that can fail but not suspend.
     faults are exception classes or instances (raised before the call runs) or Fault(...) values; each
-    target kind has its own default. The functions are replaced in place, so code that already imported
+    target kind has its own default. on_loop runs a stand-in that waits on futures on an event loop.
+    The functions are replaced in place, so code that already imported
     the object or function sees the I/O points.
     """
     declared = _declaring_environment(2)
@@ -466,15 +490,15 @@ def environment(
             if server_state is not None:
                 declared.stand_ins.append(server_state)
         elif isinstance(target, types.MethodType):
-            _wrap_method(declared, target.__self__, target.__name__, chosen or DEFAULT_FAULTS, awaitable)
+            _wrap_method(declared, target.__self__, target.__name__, chosen or DEFAULT_FAULTS, awaitable, on_loop)
         elif isinstance(target, types.FunctionType | types.BuiltinFunctionType):
-            _wrap_function(declared, target, chosen or DEFAULT_FAULTS, awaitable)
+            _wrap_function(declared, target, chosen or DEFAULT_FAULTS, awaitable, on_loop)
         elif isinstance(target, type):
             for method in _public_methods(target, methods):
-                _wrap_class_method(declared, target, method, chosen or DEFAULT_FAULTS, awaitable)
+                _wrap_class_method(declared, target, method, chosen or DEFAULT_FAULTS, awaitable, on_loop)
         else:
             wrapped = [
-                _wrap_method(declared, target, method, chosen or DEFAULT_FAULTS, awaitable)
+                _wrap_method(declared, target, method, chosen or DEFAULT_FAULTS, awaitable, on_loop)
                 for method in _public_methods(type(target), methods)
             ]
             label = name or type(target).__name__
@@ -541,19 +565,24 @@ def _public_methods(cls: type, methods: Iterable[str] | None) -> list[str]:
     ]
 
 
-def _point(name: str, function: object, faults: tuple[Fault, ...], awaitable: Iterable[str]) -> Point:
+def _point(name: str, function: object, faults: tuple[Fault, ...], awaitable: Iterable[str], on_loop: bool) -> Point:
     unwrapped = inspect.unwrap(function) if callable(function) else function  # type: ignore[arg-type]
     is_async = inspect.iscoroutinefunction(unwrapped) or name.rsplit(".", 1)[-1] in set(awaitable)
-    return Point(name, faults, is_async)
+    return Point(name, faults, is_async, on_loop=on_loop)
 
 
 def _wrap_method(
-    declared: Environment, target: object, method: str, faults: tuple[Fault, ...], awaitable: Iterable[str]
+    declared: Environment,
+    target: object,
+    method: str,
+    faults: tuple[Fault, ...],
+    awaitable: Iterable[str],
+    on_loop: bool,
 ) -> str:
     bound = getattr(target, method)
     if hasattr(bound, "__tla_point__"):
         return method
-    point = _point(f"{type(target).__name__}.{method}", bound, faults, awaitable)
+    point = _point(f"{type(target).__name__}.{method}", bound, faults, awaitable, on_loop)
     try:
         setattr(target, method, _wrap(point, bound))
     except AttributeError as error:
@@ -565,21 +594,25 @@ def _wrap_method(
 
 
 def _wrap_class_method(
-    declared: Environment, cls: type, method: str, faults: tuple[Fault, ...], awaitable: Iterable[str]
+    declared: Environment, cls: type, method: str, faults: tuple[Fault, ...], awaitable: Iterable[str], on_loop: bool
 ) -> None:
     function = inspect.getattr_static(cls, method)
     if hasattr(function, "__tla_point__"):
         return
-    point = _point(f"{cls.__name__}.{method}", function, faults, awaitable)
+    point = _point(f"{cls.__name__}.{method}", function, faults, awaitable, on_loop)
     wrapped = _wrap(point, function)
     setattr(cls, method, wrapped)
     declared.points.append(point)
 
 
 def _wrap_function(
-    declared: Environment, function: Callable[..., object], faults: tuple[Fault, ...], awaitable: Iterable[str]
+    declared: Environment,
+    function: Callable[..., object],
+    faults: tuple[Fault, ...],
+    awaitable: Iterable[str],
+    on_loop: bool,
 ) -> None:
-    point = _point(function.__name__, function, faults, awaitable)
+    point = _point(function.__name__, function, faults, awaitable, on_loop)
     wrapped = _wrap(point, function)
     replaced = 0
     for module in list(sys.modules.values()):

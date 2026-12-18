@@ -153,8 +153,6 @@ def test_cli_prints_a_replay_command_that_reproduces_the_trace():
     assert found.returncode == 12
     command = next(line for line in found.stdout.splitlines() if line.startswith("Replay it:"))
     schedule = command.split("--replay ", 1)[1].strip("'")
-    again = subprocess.run(
-        [TLA_PY, str(path), "--replay", schedule], capture_output=True, text=True
-    )
+    again = subprocess.run([TLA_PY, str(path), "--replay", schedule], capture_output=True, text=True)
     assert again.returncode == 12
     assert "the task ended with the injected TimeoutError" in again.stdout

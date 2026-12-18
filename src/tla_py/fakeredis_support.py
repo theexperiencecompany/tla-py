@@ -68,7 +68,10 @@ class RedisServerState:
 
         now = clock.now()
         return [
-            (index, [(key, item) for key, item in database._dict.items() if item.expireat is None or item.expireat >= now])
+            (
+                index,
+                [(key, item) for key, item in database._dict.items() if item.expireat is None or item.expireat >= now],
+            )
             for index, database in sorted(self.server.dbs.items())
         ]
 
@@ -177,7 +180,13 @@ def declare(
 
 
 def _wrap_client(client: redis.asyncio.Redis, faults: tuple[Fault, ...], name: str, declared: Environment) -> None:
-    command = Point(f"{name}.execute_command", faults, True, describe=lambda arguments, _: f"{name} {_command(arguments)}")
+    command = Point(
+        f"{name}.execute_command",
+        faults,
+        True,
+        on_loop=True,
+        describe=lambda arguments, _: f"{name} {_command(arguments)}",
+    )
     client.execute_command = _wrap(command, client.execute_command)  # type: ignore[method-assign]
     declared.points.append(command)
     make_pipeline = client.pipeline
@@ -195,6 +204,7 @@ def _wrap_pipeline(pipeline: redis.asyncio.client.Pipeline, faults: tuple[Fault,
         f"{name}.immediate_execute_command",
         faults,
         True,
+        on_loop=True,
         describe=lambda arguments, _: f"{name} {_command(arguments)}",
     )
     pipeline.immediate_execute_command = _wrap(immediate, pipeline.immediate_execute_command)  # type: ignore[method-assign]
@@ -204,7 +214,7 @@ def _wrap_pipeline(pipeline: redis.asyncio.client.Pipeline, faults: tuple[Fault,
         kind = "MULTI/EXEC" if pipeline.is_transaction or pipeline.explicit_transaction else "pipeline"
         return f"{name} {kind} [{queued}]"
 
-    execute = Point(f"{name}.execute", faults, True, describe=describe_execute)
+    execute = Point(f"{name}.execute", faults, True, on_loop=True, describe=describe_execute)
     pipeline.execute = _wrap(execute, pipeline.execute)  # type: ignore[method-assign]
-    reset = Point(f"{name}.reset", (), True, is_quiet=True)
+    reset = Point(f"{name}.reset", (), True, is_quiet=True, on_loop=True)
     pipeline.reset = _wrap(reset, pipeline.reset)  # type: ignore[method-assign]

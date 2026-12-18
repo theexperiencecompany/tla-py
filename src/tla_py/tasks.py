@@ -12,19 +12,27 @@ schedules that reach the same configuration are searched once.
 import asyncio
 import contextlib
 import copy
-import dataclasses
 import ctypes
+import dataclasses
 import enum
 import functools
 import gc
-import inspect
 import sys
 import types
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
-from tla_py.environment import CLOCK_EPOCH, IO_CODE, MAX_CALLS_ATTRIBUTE, Environment, Pending, clock, environment_of, is_injected
+from tla_py.environment import (
+    CLOCK_EPOCH,
+    IO_CODE,
+    MAX_CALLS_ATTRIBUTE,
+    Environment,
+    Pending,
+    clock,
+    environment_of,
+    is_injected,
+)
 from tla_py.environment import step as io_step
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.model import Action, Model, State
@@ -282,7 +290,8 @@ class Run:
         if self.environment is None:
             return self._apply(transition, is_strict_throws=is_strict_throws, faulted=lambda: False)
         counted = isinstance(transition, Start | Call) and self._calls_left(transition.action) is not None
-        before = self.core_key() if counted else None
+        # A started task always counts; a sync call counts only when it changed something, as only then it steps.
+        before = self.core_key() if counted and isinstance(transition, Call) else None
         with (
             io_step(self.environment, transition.choices, self.faults_left) as context,
             clock.applied(),
@@ -291,12 +300,14 @@ class Run:
         self.faults_left = context.faults_left
         self.options = tuple(context.options)
         self.notes = [*context.notes, *self.notes]
-        if counted and outcome is Applied.STEPPED and self.core_key() != before:
+        if counted and outcome is Applied.STEPPED and (before is None or self.core_key() != before):
             name = transition.action.name  # type: ignore[union-attr]
             self.calls[name] = self.calls.get(name, 0) + 1
         return outcome
 
-    def _apply(self, transition: Transition, *, is_strict_throws: bool, faulted: Callable[[], bool]) -> Applied | Failed:
+    def _apply(
+        self, transition: Transition, *, is_strict_throws: bool, faulted: Callable[[], bool]
+    ) -> Applied | Failed:
         match transition:
             case Call(action=action, arguments=arguments):
                 try:
@@ -481,7 +492,7 @@ class Run:
         return (self.core_key(), tuple(sorted(self.calls.items())))
 
     def _task_key(self, task: _Task) -> tuple[object, ...]:
-        frames, leaf = self._chain(task)
+        frames = self._frames(task)
         key: tuple[object, ...] = tuple(
             (frame.cr_code.co_filename, frame.cr_code.co_qualname, frame.cr_frame.f_lasti, *self._frame_contents(frame))
             for frame in frames
@@ -504,7 +515,9 @@ class Run:
     def _frame_contents(self, frame: types.CoroutineType) -> tuple[object, object, object]:
         """Key a frame's locals, its evaluation stack, and the exception its except clause handles."""
         values, stack, handled = _frame_parts(frame)
-        where = f"{frame.cr_code.co_qualname} ({frame.cr_code.co_filename.rsplit('/', 1)[-1]}:{frame.cr_frame.f_lineno})"
+        where = (
+            f"{frame.cr_code.co_qualname} ({frame.cr_code.co_filename.rsplit('/', 1)[-1]}:{frame.cr_frame.f_lineno})"
+        )
         locals_key = tuple((name, self._keyed(value, f"local {name} in {where}")) for name, value in values.items())
         handled_key = None if handled is None else self._keyed(handled, f"the exception {where} handles")
         return locals_key, tuple(self._stack_key(item, where) for item in stack), handled_key
@@ -553,6 +566,8 @@ TICK_NAME = "<clock>"
 def settle_label(slot: int) -> str:
     """Name the step that answers a task's I/O request; its note says what the answer was."""
     return f"I/O answers [task {slot}]"
+
+
 TIME_NAME = "time"
 
 
@@ -753,7 +768,9 @@ def check_async(
             environment.restore()
 
 
-def _outcomes(search: _Search, node: _Node, transition: Transition) -> Iterator[tuple[Transition, Run, Applied | Failed]]:
+def _outcomes(
+    search: _Search, node: _Node, transition: Transition
+) -> Iterator[tuple[Transition, Run, Applied | Failed]]:
     """Take a transition once per combination of outcomes at the I/O calls it makes, each on a fresh replay.
 
     The first run picks the first outcome (the call succeeds) everywhere; each later one changes one
@@ -848,16 +865,16 @@ def format_schedule(initial: int, schedule: tuple[Transition, ...]) -> str:
         match transition:
             case Start(action=action, arguments=arguments) | Call(action=action, arguments=arguments):
                 verb = "start" if isinstance(transition, Start) else "call"
-                token = f"{verb} {action.name} {action.argument_lists.index(arguments)}"
+                written = f"{verb} {action.name} {action.argument_lists.index(arguments)}"
             case Resume(slot=slot):
-                token = f"resume {slot}"
+                written = f"resume {slot}"
             case Settle(slot=slot):
-                token = f"settle {slot}"
+                written = f"settle {slot}"
             case Tick():
-                token = "tick"
+                written = "tick"
         if transition.choices:
-            token += " !" + ",".join(map(str, transition.choices))
-        tokens.append(token)
+            written += " !" + ",".join(map(str, transition.choices))
+        tokens.append(written)
     return SCHEDULE_SEPARATOR.join(tokens)
 
 

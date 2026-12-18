@@ -29,6 +29,8 @@ def main() -> None:
     model = load_model(path)
     for name, reason in model.skipped:
         print(f"tla-py calls no {name}: {reason}")
+    for name, reason in model.untracked:
+        print(f"tla-py tracks no {name} as state: {reason}")
     print(
         f"Checking {path.name}: {len(model.state_names)} state variables, "
         f"{len(model.actions)} actions, {len(model.properties)} invariants and checks, "

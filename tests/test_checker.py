@@ -84,3 +84,11 @@ def test_invariant_that_changes_state_fails_loud():
 def test_deadlock_only_fails_when_asked():
     assert run(MODELS / "stuck.py").outcome is Outcome.PASSED
     assert run(MODELS / "stuck.py", should_check_deadlock=True).outcome is Outcome.DEADLOCK
+
+
+def test_unfingerprintable_constant_is_untracked_not_a_crash():
+    model = load_model(MODELS / "untracked.py")
+    assert [name for name, _ in model.untracked] == ["HANDLERS"]
+    assert "QUEUE" in model.state_names
+    result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=10_000)
+    assert result.outcome is Outcome.INVARIANT

@@ -2,6 +2,7 @@
 
 import dataclasses
 import enum
+from collections import deque
 
 PLAIN_TYPES = (bool, int, float, complex, str, bytes)
 
@@ -16,7 +17,7 @@ def fingerprint(value: object) -> object:
         return (type(value).__name__, value)
     if isinstance(value, enum.Enum):
         return ("enum", type(value).__qualname__, value.name)
-    if isinstance(value, list | tuple):
+    if isinstance(value, list | tuple | deque):
         return (type(value).__name__, tuple(fingerprint(item) for item in value))
     if isinstance(value, dict):
         # Dict order is observable in Python, so it is part of the state.

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.domains import UnlistableTypeError, list_values
+from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 MAX_ARGUMENT_LISTS = 1_000_000
 MUTATING_METHODS = frozenset(
@@ -60,6 +61,7 @@ class Model:
     actions: tuple[Action, ...]
     properties: tuple[Property, ...]
     skipped: tuple[tuple[str, str], ...]
+    untracked: tuple[tuple[str, str], ...]
     raise_lines: frozenset[int]
 
     def restore(self, state: State) -> None:
@@ -80,9 +82,11 @@ def load_model(path: Path) -> Model:
 
     function_nodes = _function_nodes(tree)
     unset_hints = _unset_hints(tree, module)
-    state_names = tuple(
+    data_names = [
         name for name in _assigned_names(tree) if name not in function_nodes and _is_data(getattr(module, name, None))
-    ) + tuple(unset_hints)
+    ]
+    untracked = {name: reason for name in data_names if (reason := _untrackable(getattr(module, name)))}
+    state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_hints)
     writes = _writes(function_nodes, frozenset(state_names))
     written = frozenset(name for names in writes.values() for name in names)
 
@@ -127,6 +131,7 @@ def load_model(path: Path) -> Model:
         actions=tuple(actions),
         properties=tuple(properties),
         skipped=tuple(skipped),
+        untracked=tuple(untracked.items()),
         raise_lines=raise_lines,
     )
 
@@ -166,6 +171,15 @@ def _is_data(value: object) -> bool:
         or typing.get_origin(value) is not None
         or type(value).__module__ == "typing"
     )
+
+
+def _untrackable(value: object) -> str:
+    """Return why tla-py can't copy and compare a value across states, or an empty string."""
+    try:
+        fingerprint(copy.deepcopy(value))
+    except (UnsupportedValueError, TypeError) as error:
+        return str(error)
+    return ""
 
 
 def _unset_hints(tree: ast.Module, module: types.ModuleType) -> dict[str, object]:

@@ -1,0 +1,160 @@
+"""Real application code: awaited I/O against stand-ins, every call a place to interleave and a place to fail."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tla_py.checker import check
+from tla_py.model import load_model
+from tla_py.replay import replay
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
+from tla_py.verdict import Outcome, Result
+
+REALCODE = Path(__file__).parent / "models" / "realcode"
+TLA_PY = str(Path(sys.executable).parent / "tla-py")
+SET_CLAIM = "redis SET dispatch:c1:t1 1 NX EX 600"
+
+
+def run(name: str, **overrides: object) -> Result:
+    settings: dict = {
+        "is_strict_throws": False,
+        "should_check_deadlock": False,
+        "max_states": 50_000,
+        "max_tasks": 2,
+        "max_faults": 1,
+        "max_clock_steps": 1,
+    }
+    settings.update(overrides)
+    return check(load_model(REALCODE / f"{name}.py"), **settings)
+
+
+def labels(result: Result) -> list[str]:
+    return [step.label for step in result.trace]
+
+
+def test_claim_stranded_by_a_timeout_after_the_write_is_the_shortest_trace():
+    result = run("dispatch_strands_claim")
+    assert result.outcome is Outcome.INVARIANT
+    assert labels(result) == [
+        "<Initial predicate>",
+        f"deliver() [task 1]: waits on {SET_CLAIM}",
+        f"I/O answers [task 1]: {SET_CLAIM} raised TimeoutError (injected, after the call ran)",
+        "deliver() resumes [task 1]: the task ended with the injected TimeoutError",
+    ]
+    assert repr(result.trace[-1].state["redis"]) == "{'dispatch:c1:t1': '1' (ttl 600s)}"
+    assert result.replay == "init 0; start deliver 0; settle 1 !2; resume 1"
+
+
+def test_claim_stranded_by_a_failed_enqueue_when_the_claim_itself_cannot_fail():
+    """With only a connection error that stops a call before it runs, the bug needs the later call to fail."""
+    result = run("dispatch_strands_claim_enqueue")
+    assert result.outcome is Outcome.INVARIANT
+    assert labels(result)[1:] == [
+        f"deliver() [task 1]: waits on {SET_CLAIM}",
+        f"I/O answers [task 1]: {SET_CLAIM} -> True",
+        "deliver() resumes [task 1]: waits on MemoryOutbox.enqueue('t1')",
+        "I/O answers [task 1]: MemoryOutbox.enqueue('t1') raised ConnectionError (injected, before the call ran)",
+        "deliver() resumes [task 1]: the task ended with the injected ConnectionError",
+    ]
+
+
+def test_dispatch_that_gives_the_claim_back_passes():
+    result = run("dispatch_releases_claim")
+    assert result.outcome is Outcome.PASSED
+    assert result.distinct > 100
+
+
+def test_without_faults_the_stranding_dispatch_passes():
+    assert run("dispatch_strands_claim", max_faults=0).outcome is Outcome.PASSED
+
+
+def test_a_claim_that_expires_lets_a_late_delivery_enqueue_again():
+    result = run("dispatch_twice_after_ttl", max_faults=0)
+    assert result.outcome is Outcome.INVARIANT
+    assert "time passes to +600s" in labels(result)
+    assert result.trace[-1].state["MemoryOutbox"] == {"jobs": ["t1", "t1"]}
+    assert run("dispatch_twice_after_ttl", max_faults=0, max_clock_steps=0).outcome is Outcome.PASSED
+
+
+def test_requests_of_two_tasks_are_answered_in_any_order():
+    """The racy counter loses an update only when task 2's GET is answered before task 1's SET."""
+    result = run("counter_racy", max_faults=0)
+    assert result.outcome is Outcome.INVARIANT
+    settles = [label for label in labels(result) if label.startswith("I/O answers")]
+    assert settles[:3] == [
+        "I/O answers [task 1]: redis GET n -> None",
+        "I/O answers [task 2]: redis GET n -> None",
+        "I/O answers [task 1]: redis SET n 1 -> True",
+    ]
+
+
+@pytest.mark.parametrize("max_faults", [0, 1])
+def test_watch_multi_exec_retry_counts_every_increment(max_faults: int):
+    assert run("counter_watched", max_faults=max_faults).outcome is Outcome.PASSED
+
+
+def test_a_failed_sync_call_keeps_what_the_action_wrote_before_it():
+    result = run("notify_partial_write")
+    assert result.outcome is Outcome.INVARIANT
+    assert labels(result)[1] == (
+        "notify(): Mailer.send('ana') raised ConnectionError (injected, before the call ran); "
+        "the call ended with ConnectionError"
+    )
+    assert result.trace[-1].state["marked"] == ["ana"]
+    assert run("notify_partial_write", max_faults=0).outcome is Outcome.PASSED
+
+
+def test_faults_raise_the_classes_the_model_names():
+    result = run("custom_faults")
+    assert result.outcome is Outcome.INVARIANT
+    assert "raised RepositoryUnavailable (injected, before the call ran)" in labels(result)[2]
+
+
+def test_state_another_module_keeps_must_be_declared():
+    with pytest.raises(ReplayDivergedError, match=r"tla_py.state"):
+        run("hidden_state_undeclared")
+    assert run("hidden_state_declared").outcome is Outcome.PASSED
+
+
+def test_a_task_holding_an_uncomparable_object_names_it():
+    with pytest.raises(UnkeyableValueError, match=r"local guard in write \(unkeyable.py:15\)"):
+        run("unkeyable")
+
+
+def test_a_check_leaves_the_stand_ins_as_it_found_them():
+    model = load_model(REALCODE / "dispatch_twice_after_ttl.py")
+    check(model, is_strict_throws=False, should_check_deadlock=False, max_states=50_000, max_faults=0)
+    server = model.module.redis.connection_pool.connection_kwargs["server"]
+    assert not server.dbs[0]._dict
+    assert model.module.outbox.jobs == []
+
+
+def test_replaying_a_trace_reproduces_it_step_for_step():
+    found = run("dispatch_strands_claim_enqueue")
+    model = load_model(REALCODE / "dispatch_strands_claim_enqueue.py")
+    again = replay(model, found.replay)
+    assert again.outcome is Outcome.INVARIANT
+    assert labels(again) == labels(found)
+    assert [step.state for step in again.trace] == [step.state for step in found.trace]
+
+
+def test_replaying_a_passing_schedule_reports_a_pass():
+    model = load_model(REALCODE / "dispatch_releases_claim.py")
+    result = replay(model, "init 0; start deliver 0; settle 1; resume 1; settle 1; resume 1")
+    assert result.outcome is Outcome.PASSED
+    assert result.trace[-1].state["MemoryOutbox"] == {"jobs": ["t1"]}
+
+
+def test_cli_prints_a_replay_command_that_reproduces_the_trace():
+    path = REALCODE / "dispatch_strands_claim.py"
+    found = subprocess.run([TLA_PY, str(path)], capture_output=True, text=True)
+    assert found.returncode == 12
+    command = next(line for line in found.stdout.splitlines() if line.startswith("Replay it:"))
+    schedule = command.split("--replay ", 1)[1].strip("'")
+    again = subprocess.run(
+        [TLA_PY, str(path), "--replay", schedule], capture_output=True, text=True
+    )
+    assert again.returncode == 12
+    assert "the task ended with the injected TimeoutError" in again.stdout

@@ -8,6 +8,11 @@ dependencies = []
 [project.scripts]
 tla-py = "tla_py.cli:main"
 
+[project.optional-dependencies]
+fakeredis = [
+    "fakeredis>=2.34",
+]
+
 [dependency-groups]
 dev = ["pytest>=8"]
 

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.domains import UnlistableTypeError, list_values
+from tla_py.environment import environment_of
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 MAX_ARGUMENT_LISTS = 1_000_000
@@ -103,8 +104,13 @@ def load_model(path: Path) -> Model:
 
     function_nodes = _function_nodes(tree)
     unset_hints = _unset_hints(tree, module)
+    declared = environment_of(module)
     data_names = [
-        name for name in _assigned_names(tree) if name not in function_nodes and _is_data(getattr(module, name, None))
+        name
+        for name in _assigned_names(tree)
+        if name not in function_nodes
+        and _is_data(getattr(module, name, None))
+        and not (declared is not None and declared.owns(getattr(module, name)))
     ]
     untracked = {name: reason for name in data_names if (reason := _untrackable(getattr(module, name)))}
     state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_hints)

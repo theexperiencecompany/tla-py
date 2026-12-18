@@ -1,10 +1,14 @@
 """Turn a state into a hashable key, so two equal states are searched once."""
 
 import dataclasses
+import datetime
 import enum
+import pathlib
+import uuid
 from collections import deque
 
 PLAIN_TYPES = (bool, int, float, complex, str, bytes)
+VALUE_TYPES = (datetime.date, datetime.timedelta, uuid.UUID, pathlib.PurePath)
 
 
 class UnsupportedValueError(Exception):
@@ -13,8 +17,10 @@ class UnsupportedValueError(Exception):
 
 def fingerprint(value: object) -> object:
     """Return a hashable key that is equal exactly when two values behave the same."""
-    if value is None or isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum):
+    if value is None or (isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum)):
         return (type(value).__name__, value)
+    if isinstance(value, VALUE_TYPES):
+        return (type(value).__name__, repr(value))
     if isinstance(value, enum.Enum):
         return ("enum", type(value).__qualname__, value.name)
     if isinstance(value, list | tuple | deque):

@@ -6,6 +6,7 @@ each round trip one I/O point. Key expiry reads tla-py's logical clock.
 """
 
 import copy
+import heapq
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -13,7 +14,6 @@ from dataclasses import dataclass, field
 import redis.asyncio
 import redis.exceptions
 from fakeredis import FakeServer
-from fakeredis._core._database import Database, Item
 
 from tla_py.fingerprint import fingerprint
 from tla_py.realcode import Environment, Fault, Point, _wrap
@@ -38,33 +38,32 @@ class RedisServerState:
     name: str
     server: FakeServer
     clients: list[redis.asyncio.Redis] = field(default_factory=list)
-    initial: dict[int, list[tuple[bytes, object, float | None]]] = field(default_factory=dict)
+    initial: dict[int, dict[bytes, object]] = field(default_factory=dict)
+
+    # Only what every supported fakeredis has: server.dbs, a database's _dict of items (each with a value and
+    # an expireat) and its _watches. Newer releases also index expiries in _expiry_heap, rebuilt on restore.
 
     def capture(self) -> None:
-        self.initial = {
-            index: [(key, copy.deepcopy(item.value), item.expireat) for key, item in database._dict.items()]
-            for index, database in self.server.dbs.items()
-        }
+        self.initial = {index: copy.deepcopy(database._dict) for index, database in self.server.dbs.items()}
 
     def restore(self) -> None:
         for index in list(self.server.dbs):
             if index not in self.initial:
                 del self.server.dbs[index]
         for index, items in self.initial.items():
-            database: Database = self.server.dbs[index]
+            database = self.server.dbs[index]
             database._dict.clear()
+            database._dict.update(copy.deepcopy(items))
             database._watches.clear()
-            if isinstance(getattr(database, "_expiry_heap", None), list):  # fakeredis 2.35+ indexes expiries
-                database._expiry_heap.clear()
-            for key, value, expireat in items:
-                item = Item(copy.deepcopy(value))
-                item.expireat = expireat
-                database[key] = item
+            heap = getattr(database, "_expiry_heap", None)
+            if isinstance(heap, list):
+                heap[:] = [(item.expireat, key) for key, item in database._dict.items() if item.expireat is not None]
+                heapq.heapify(heap)
         for client in self.clients:
             # Connections from a discarded replay may hold WATCHes or a half-read reply.
             client.connection_pool.reset()
 
-    def _live(self) -> list[tuple[int, list[tuple[bytes, Item]]]]:
+    def _live(self) -> list[tuple[int, list[tuple[bytes, object]]]]:
         from tla_py.realcode import clock
 
         now = clock.now()
@@ -116,7 +115,7 @@ class RedisServerState:
         return self.key_object(value) is not None
 
     def _pipeline_key(self, pipeline: redis.asyncio.client.Pipeline) -> object:
-        socket = getattr(pipeline.connection, "_sock", None)
+        socket = None if pipeline.connection is None else _socket_of(pipeline.connection)
         watches = () if socket is None else tuple(sorted(key for key, _database in socket._watches))
         notified = False if socket is None else socket._watch_notified
         stack = tuple(fingerprint(tuple(arguments)) for arguments, _options in pipeline.command_stack)
@@ -132,6 +131,18 @@ class Expiring:
 
     def __repr__(self) -> str:
         return f"{self.value!r} (ttl {self.seconds_left:g}s)"
+
+
+def _socket_of(connection: object) -> object:
+    """The fake socket behind a connection: it holds the WATCHed keys and whether one was written since."""
+    if not hasattr(connection, "_sock"):
+        raise TypeError(f"tla-py can't find the fake socket of a {type(connection).__qualname__}")
+    socket = connection._sock
+    if socket is not None and not (hasattr(socket, "_watches") and hasattr(socket, "_watch_notified")):
+        raise TypeError(
+            f"tla-py can't read the WATCH state of a {type(connection).__qualname__} on this fakeredis version"
+        )
+    return socket
 
 
 def _server_of(client: object) -> object:

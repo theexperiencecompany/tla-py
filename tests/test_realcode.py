@@ -31,7 +31,8 @@ def run(name: str, **overrides: object) -> Result:
 
 
 def labels(result: Result) -> list[str]:
-    return [step.label for step in result.trace]
+    # redis-py 5 sends SET's options as EX 600 NX, later releases as NX EX 600; the trace shows what it sent.
+    return [step.label.replace("EX 600 NX", "NX EX 600") for step in result.trace]
 
 
 def test_claim_stranded_by_a_timeout_after_the_write_is_the_shortest_trace():

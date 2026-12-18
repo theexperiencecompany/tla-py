@@ -11,6 +11,7 @@ from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
+from tla_py.tlc_jar import TlcJarError
 from tla_py.translate import TranslationError, explain, translate
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result
 
@@ -89,7 +90,7 @@ def main() -> None:
         print(f"tla-py can't check {path.name} with TLC: {error}")
         print("Run it with --engine python to check it by running the Python directly.")
         sys.exit(EXIT_UNTRANSLATABLE)
-    except TlcError as error:
+    except (TlcError, TlcJarError) as error:
         print(f"tla-py couldn't run TLC: {error}")
         sys.exit(EXIT_TLC_FAILED)
     if options.emit_tla:

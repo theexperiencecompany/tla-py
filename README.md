@@ -80,7 +80,7 @@ uv run tla-py model.py --emit-tla out/   # keep the generated TLA+ and TLC's out
 
 Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--engine python`, `--no-cross-check`.
 
-Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 11 deadlock, 12 invariant or check failed.
+Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant or check failed.
 
 ## Not supported yet
 

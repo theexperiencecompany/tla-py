@@ -1,6 +1,7 @@
+import threading
 from collections import deque
 
-HANDLERS = {"a": print}
+HANDLERS = threading.Lock()
 QUEUE = deque([1])
 count = 0
 

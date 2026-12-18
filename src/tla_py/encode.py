@@ -1,11 +1,13 @@
 """Encode Python values as PyRuntime's tagged TLA+ records."""
 
 import asyncio
+import dataclasses
 import enum
 from collections.abc import Callable
 
 from tla_py.errors import TranslationError
 
+DATACLASS_FACTORY = dataclasses._HAS_DEFAULT_FACTORY  # type: ignore[attr-defined]
 UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
 
 
@@ -31,6 +33,9 @@ def to_tla(value: object, refer: Callable[[object], str] | None = None) -> str:
         return f"{kind}({{{', '.join(to_tla(item, refer) for item in value)}}})"
     if isinstance(value, enum.Enum):
         return enum_literal(value)
+    if value is DATACLASS_FACTORY:
+        # The default a dataclass __init__ declares for a default_factory field: "call the factory".
+        return '[t |-> "factory"]'
     if isinstance(value, asyncio.Lock):
         if value.locked() or value._waiters:
             raise TranslationError("tla-py translates an asyncio.Lock only while it is free, as a module creates it")

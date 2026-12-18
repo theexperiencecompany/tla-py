@@ -32,7 +32,7 @@ def fingerprint(value: object) -> object:
 
 def is_instance(value: object) -> bool:
     """True for a class instance whose attributes are its state (not a function, class or module)."""
-    if isinstance(value, BaseException | type | types.ModuleType) or callable(value):
+    if isinstance(value, BaseException | type | types.ModuleType | enum.Enum) or callable(value):
         return False
     return hasattr(value, "__dict__") or (dataclasses.is_dataclass(value) and not isinstance(value, type))
 

@@ -194,7 +194,11 @@ class _Translator(ObjectTranslation):
             [name for name, written in model.writes.items() if written],
             self.classes.by_name,
         )
-        self.hoister = Hoister(self.effects.must_be_statement)
+        self.hoister = Hoister(
+            self.effects.must_be_statement,
+            lambda call: isinstance(call.func, ast.Attribute) and call.func.attr in MUTATING_METHODS,
+            self.is_isolated_effect,
+        )
 
     # ------------------------------------------------------------------ module
 
@@ -702,10 +706,14 @@ class _Translator(ObjectTranslation):
         if isinstance(value, ast.Call) and self.is_construction(value):
             return self._construct(value, function, env, renames, then)
         if isinstance(value, ast.Call) and self.is_user_method_call(value):
-            if value.func.attr in MUTATING_METHODS or value.func.attr in READ_METHODS:  # type: ignore[attr-defined]
-                raise TranslationError(
-                    f"tla-py can't tell whether .{value.func.attr} on line {value.lineno} is the builtin method "  # type: ignore[attr-defined]
-                    "or a method of a class in the module, which share the name"
+            if value.func.attr in MUTATING_METHODS:  # type: ignore[attr-defined]
+                # A class in the module has a method named like list's or set's: dispatch on the receiver.
+                receiver = self._fresh("o")
+                return (
+                    f"(LET {receiver} == {self._expr(value.func.value, function, env, renames)} IN "  # type: ignore[attr-defined]
+                    f'IF ~IsExc({receiver}) /\\ {receiver}.t = "ref" '
+                    f"THEN {self._method_effect(value, function, env, renames, then)} "
+                    f"ELSE {self._mutating_method(value, function, env, renames, then)})"
                 )
             return self._method_effect(value, function, env, renames, then)
         if (
@@ -1445,19 +1453,32 @@ class _Translator(ObjectTranslation):
                 raise TranslationError(
                     f".{func.attr} changes state, so tla-py translates it only as a statement (line {node.lineno})"  # type: ignore[attr-defined]
                 )
-            if func.attr in READ_METHODS or func.attr in MUTATING_METHODS:  # type: ignore[attr-defined]
-                raise TranslationError(
-                    f"tla-py can't tell whether .{func.attr} on line {node.lineno} is the builtin method "  # type: ignore[attr-defined]
-                    "or a method of a class in the module, which share the name"
+            if func.attr in READ_METHODS:  # type: ignore[attr-defined]
+                # A class in the module has a method named like dict's or list's: dispatch on the receiver.
+                receiver = self._fresh("o")
+                return (
+                    f"(LET {receiver} == {self._expr(func.value, function, env, renames)} IN "  # type: ignore[attr-defined]
+                    f'IF ~IsExc({receiver}) /\\ {receiver}.t = "ref" '
+                    f"THEN {self._pure_method(node, function, env, renames)} "
+                    f"ELSE {self._read_method(node, function, env, renames)})"
                 )
             return self._pure_method(node, function, env, renames)
         if isinstance(func, ast.Attribute):
-            method = func.attr
-            if method in MUTATING_METHODS:
+            if func.attr in MUTATING_METHODS:
                 raise TranslationError(
-                    f".{method} changes its receiver, so tla-py translates it only as a whole statement "
+                    f".{func.attr} changes its receiver, so tla-py translates it only as a whole statement "
                     f"(line {node.lineno})"
                 )
+            return self._read_method(node, function, env, renames)
+        if isinstance(func, ast.Name):
+            return self._builtin(func.id, node, function, env, renames)
+        raise TranslationError(f"tla-py can't translate this call (line {node.lineno})")
+
+    def _read_method(self, node: ast.Call, function: _Function, env: str, renames: dict[str, str]) -> str:
+        """A builtin method that reads its receiver: d.get(k), xs.index(x), ..."""
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            method = func.attr
             operator = READ_METHODS.get(method, {}).get(len(node.args))
             if operator is None or node.keywords:
                 raise TranslationError(f"tla-py can't translate the method .{method} (line {node.lineno})")
@@ -1466,9 +1487,7 @@ class _Translator(ObjectTranslation):
             if method == "get" and len(node.args) == 1:
                 expressions.append("PyNone")
             return self._strict(expressions, lambda values: f"{operator}({', '.join(values)})")
-        if isinstance(func, ast.Name):
-            return self._builtin(func.id, node, function, env, renames)
-        raise TranslationError(f"tla-py can't translate this call (line {node.lineno})")
+        raise TranslationError(f"tla-py expected a method call (line {node.lineno})")
 
     def _builtin(self, name: str, node: ast.Call, function: _Function, env: str, renames: dict[str, str]) -> str:
         if node.keywords:

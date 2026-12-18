@@ -281,6 +281,52 @@ class ObjectTranslation:
 
     # ---------------------------------------------------------- constructing
 
+    def is_isolated_effect(self: "_Translator", call: ast.Call, receiver: ast.expr) -> bool:
+        """True when a call can't change which list, dict or set the receiver expression names."""
+        root, keys = receiver, 0
+        while isinstance(root, ast.Subscript):
+            root, keys = root.value, keys + 1
+        if isinstance(call.func, ast.Name) and call.func.id in self.function_nodes and isinstance(root, ast.Name):
+            # A function that writes only other module names, and changes no object, leaves the receiver be.
+            writes = self.model.writes.get(call.func.id, frozenset())
+            return root.id not in writes and call.func.id not in self._heap_changers()
+        return self.is_isolated_construction(call)
+
+    def _heap_changers(self: "_Translator") -> frozenset[str]:
+        """Module functions that change objects, not only module names."""
+        return frozenset(
+            name
+            for name, node in self.function_nodes.items()
+            if any(
+                isinstance(sub, ast.Call) and (self.is_construction(sub) or self.is_user_method_call(sub))
+                or isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store)
+                for sub in ast.walk(node)
+            )
+        )
+
+    def is_isolated_construction(self: "_Translator", call: ast.Call) -> bool:
+        """True for C(...) whose initialisation sets only the new object's own attributes."""
+        if not self.is_construction(call):
+            return False
+        info = self.classes.by_name[call.func.id]  # type: ignore[attr-defined]
+        for name in ("__init__", "__post_init__"):
+            method = info.methods.get(name)
+            if method is None:
+                continue
+            if method.node is None:
+                return False
+            self_name = method.node.args.args[0].arg if method.node.args.args else ""
+            for sub in ast.walk(method.node):
+                if isinstance(sub, ast.Call) and self.effects.changes_state(sub):
+                    return False
+                if isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store) and not (
+                    isinstance(sub.value, ast.Name) and sub.value.id == self_name
+                ):
+                    return False
+                if isinstance(sub, ast.Global):
+                    return False
+        return True
+
     def is_construction(self: "_Translator", call: ast.Call) -> bool:
         return (
             isinstance(call.func, ast.Name)

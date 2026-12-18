@@ -30,6 +30,7 @@ HEAP_FIELD = f"g_{HEAP}"
 # Library hooks that would change what an attribute access, truth test or iteration does.
 CUSTOM_HOOKS = ("__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__bool__", "__len__", "__iter__")
 COMPARISON_HOOKS = ("__eq__", "__hash__")
+INIT_METHODS = ("__init__", "__post_init__")
 
 
 class MethodKind(enum.StrEnum):
@@ -148,9 +149,11 @@ class Classes:
             else:
                 module_bases.append(base.__name__)
             for name, value in vars(base).items():
-                if _is_dunder(name) or name in info.methods or name in info.data:
+                if (_is_dunder(name) and name not in INIT_METHODS) or name in info.methods or name in info.data:
                     continue
                 if base_node is None:
+                    if name in INIT_METHODS:
+                        continue
                     if callable(value) or isinstance(value, property | staticmethod | classmethod):
                         info.methods[name] = Method(base.__qualname__, None, MethodKind.METHOD)
                     continue

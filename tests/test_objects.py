@@ -1,0 +1,189 @@
+"""Objects, records, decorators and keywords: what tla-py lists, calls and translates, and that TLC agrees."""
+
+import copy
+import dataclasses
+import enum
+import typing
+from pathlib import Path
+from typing import Annotated, NotRequired, TypedDict
+
+import annotated_types
+import attrs
+import pytest
+from pydantic import BaseModel, Field, model_validator
+
+from tla_py.callables import CallKind
+from tla_py.checker import check
+from tla_py.crosscheck import find_differences
+from tla_py.domains import UnlistableTypeError, list_values
+from tla_py.fingerprint import fingerprint
+from tla_py.model import load_model
+from tla_py.tlc import run_tlc
+from tla_py.translate import TranslationError, explain, translate
+from tla_py.verdict import Outcome
+
+MODELS = Path(__file__).parent / "models"
+SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
+
+
+class Color(enum.Enum):
+    RED = 1
+    BLUE = 2
+
+
+class Inner(BaseModel):
+    color: Color
+    count: int = Field(ge=0, le=10)
+
+
+class Outer(BaseModel):
+    inner: Inner | None = None
+    code: str = Field(min_length=2, max_length=2)
+
+    @model_validator(mode="after")
+    def no_bb(self) -> "Outer":
+        if self.code == "bb":
+            raise ValueError("bb is reserved")
+        return self
+
+
+class Node(BaseModel):
+    children: list["Node"]
+
+
+class Wide(BaseModel):
+    a: list[int]
+    b: list[int]
+    c: list[int]
+
+
+class Patch(TypedDict):
+    on: bool
+    size: NotRequired[Annotated[int, annotated_types.Interval(ge=1, le=2)]]
+
+
+@attrs.define
+class Settings:
+    enabled: bool
+    _retries: int = 0
+
+
+def test_pydantic_fields_take_their_constraints_and_boundaries():
+    counts = sorted({inner.count for inner in list_values(Inner)})
+    assert counts == [0, 1, 2, 3, 9, 10]
+
+
+def test_a_model_validator_rejects_combinations_no_caller_can_pass():
+    codes = {outer.code for outer in list_values(Outer)}
+    assert codes == {"aa"}
+    assert any(outer.inner is None for outer in list_values(Outer))
+
+
+def test_a_model_that_contains_itself_is_refused_by_name():
+    with pytest.raises(UnlistableTypeError, match="Node.children: Node, which contains itself"):
+        list_values(Node)
+
+
+def test_a_model_too_wide_names_its_widest_field():
+    with pytest.raises(UnlistableTypeError, match=r"Wide, whose fields make 64,000,000 combinations.*widest field is a"):
+        list_values(Wide)
+
+
+def test_typeddict_optional_keys_may_be_absent_and_annotated_bounds_apply():
+    assert list_values(Patch) == [
+        {"on": False, "size": 1},
+        {"on": False, "size": 2},
+        {"on": False},
+        {"on": True, "size": 1},
+        {"on": True, "size": 2},
+        {"on": True},
+    ]
+
+
+def test_attrs_and_bound_type_variables_are_listed():
+    assert {(settings.enabled, settings._retries) for settings in list_values(Settings)} >= {(True, 0), (False, 3)}
+    assert list_values(typing.TypeVar("T", bound=bool)) == [False, True]
+
+
+def test_an_unlistable_field_with_a_default_takes_only_its_default_and_says_so():
+    @dataclasses.dataclass
+    class Job:
+        done: bool
+        handler: typing.Any = None
+
+    notes: list[str] = []
+    assert [job.handler for job in list_values(Job, notes)] == [None, None]
+    assert notes == ["Job.handler takes only its default: Any, whose values tla-py can't list"]
+
+
+def test_decorated_functions_are_called_through_what_their_decorator_exposes():
+    model = load_model(MODELS / "decorated" / "model.py")
+    kinds = {name: target.kind for name, target in model.targets.items()}
+    assert kinds == {
+        "bump": CallKind.PLAIN,
+        "cached_square": CallKind.CACHE,
+        "forwarded": CallKind.IDENTITY,
+        "logged_add": CallKind.WRAPPER,
+        "tool_add": CallKind.HOLDER,
+        "count_is_small": CallKind.PLAIN,
+    }
+    assert dict(model.not_functions) == {"Limit": "Limit is a class, not a function"}
+    reasons = explain(model)
+    assert reasons["forwarded"] is None
+    assert reasons["tool_add"] is None
+    assert "wrapped by the function tests.models.decorated.decorators.logged.<locals>.wrapper" in str(
+        reasons["logged_add"]
+    )
+
+
+def test_variadic_parameters_get_tuples_and_dicts_of_their_type():
+    model = load_model(MODELS / "decorated" / "model.py")
+    bump = next(action for action in model.actions if action.name == "bump")
+    assert ((1, 1), {"a": True}) in bump.argument_lists
+    assert bump.label(((1,), {"b": False})) == "bump(1, b=False)"
+
+
+def test_fingerprint_tells_one_shared_object_from_two_equal_copies():
+    @dataclasses.dataclass
+    class Box:
+        value: int
+
+    shared = Box(1)
+    assert fingerprint({"a": shared, "b": shared}) != fingerprint({"a": Box(1), "b": Box(1)})
+    assert fingerprint({"a": shared, "b": shared}) == fingerprint(copy.deepcopy({"a": shared, "b": shared}))
+
+
+@pytest.mark.parametrize(
+    ("name", "outcome"),
+    [
+        ("shared_account", Outcome.INVARIANT),
+        ("pydantic_orders", Outcome.INVARIANT),
+        ("frozen_point", Outcome.INVARIANT),
+        ("methods_and_kwargs", Outcome.INVARIANT),
+        ("hoisted", Outcome.PASSED),
+    ],
+)
+def test_tlc_agrees_with_python_on_objects(name: str, outcome: Outcome, tmp_path: Path):
+    model = load_model(MODELS / "objects" / f"{name}.py")
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path).result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is outcome
+
+
+def test_two_names_for_one_object_see_each_others_changes():
+    """Regression: initial state was deep-copied name by name, so two names for one object became two objects."""
+    model = load_model(MODELS / "objects" / "shared_account.py")
+    result = check(model, **SETTINGS)
+    assert result.message == "Invariant total_small is violated."
+
+
+def test_changing_an_attribute_assigned_a_callers_list_is_refused(tmp_path: Path):
+    source = tmp_path / "shared_list.py"
+    source.write_text(
+        "class Bag:\n    def __init__(self, items: list[int]) -> None:\n        self.items = items\n\n\n"
+        "bag = Bag([])\n\n\ndef add() -> None:\n    if len(bag.items) < 2:\n        bag.items.append(1)\n"
+    )
+    model = load_model(source)
+    with pytest.raises(TranslationError, match=r"code changes \.items in place"):
+        translate(model, **SETTINGS)

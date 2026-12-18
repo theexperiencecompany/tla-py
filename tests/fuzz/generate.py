@@ -255,7 +255,12 @@ OBJECT_INVARIANTS = [
     "color == Color.RED or n != 1",
     "len(first.tags) < 2",
 ]
-OBJECT_CHECKS = ["box.items[0].v", "first.tags[0]", "box.total() // n", "frozen.k // first.v"]
+OBJECT_CHECKS = [
+    "box.items[n - 1].v if n else 0",
+    "first.tags[n - 1] if n else 0",
+    "frozen.k // (2 - n)",
+    "box.total() // (1 - first.v) if box.items else 0",
+]
 
 
 def generate_objects(seed: int) -> str:
@@ -278,7 +283,7 @@ def generate_objects(seed: int) -> str:
         "@dataclass",
         "class Item:",
         "    v: Literal[0, 1]",
-        "    tags: list[int] = field(default_factory=list)",
+        "    tags: list[Literal[1]] = field(default_factory=list)",
         "",
         "",
         "@dataclass(frozen=True)",

@@ -20,8 +20,17 @@ TEMP_PREFIX = "_tlapy_t"
 class Hoister:
     """Rewrite one function's body; is_effect says which calls must stand alone."""
 
-    def __init__(self, is_effect: Callable[[ast.Call], bool]) -> None:
+    def __init__(
+        self,
+        is_effect: Callable[[ast.Call], bool],
+        is_container_method: Callable[[ast.Call], bool],
+        is_isolated: Callable[[ast.Call, ast.expr], bool],
+    ) -> None:
+        """is_container_method: a call that may change a list, dict or set receiver in place, which has no
+        object identity to bind; is_isolated: an effect that can't change what such a receiver (the second argument) refers to."""
         self.is_effect = is_effect
+        self.is_container_method = is_container_method
+        self.is_isolated = is_isolated
         self.counter = itertools.count(1)
 
     def function(self, node: ast.FunctionDef) -> ast.FunctionDef:
@@ -169,6 +178,15 @@ class Hoister:
     def _call(self, node: ast.Call, prelude: list[ast.stmt], *, is_top: bool) -> ast.expr:
         new = copy.copy(node)
         receiver = [node.func.value] if isinstance(node.func, ast.Attribute) else []
+        if receiver and self.is_container_method(node):
+            # Python reads the receiver first; a copy in a temporary would be changed instead of the container.
+            effects = [sub for argument in [*node.args, *node.keywords] for sub in ast.walk(argument)]
+            if self._has_effect(receiver[0]) or any(
+                isinstance(sub, ast.Call) and self.is_effect(sub) and not self.is_isolated(sub, receiver[0])
+                for sub in effects
+            ):
+                raise self._error(f"a call that changes state in the arguments of .{node.func.attr}", node)  # type: ignore[attr-defined]
+            receiver = []
         ordered = sorted(
             [*node.args, *(keyword.value for keyword in node.keywords)], key=lambda item: (item.lineno, item.col_offset)
         )

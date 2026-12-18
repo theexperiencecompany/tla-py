@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/tla-py
+      url: https://pypi.org/p/tla-python
     permissions:
       id-token: write
     steps:

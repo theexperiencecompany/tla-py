@@ -175,7 +175,7 @@ Python that tla-py can't translate stops the run with the construct and line, ne
 ## Install and run
 
 ```shell
-pip install tla-py              # or: uv add --dev tla-py; needs Java 11+
+pip install tla-python          # or: uv add --dev tla-python; needs Java 11+; the command is tla-py
 tla-py model.py                 # first run downloads the pinned TLC (v1.8.0), checksum verified, into ~/.cache/tla-py
 tla-py model.py --emit-tla out/          # keep the generated TLA+ and TLC's output
 ```

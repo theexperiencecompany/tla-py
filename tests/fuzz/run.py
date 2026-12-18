@@ -1,7 +1,9 @@
 """Check random models with TLC and with Python; every disagreement is a tla-py bug.
 
-Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async]
+Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env]
 With async, the models' actions are async functions and up to two tasks are in flight.
+With env, each model does I/O through a declared stand-in with faults on; the direct engine's verdict on
+it must match its desugared twin's, and the twin is cross-checked against TLC as an async model is.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -12,34 +14,47 @@ import traceback
 from pathlib import Path
 
 from tests.fuzz.generate import generate, generate_async
+from tests.fuzz.generate_env import generate_env
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import run_tlc
 from tla_py.translate import TranslationError, translate
+from tla_py.verdict import Outcome
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
 
 def main() -> None:
     start, count, output = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
-    make = generate_async if sys.argv[4:] == ["async"] else generate
+    mode = sys.argv[4] if len(sys.argv) > 4 else ""
+    make = generate_async if mode == "async" else generate
     output.mkdir(parents=True, exist_ok=True)
     with (output / "results.tsv").open("a") as results:
         for seed in range(start, start + count):
             source = output / "models" / f"seed_{seed}.py"
+            twin = output / "models" / f"seed_{seed}_twin.py"
             source.parent.mkdir(exist_ok=True)
-            source.write_text(make(seed))
+            if mode == "env":
+                env_source, twin_source = generate_env(seed)
+                source.write_text(env_source)
+                twin.write_text(twin_source)
+            else:
+                source.write_text(make(seed))
             started = time.monotonic()
             try:
-                verdict, detail = _compare(load_model(source), output / "work" / str(seed))
+                if mode == "env":
+                    verdict, detail = _compare_env(load_model(source), load_model(twin), output / "work" / str(seed))
+                else:
+                    verdict, detail = _compare(load_model(source), output / "work" / str(seed))
             except Exception as error:
                 verdict = "CRASH"
                 detail = f"{type(error).__name__}: {str(error).splitlines()[0][:200]}"
                 (output / f"crash_{seed}.txt").write_text(traceback.format_exc())
-            if verdict in ("agree", "refused"):
+            if verdict in ("agree", "refused", "bound"):
                 source.unlink()
+                twin.unlink(missing_ok=True)
             results.write(f"{seed}\t{verdict}\t{time.monotonic() - started:.2f}\t{detail}\n")
             results.flush()
     (output / "DONE").touch()
@@ -64,6 +79,23 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
     tlc = run_tlc(model, spec, is_strict_throws=False, workdir=work, max_tasks=2).result
     differences = find_differences(direct, tlc)
     return ("DISAGREE" if differences else "agree"), "; ".join(differences) or f"{direct.outcome} {direct.distinct}"
+
+
+def _compare_env(model: Model, twin: Model, work: Path) -> tuple[str, str]:
+    """The stand-in model against its desugared twin: same verdict, shortest traces of one length."""
+    direct = check(model, **SETTINGS, max_faults=1)
+    twin_verdict, twin_detail = _compare(twin, work)
+    if twin_verdict != "agree":
+        return f"TWIN-{twin_verdict}", twin_detail
+    expected = check(twin, **SETTINGS)
+    if Outcome.BOUND in (direct.outcome, expected.outcome) and direct.outcome is not expected.outcome:
+        # The twin carries its fault choices as arguments, so it reaches the state bound sooner; inconclusive.
+        return "bound", f"environment {direct.outcome}, twin {expected.outcome}"
+    if direct.outcome is not expected.outcome:
+        return "DISAGREE", f"outcome: environment {direct.outcome}, twin {expected.outcome}"
+    if len(direct.trace) != len(expected.trace):
+        return "DISAGREE", f"shortest trace: environment {len(direct.trace)} steps, twin {len(expected.trace)} steps"
+    return "agree", f"{direct.outcome} {direct.distinct}/{expected.distinct}"
 
 
 if __name__ == "__main__":

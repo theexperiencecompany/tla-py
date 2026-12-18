@@ -28,3 +28,27 @@ jobs:
         run: |
           uv run python -m tests.fuzz.run 200000 40 fuzz-async async
           ! grep -vP '\t(agree|refused)\t' fuzz-async/results.tsv
+
+  fakeredis-range:
+    # The fakeredis extra declares fakeredis>=2.34: run the stand-in tests on the oldest supported release
+    # (with redis-py 5.2.1: fakeredis 2.34.1 itself fails to build a client on redis-py 8) and on the newest,
+    # so the bound is tested, not claimed.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: oldest
+            packages: --with fakeredis==2.34.1 --with redis==5.2.1
+          - name: newest
+            packages: --with fakeredis --with redis
+    name: fakeredis (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --group dev ${{ matrix.packages }} python -c "import fakeredis, redis; print(fakeredis.__version__, redis.__version__)"
+      - run: uv run --group dev ${{ matrix.packages }} pytest -q tests/test_realcode.py

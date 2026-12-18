@@ -5,8 +5,20 @@ from dataclasses import dataclass
 
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
+from tla_py.realcode import MAX_CALLS_ATTRIBUTE, environment_of
 from tla_py.tasks import check_async
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, describe_error, evaluate_properties, is_user_throw
+
+
+def needs_task_engine(model: Model) -> bool:
+    """True when states hold more than module state: tasks in flight, stand-ins, or calls left per action."""
+    return model.is_async or uses_real_code_features(model)
+
+
+def uses_real_code_features(model: Model) -> bool:
+    """True when the model declares an environment or bounds an action with max_calls; TLC checks neither."""
+    has_limit = any(hasattr(action.function, MAX_CALLS_ATTRIBUTE) for action in model.actions)
+    return environment_of(model.module) is not None or has_limit
 
 
 @dataclass(frozen=True)
@@ -18,16 +30,25 @@ class _Node:
 
 
 def check(
-    model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int, max_tasks: int = 2
+    model: Model,
+    *,
+    is_strict_throws: bool,
+    should_check_deadlock: bool,
+    max_states: int,
+    max_tasks: int = 2,
+    max_faults: int = 1,
+    max_clock_steps: int = 1,
 ) -> Result:
     """Call every action with every argument list from every reachable state."""
-    if model.is_async:
+    if needs_task_engine(model):
         return check_async(
             model,
             is_strict_throws=is_strict_throws,
             should_check_deadlock=should_check_deadlock,
             max_states=max_states,
             max_tasks=max_tasks,
+            max_faults=max_faults,
+            max_clock_steps=max_clock_steps,
         )
     seen: dict[object, _Node] = {}
     queue: deque[object] = deque()

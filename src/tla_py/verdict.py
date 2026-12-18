@@ -1,11 +1,15 @@
 """What a search finds, shared by the sync and async engines and by the TLC reader."""
 
+import ast
+import functools
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 
 from tla_py.model import Model, State
+from tla_py.realcode import ENVIRONMENT_ATTRIBUTE
 
 INITIAL_LABEL = "<Initial predicate>"
 
@@ -38,6 +42,8 @@ class Result:
     depth: int = 0
     queued: int = 0
     silent_actions: tuple[str, ...] = ()
+    # The trace as a schedule `tla-py --replay` runs again; set by the direct engine for async and real code.
+    replay: str = ""
 
 
 def evaluate_properties(
@@ -67,14 +73,41 @@ def _innermost_frame(error: BaseException) -> traceback.FrameSummary:
 
 
 def is_user_throw(error: BaseException, model: Model) -> bool:
-    """True when the model's own raise statement threw the error, not the interpreter."""
+    """True when the model's own raise statement threw the error, not the interpreter.
+
+    A model that declares an environment checks real application code, so there a raise statement in
+    any file counts, and so does a fault tla-py injected at an I/O call.
+    """
     frame = _innermost_frame(error)
-    return frame.filename == str(model.path) and frame.lineno in model.raise_lines
+    if frame.filename == str(model.path):
+        return frame.lineno in model.raise_lines
+    if not hasattr(model.module, ENVIRONMENT_ATTRIBUTE):
+        return False
+    return getattr(error, "__tla_injected__", False) is True or frame.lineno in _raise_lines(frame.filename)
+
+
+@functools.cache
+def _raise_lines(filename: str) -> frozenset[int]:
+    """The lines a raise statement covers in a source file; none for a file that can't be read."""
+    try:
+        tree = ast.parse(Path(filename).read_text(), filename=filename)
+    except (OSError, SyntaxError, ValueError):
+        return frozenset()
+    return frozenset(
+        line
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Raise)
+        for line in range(node.lineno, (node.end_lineno or node.lineno) + 1)
+    )
 
 
 def describe_error(error: BaseException, model: Model) -> str:
-    """Name an error and the model line that raised it."""
+    """Name an error and the model line that raised it, or, in application code, the line it was raised at."""
     frames = [frame for frame in traceback.extract_tb(error.__traceback__) if frame.filename == str(model.path)]
     where = f" at {model.path.name}:{frames[-1].lineno}" if frames else ""
+    if hasattr(model.module, ENVIRONMENT_ATTRIBUTE) and error.__traceback__ is not None:
+        innermost = _innermost_frame(error)
+        if innermost.filename != str(model.path):
+            where += f" (raised at {Path(innermost.filename).name}:{innermost.lineno})"
     detail = f": {error}" if str(error) else ""
     return f"{type(error).__name__}{detail}{where}"

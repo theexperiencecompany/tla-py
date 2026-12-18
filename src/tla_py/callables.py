@@ -107,7 +107,10 @@ def _classify(value: object, definition: types.FunctionType) -> Target:
             False,
             CallKind.WRAPPER,
         )
-    holder_attribute, inner_value = _held(value)
+    held = _held(value)
+    if held is None:
+        raise NotAFunctionError(f"{type(value).__qualname__} exposes no function tla-py can call")
+    holder_attribute, inner_value = held
     inner = _classify(inner_value, definition)
     return Target(
         inner.call,
@@ -131,18 +134,17 @@ def _innermost(value: object, depth: int = 0) -> types.FunctionType | None:
         return value
     if isinstance(value, functools.partial):
         return _innermost(value.func, depth + 1)
-    held = _held(value, required=False)
+    held = _held(value)
     return _innermost(held[1], depth + 1) if held else None
 
 
-def _held(value: object, *, required: bool = True) -> tuple[str, object]:
+def _held(value: object) -> tuple[str, object] | None:
+    """The holder attribute and the function an object holds, or None when it holds none."""
     for attribute in HOLDER_ATTRIBUTES:
         inner = getattr(value, attribute, None)
         if inner is not None and callable(inner):
             return attribute, inner
-    if required:
-        raise NotAFunctionError(f"{type(value).__qualname__} exposes no function tla-py can call")
-    return ()  # type: ignore[return-value]
+    return None
 
 
 def _is_identity_wrapper(value: object) -> bool:

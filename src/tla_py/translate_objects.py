@@ -5,6 +5,7 @@ for the heap these operate on.
 """
 
 import ast
+import builtins
 import dataclasses
 import enum
 import inspect
@@ -145,7 +146,7 @@ class ObjectTranslation:
             return type(None)
         value = getattr(self.model.module, node.id, None) if isinstance(node, ast.Name) else None
         if value is None and isinstance(node, ast.Name):
-            value = __builtins__.get(node.id) if isinstance(__builtins__, dict) else getattr(__builtins__, node.id)
+            value = getattr(builtins, node.id, None)
         if not isinstance(value, type) or (value not in BUILTIN_TAGS and value.__module__ == "builtins"):
             raise TranslationError(f"tla-py can't translate isinstance against {ast.unparse(node)}")
         return value

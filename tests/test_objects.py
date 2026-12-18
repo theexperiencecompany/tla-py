@@ -3,6 +3,7 @@
 import copy
 import dataclasses
 import enum
+import json
 import typing
 from pathlib import Path
 from typing import Annotated, NotRequired, TypedDict
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from tla_py.callables import CallKind
 from tla_py.checker import check
+from tla_py.cli import main
 from tla_py.crosscheck import find_differences
 from tla_py.domains import UnlistableTypeError, list_values
 from tla_py.fingerprint import fingerprint
@@ -189,3 +191,16 @@ def test_changing_an_attribute_assigned_a_callers_list_is_refused(tmp_path: Path
     model = load_model(source)
     with pytest.raises(TranslationError, match=r"code changes \.items in place"):
         translate(model, **SETTINGS)
+
+
+def test_explain_keeps_stdout_one_json_line_per_file_when_a_module_prints(tmp_path: Path, capsys):
+    """Regression (GAIA scan): a module that printed while imported broke the scan's JSON lines."""
+    source = tmp_path / "noisy.py"
+    source.write_text('print("loading")\n\n\ndef ok() -> bool:\n    return True\n')
+    monkeypatch_argv = ["tla-py", "--explain", str(source)]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("sys.argv", monkeypatch_argv)
+        main()
+    captured = capsys.readouterr()
+    assert [json.loads(line)["translates"] for line in captured.out.splitlines()] == [{"ok": None}]
+    assert "loading" in captured.err

@@ -44,6 +44,7 @@ SET_ORIGINS = (collections.abc.Set, collections.abc.MutableSet)
 MAX_LENGTH = 3
 # No one type's list may grow past this; the same number caps an action's argument lists.
 MAX_VALUES = 1_000_000
+SCALAR_CANDIDATES = (None, False, True, *NUMBERS, *FLOATS, *STRINGS, *BYTES, *DATETIMES, *DATES, *UUIDS, *PATHS)
 CONSTRAINT_NAMES = ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern")
 
 
@@ -226,6 +227,8 @@ class _Lister:
         if record is not None:
             fields, build = record
             return self._records(hint, fields, build, (*expanding, hint))
+        if hasattr(hint, "__get_pydantic_core_schema__"):
+            return _validated_scalars(hint)
         raise UnlistableTypeError(f"{_name(hint)}, whose values tla-py can't list")
 
     def _type_variable(self, hint: TypeVar, expanding: tuple[object, ...]) -> list[object]:
@@ -293,6 +296,23 @@ def _scalar(hint: object) -> list[object] | None:
     except TypeError:
         return None
     return None if values is None else list(values)
+
+
+def _validated_scalars(hint: object) -> list[object]:
+    """A type Pydantic validates itself (AwareDatetime, PositiveInt, ...): the scalars it accepts, strictly."""
+    # Imported here: Pydantic is not a dependency of tla-py, and only a hint Pydantic defines reaches this.
+    from pydantic import TypeAdapter, ValidationError
+
+    adapter = TypeAdapter(hint)
+    accepted: list[object] = []
+    for candidate in SCALAR_CANDIDATES:
+        try:
+            accepted.append(adapter.validate_python(candidate, strict=True))
+        except ValidationError:
+            continue
+    if not accepted:
+        raise UnlistableTypeError(f"{_name(hint)}, which accepts none of tla-py's values")
+    return _dedupe(accepted)
 
 
 def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, object]], object]] | None:

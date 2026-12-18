@@ -2,12 +2,14 @@
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from tla_py.checker import check
 from tla_py.model import load_model
+from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.replay import replay
 from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
 from tla_py.verdict import Outcome, Result
@@ -163,3 +165,18 @@ def test_a_finally_block_that_awaits_is_closed_with_its_replay():
     """Regression: close() gave up at the finally block's await, and the GC later ran `in_flight -= 1` live."""
     result = run("await_in_finally")
     assert result.outcome is Outcome.PASSED
+
+
+def test_a_stand_in_that_polls_costs_no_real_time():
+    """Regression: fakeredis 2.34 polls every 10ms for a reply, and a loaded machine stretched each poll."""
+    started = time.monotonic()
+    result = run("polling_stand_in", max_faults=0)
+    assert result.outcome is Outcome.PASSED
+    assert time.monotonic() - started < 5
+
+
+def test_a_stand_in_that_never_answers_stops_the_check():
+    started = time.monotonic()
+    with pytest.raises(EnvironmentDeclarationError, match="virtual time"):
+        run("stuck_stand_in")
+    assert time.monotonic() - started < 5

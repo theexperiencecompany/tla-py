@@ -15,6 +15,7 @@ import copy
 import functools
 import inspect
 import math
+import selectors
 import sys
 import time
 import types
@@ -27,7 +28,7 @@ from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 ENVIRONMENT_ATTRIBUTE = "__tla_environment__"
 MAX_CALLS_ATTRIBUTE = "__tla_max_calls__"
-# How long a stand-in may take to answer one call; a stand-in that waits on something that never comes is stuck.
+# How long, on the stand-ins' virtual clock, one call may take; a stand-in still waiting then is stuck.
 ENVIRONMENT_CALL_TIMEOUT_SECONDS = 10.0
 # The logical clock starts at a fixed, realistic Unix time so code doing date arithmetic on it behaves.
 CLOCK_EPOCH = 1_767_225_600.0  # 2026-01-01T00:00:00Z
@@ -36,8 +37,11 @@ SHOWN_RESULT_LENGTH = 40
 Function = TypeVar("Function", bound=Callable[..., object])
 
 
-class EnvironmentDeclarationError(Exception):
-    """An environment declaration tla-py can't honour, or a stand-in that misbehaves."""
+class EnvironmentDeclarationError(BaseException):
+    """An environment declaration tla-py can't honour, or a stand-in that misbehaves.
+
+    A BaseException, so neither the code under check's except Exception nor a stand-in's answer swallows it.
+    """
 
 
 @dataclass(frozen=True)
@@ -282,10 +286,41 @@ def step(environment: "Environment", choices: tuple[int, ...], faults_left: int)
         _current = previous
 
 
+class _SkippingSelector(selectors.DefaultSelector):  # type: ignore[misc,valid-type]
+    """Never block: report what is ready now, and when nothing is, move the loop's time to its next timer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.loop: _InstantLoop | None = None
+
+    def select(self, timeout: float | None = None) -> list[tuple[selectors.SelectorKey, int]]:
+        ready = super().select(0)
+        if not ready and timeout is not None and timeout > 0 and self.loop is not None:
+            self.loop.skipped += timeout
+        return ready
+
+
+class _InstantLoop(asyncio.SelectorEventLoop):
+    """The stand-ins' event loop, on virtual time: a stand-in that polls with sleep() costs no real time.
+
+    Stand-ins are in memory, so a wait among them is a poll or a timeout, never real I/O. fakeredis
+    2.34 polls every 10ms for a reply, which under a loaded machine's timer slack took minutes per test.
+    """
+
+    def __init__(self) -> None:
+        selector = _SkippingSelector()
+        super().__init__(selector)
+        selector.loop = self
+        self.skipped = 0.0
+
+    def time(self) -> float:
+        return super().time() + self.skipped
+
+
 def _loop() -> asyncio.AbstractEventLoop:
     global _environment_loop
     if _environment_loop is None or _environment_loop.is_closed():
-        _environment_loop = asyncio.new_event_loop()
+        _environment_loop = _InstantLoop()
     return _environment_loop
 
 
@@ -329,8 +364,9 @@ async def _bounded(awaitable: Awaitable[object]) -> object:
         return await asyncio.wait_for(awaitable, ENVIRONMENT_CALL_TIMEOUT_SECONDS)
     except TimeoutError as error:
         raise EnvironmentDeclarationError(
-            f"a stand-in took over {ENVIRONMENT_CALL_TIMEOUT_SECONDS:.0f}s to answer one call; it waits on "
-            "something that never comes (a blocking command, or a lock held by a discarded replay)"
+            f"a stand-in still hadn't answered one call after {ENVIRONMENT_CALL_TIMEOUT_SECONDS:.0f}s of its loop's "
+            "virtual time; it waits on something that never comes (a blocking command, or a lock held by a "
+            "discarded replay)"
         ) from error
 
 

@@ -11,6 +11,7 @@ from typing import Annotated, NotRequired, TypedDict
 import annotated_types
 import attrs
 import pytest
+import typing_extensions
 from pydantic import BaseModel, Field, model_validator
 
 from tla_py.callables import CallKind
@@ -204,3 +205,44 @@ def test_explain_keeps_stdout_one_json_line_per_file_when_a_module_prints(tmp_pa
     captured = capsys.readouterr()
     assert [json.loads(line)["translates"] for line in captured.out.splitlines()] == [{"ok": None}]
     assert "loading" in captured.err
+
+
+def test_a_pattern_none_of_the_fixed_strings_meet_gets_strings_built_from_it():
+    class Trigger(BaseModel):
+        name: str = Field(pattern=r"^(?:calendar_created|mail_new)$")
+        code: str = Field(pattern=r"^\d{3}-[a-z]+$")
+
+    assert {(trigger.name, trigger.code) for trigger in list_values(Trigger)} == {
+        ("calendar_created", "000-a"),
+        ("mail_new", "000-a"),
+    }
+
+
+def test_a_typing_extensions_typeddict_is_a_record_too():
+    class Options(typing_extensions.TypedDict, total=False):
+        tags: list[bool]
+        handler: typing.Any
+
+    values = list_values(Options)
+    assert {} in values
+    assert {"tags": [True]} in values
+    assert all("handler" not in value for value in values)
+
+
+def test_attributes_of_an_imported_object_nothing_changes_are_constants(tmp_path: Path, monkeypatch):
+    (tmp_path / "configured_settings.py").write_text(
+        "class Config:\n    def __init__(self) -> None:\n        self.limit = 2\n\n\nconfig = Config()\n"
+    )
+    source = tmp_path / "configured.py"
+    source.write_text(
+        "from configured_settings import config\n\ncount = 0\n\n\n"
+        "def bump() -> None:\n    global count\n    if count < config.limit:\n        count += 1\n\n\n"
+        "def bounded() -> bool:\n    return count <= config.limit\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    model = load_model(source)
+    assert explain(model) == {"bump": None, "bounded": None}
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.distinct == 3

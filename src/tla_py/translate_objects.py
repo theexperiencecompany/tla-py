@@ -53,7 +53,7 @@ class ObjectTranslation:
     def _attribute(
         self: "_Translator", node: ast.Attribute, function: "_Function", env: str, renames: dict[str, str]
     ) -> str:
-        static = self._static_attribute(node)
+        static = self._static_attribute(node, function)
         if static is not None:
             return static
         properties = {
@@ -77,13 +77,24 @@ class ObjectTranslation:
 
         return self._strict([receiver], read)
 
-    def _static_attribute(self: "_Translator", node: ast.Attribute) -> str | None:
-        """Color.RED, or a class's data attribute Config.LIMIT: values known when translating."""
+    def _static_attribute(self: "_Translator", node: ast.Attribute, function: "_Function") -> str | None:
+        """Color.RED, a class's data attribute Config.LIMIT, or settings.limit of a module object nothing
+        in the module changes: values known when translating."""
         if not isinstance(node.value, ast.Name) or not hasattr(self.model.module, node.value.id):
             return None
-        owner = getattr(self.model.module, node.value.id)
-        if not isinstance(owner, type) or node.value.id in self.state:
+        name = node.value.id
+        if name in self.state or name in function.locals:
             return None
+        owner = getattr(self.model.module, name)
+        if not isinstance(owner, type):
+            if name not in self.constant_objects:
+                return None
+            if not hasattr(owner, node.attr):
+                raise TranslationError(f"tla-py can't translate {ast.unparse(node)} (line {node.lineno})")
+            value = getattr(owner, node.attr)
+            if callable(value):
+                raise TranslationError(f"tla-py can't translate {ast.unparse(node)} as a value (line {node.lineno})")
+            return to_tla(value)
         if issubclass(owner, enum.Enum):
             if node.attr not in owner.__members__:
                 raise TranslationError(f"tla-py can't translate {ast.unparse(node)} (line {node.lineno})")

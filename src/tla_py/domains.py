@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.patterns import examples
 
 NUMBERS = tuple(range(-3, 4))
 STRINGS = ("", "a", "b")
@@ -167,6 +168,8 @@ class _Lister:
             lengths = [length for length in (constraints.min_length, constraints.max_length) if length is not None]
             base = STRINGS if hint is str else tuple(value.decode() for value in BYTES)
             candidates = [*base, *("a" * length for length in lengths), *("b" * length for length in lengths)]
+            if constraints.pattern is not None:
+                candidates += examples(constraints.pattern)
             encoded = [value if hint is str else value.encode() for value in candidates]
             values = _dedupe(value for value in encoded if constraints.admits(value))
         else:
@@ -315,9 +318,21 @@ def _validated_scalars(hint: object) -> list[object]:
     return _dedupe(accepted)
 
 
+def _is_typeddict(hint: object) -> bool:
+    """typing's TypedDict, or another library's (typing_extensions) that keeps the same key sets."""
+    if is_typeddict(hint):
+        return True
+    return (
+        isinstance(hint, type)
+        and issubclass(hint, dict)
+        and hasattr(hint, "__required_keys__")
+        and hasattr(hint, "__optional_keys__")
+    )
+
+
 def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, object]], object]] | None:
     """Return a record type's fields and how to build one, or None when the hint is not a record."""
-    if is_typeddict(hint):
+    if _is_typeddict(hint):
         hints = typing.get_type_hints(hint, include_extras=True)
         optional = getattr(hint, "__optional_keys__", frozenset())
         fields = [_Field(name, field_hint, Constraints(), name in optional) for name, field_hint in hints.items()]

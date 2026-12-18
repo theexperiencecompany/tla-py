@@ -11,6 +11,7 @@ import ast
 import asyncio
 import inspect
 import itertools
+import types
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -185,6 +186,7 @@ class _Translator(ObjectTranslation):
         }
         self.raw_store_functions: set[str] = set()
         self.mutated_attributes, self.safe_attributes = attribute_safety(self.tree)
+        self.constant_objects = _constant_objects(self.tree, model)
         methods_by_name: dict[str, list[ast.FunctionDef]] = {}
         for node in self.method_nodes.values():
             methods_by_name.setdefault(node.name, []).append(node)
@@ -1631,6 +1633,39 @@ class _Translator(ObjectTranslation):
             expressions,
             lambda values: f"{operator}({env}, {values[0]}.v, 1, {values[1] if kind == 'next' else start})",
         )
+
+
+def _constant_objects(tree: ast.Module, model: Model) -> frozenset[str]:
+    """Module names bound to objects that aren't state and whose attributes no code in the module sets:
+    reading their attributes reads constants (an imported settings object, a config instance)."""
+    changed = {
+        root.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del)
+        for root in [_root(node)]
+        if isinstance(root, ast.Name)
+    }
+    changed |= {
+        root.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        for root in [_root(node.func.value)]
+        if isinstance(root, ast.Name)
+    }
+    return frozenset(
+        name
+        for name, value in vars(model.module).items()
+        if name not in model.state_names
+        and name not in changed
+        and is_instance(value)
+        and not isinstance(value, types.ModuleType)
+    )
+
+
+def _root(node: ast.expr) -> ast.expr:
+    while isinstance(node, ast.Attribute | ast.Subscript):
+        node = node.value
+    return node
 
 
 def _model_values(model: Model) -> list[object]:

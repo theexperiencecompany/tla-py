@@ -119,9 +119,9 @@ Python that tla-py can't translate stops the run with the construct and line, ne
 ## Install and run
 
 ```shell
-./scripts/fetch-tlc.sh          # pinned tla2tools.jar into vendor/, checksum verified; needs Java 11+
-uv run tla-py model.py
-uv run tla-py model.py --emit-tla out/   # keep the generated TLA+ and TLC's output
+pip install tla-py              # or: uv add --dev tla-py; needs Java 11+
+tla-py model.py                 # first run downloads the pinned TLC (v1.8.0), checksum verified, into ~/.cache/tla-py
+tla-py model.py --emit-tla out/          # keep the generated TLA+ and TLC's output
 ```
 
 Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--max-tasks N` (async calls in flight at once, default 2), `--engine python`, `--no-cross-check`.

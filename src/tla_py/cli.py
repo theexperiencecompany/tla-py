@@ -1,6 +1,7 @@
 """Command line: tla-py model.py."""
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -9,7 +10,7 @@ from tla_py.checker import INITIAL_LABEL, Outcome, Result, check
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
 from tla_py.tlc import TranslationGapError, run_tlc
-from tla_py.translate import TranslationError, translate
+from tla_py.translate import TranslationError, explain, translate
 
 EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
@@ -39,10 +40,21 @@ def main() -> None:
         "--no-cross-check", action="store_true", help="with --engine tlc, skip checking TLC's verdict against Python"
     )
     parser.add_argument("--emit-tla", type=Path, help="write the TLA+ module, its config and TLC's output here")
+    parser.add_argument(
+        "--explain", action="store_true", help="print, as JSON, which functions tla-py can check and why not; no check"
+    )
     options = parser.parse_args()
 
     path = options.file.resolve()
     model = load_model(path)
+    if options.explain:
+        report = {
+            "translates": explain(model),
+            "skipped": dict(model.skipped),
+            "untracked_state": dict(model.untracked),
+        }
+        print(json.dumps(report))
+        return
     for name, reason in model.skipped:
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:

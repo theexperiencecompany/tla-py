@@ -134,6 +134,19 @@ def to_tla(value: object) -> str:
     raise TranslationError(f"tla-py can't translate a value of type {type(value).__qualname__} to TLA+")
 
 
+def explain(model: Model) -> dict[str, str | None]:
+    """Say, for each function tla-py would check, why it can't be translated; None when it can."""
+    reasons: dict[str, str | None] = {}
+    for name in [action.name for action in model.actions] + [prop.name for prop in model.properties]:
+        try:
+            _Translator(model)._compile_functions([name])
+        except TranslationError as error:
+            reasons[name] = str(error)
+        else:
+            reasons[name] = None
+    return reasons
+
+
 def _string_literal(text: str) -> str:
     if not all(32 <= ord(char) < 127 for char in text):
         raise TranslationError(f"tla-py translates only printable ASCII strings, not {text!r}")
@@ -168,18 +181,9 @@ class _Translator:
         if self.model.untracked:
             names = ", ".join(name for name, _reason in self.model.untracked)
             raise TranslationError(f"tla-py can't translate state it can't compare: {names}")
-        needed = {action.name for action in self.model.actions} | {prop.name for prop in self.model.properties}
-        pending = list(needed)
-        while pending:
-            name = pending.pop()
-            if name in self.functions:
-                continue
-            node = self.function_nodes.get(name)
-            if not isinstance(node, ast.FunctionDef):
-                raise TranslationError(f"tla-py translates only plain def functions, and {name} is not one")
-            self.functions[name] = self._describe_function(node)
-            pending.extend(self._called_functions(node))
-        bodies = [self._function_operator(function) for function in self.functions.values()]
+        bodies = self._compile_functions(
+            [action.name for action in self.model.actions] + [prop.name for prop in self.model.properties]
+        )
         env_operators = [self._env_operator(function) for function in self.functions.values()]
 
         variables = [f"g_{name}" for name in self.state] or ["g_unit"]
@@ -213,6 +217,20 @@ class _Translator:
             f"CHECK_DEADLOCK {'TRUE' if should_check_deadlock else 'FALSE'}",
         ]
         return Spec(module="\n".join(lines) + "\n", config="\n".join(config) + "\n")
+
+    def _compile_functions(self, names: list[str]) -> list[str]:
+        """Compile the named functions and every module function they call into operators."""
+        pending = list(names)
+        while pending:
+            name = pending.pop()
+            if name in self.functions:
+                continue
+            node = self.function_nodes.get(name)
+            if not isinstance(node, ast.FunctionDef):
+                raise TranslationError(f"tla-py translates only plain def functions, and {name} is not one")
+            self.functions[name] = self._describe_function(node)
+            pending.extend(self._called_functions(node))
+        return [self._function_operator(function) for function in self.functions.values()]
 
     def _init(self, variables: list[str]) -> list[str]:
         if not self.state:

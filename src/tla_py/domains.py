@@ -53,7 +53,7 @@ def list_values(hint: object) -> list[object]:
         return list(DATES)
     if hint is uuid.UUID:
         return list(UUIDS)
-    if hint in (pathlib.Path, pathlib.PurePath, pathlib.PurePosixPath):
+    if hint in (pathlib.PurePath, pathlib.PurePosixPath):
         return list(PATHS)
     if hint is None or hint is type(None):
         return [None]

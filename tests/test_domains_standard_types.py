@@ -14,7 +14,7 @@ def test_float_bytes_uuid_path_and_dates_are_listed():
     assert 0.5 in list_values(float)
     assert b"a" in list_values(bytes)
     assert uuid.UUID(int=0) in list_values(uuid.UUID)
-    assert pathlib.PurePosixPath("a") in list_values(pathlib.Path)
+    assert pathlib.PurePosixPath("a") in list_values(pathlib.PurePosixPath)
     assert any(value.tzinfo is None for value in list_values(datetime.datetime))
     assert any(value.tzinfo is not None for value in list_values(datetime.datetime))
     assert datetime.date(2024, 1, 1) in list_values(datetime.date)

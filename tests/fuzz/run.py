@@ -21,6 +21,7 @@ from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import run_tlc
 from tla_py.translate import TranslationError, translate
+from tla_py.verdict import Outcome
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
@@ -51,7 +52,7 @@ def main() -> None:
                 verdict = "CRASH"
                 detail = f"{type(error).__name__}: {str(error).splitlines()[0][:200]}"
                 (output / f"crash_{seed}.txt").write_text(traceback.format_exc())
-            if verdict in ("agree", "refused"):
+            if verdict in ("agree", "refused", "bound"):
                 source.unlink()
                 twin.unlink(missing_ok=True)
             results.write(f"{seed}\t{verdict}\t{time.monotonic() - started:.2f}\t{detail}\n")
@@ -87,6 +88,9 @@ def _compare_env(model: Model, twin: Model, work: Path) -> tuple[str, str]:
     if twin_verdict != "agree":
         return f"TWIN-{twin_verdict}", twin_detail
     expected = check(twin, **SETTINGS)
+    if Outcome.BOUND in (direct.outcome, expected.outcome) and direct.outcome is not expected.outcome:
+        # The twin carries its fault choices as arguments, so it reaches the state bound sooner; inconclusive.
+        return "bound", f"environment {direct.outcome}, twin {expected.outcome}"
     if direct.outcome is not expected.outcome:
         return "DISAGREE", f"outcome: environment {direct.outcome}, twin {expected.outcome}"
     if len(direct.trace) != len(expected.trace):

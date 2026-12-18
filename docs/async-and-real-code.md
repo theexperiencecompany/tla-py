@@ -1,11 +1,13 @@
 # Async and real code
 
-Races live between `await`s. tla-py treats every `await` as a point where another call can run, and every database or network call as a point where the call can also fail.
+Most real bugs aren't in one function. They happen when two requests run at the same time, or when a call fails halfway through. This page shows how tla-py finds those.
 
-## Async functions
+## Two requests at once
+
+Here are two requests that each read a counter, wait, then write it back plus one:
 
 ```python
-# lost_update.py: two increments read, wait, then write
+# lost_update.py
 import asyncio
 
 count = 0
@@ -19,7 +21,7 @@ async def increment() -> None:
         return
     started += 1
     seen = count
-    await asyncio.sleep(0)
+    await asyncio.sleep(0)   # another request can run here
     count = seen + 1
     finished += 1
 
@@ -31,75 +33,89 @@ def counts_every_increment() -> bool:
 ```text
 $ tla-py lost_update.py
 Error: Invariant counts_every_increment is violated.
-State 1: <Initial predicate>
 State 2: <increment() [task 1]>
 State 3: <increment() [task 2]>
 State 4: <increment() resumes [task 1]>
 State 5: <increment() resumes [task 2]>     count = 1, finished = 2
 ```
 
-- An exported `async def` is an action that starts a call (a task) with every argument list. Up to `--max-tasks` tasks (default 2) are in flight at once, so two requests at the same time are explored.
-- A task runs without interruption from one suspension to the next, as asyncio runs it. Between two of its steps any other in-flight task may run, a new call may start, or a sync action may run.
-- A task suspends where Python's would: at `await asyncio.sleep(...)` (a pure yield point; time is not modelled) and at `async with lock:` while the lock is held. `await` on another `async def` in the module runs it like a call; its own suspensions are the task's suspensions.
-- `asyncio.Lock()` at module level works as asyncio's does: `async with lock:` takes a free lock without suspending, otherwise the task queues and waits its turn (first come, first served), and the lock is released however the block exits, including by an exception or `return`.
-- Invariants and checks hold in every state, including the states between a task's steps. A task's locals and where it is suspended are part of the state.
-- An exception that escapes a task ends that task; what it wrote before stays written, as in Python. An interpreter error fails the check as it does for sync actions.
-- Labels in a trace name the call and its task: `increment() [task 1]` starts it, `increment() resumes [task 1]` runs its next step.
+Both requests read `0` before either writes, so one increment is lost. tla-py found it because it lets other code run at every `await`.
 
-Anything else a task awaits (undeclared I/O, other libraries' futures), `async for`, an `await` in a `finally:` block, and a task holding a list, dict or set that module state also holds across an await stop the check with the construct and line. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
+### How it works
 
-## Real application code
+- Each `async def` you export is a **request**. tla-py starts up to two at once by default (`--max-tasks` changes that).
+- A request runs until its next `await`. At every `await`, tla-py tries letting each other request go first.
+- In the trace, `[task 1]` and `[task 2]` tell the two requests apart, and `resumes` means a request continued after an `await`.
 
-Real code can't be translated to TLA+, so it is checked by running it: tla-py drives the real coroutines (the direct engine, `--engine python`, which tla-py picks by itself for these models) against in-memory stand-ins for Redis, databases and HTTP. TLC stays for models that translate. A model names which calls are the environment:
+### Locks
+
+A module-level `asyncio.Lock` works the way it does in asyncio. Wrap the read and write in it and the bug above goes away:
 
 ```python
-# model.py: the real dispatch code, against fakeredis and an in-memory outbox
-import fakeredis
+lock = asyncio.Lock()
 
+async def increment() -> None:
+    ...
+    async with lock:
+        seen = count
+        await asyncio.sleep(0)
+        count = seen + 1
+```
+
+## Real code that talks to Redis or a database
+
+You can check your real application code too, without a real Redis or database. You give tla-py stand-ins (for example `fakeredis`), and tla-py treats every call to them as a point where:
+
+1. **another request can run**, and
+2. **the call can fail**, either before it happens (a `ConnectionError`) or after it happened (a `TimeoutError`: the write landed, but your code never heard back).
+
+That second kind of failure finds a very common bug: you claim something, a later step fails, and the claim is never given back.
+
+```python
+# model.py
+import fakeredis
 import tla_py as tla
 
-from app import dispatch as app          # unchanged application code
-from tests.stand_ins import MemoryOutbox  # async enqueue() appends to .jobs
+from app import dispatch as app          # your real code, unchanged
 
 redis = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
-outbox = MemoryOutbox()
-tla.bind(app, redis=redis, outbox=outbox)  # point the code at the stand-ins, now and before every replay
-tla.environment(redis, outbox)             # every command and every outbox call is I/O
-in_flight = 0
+tla.bind(app, redis=redis)               # make your code use the stand-in
+tla.environment(redis)                   # every Redis call can pause or fail
 
 
-@tla.max_calls(2)                          # the tool call is delivered at most twice
+@tla.max_calls(2)                        # the request arrives at most twice
 async def deliver() -> None:
-    global in_flight
-    in_flight += 1
-    try:
-        await app.dispatch("c1", "t1")     # SET dispatch:c1:t1 NX EX 600, then outbox.enqueue("t1")
-    finally:
-        in_flight -= 1
+    await app.dispatch("c1", "t1")       # claims a Redis key, then does the work
 
 
 def claim_is_never_stranded() -> bool:
-    claimed = tla.peek(redis.exists("dispatch:c1:t1"))
-    return in_flight > 0 or not claimed or "t1" in outbox.jobs
+    ...                                  # a claimed key always comes with finished work
 ```
 
 ```text
-$ tla-py model.py
 Error: Invariant claim_is_never_stranded is violated.
 State 2: <deliver() [task 1]: waits on redis SET dispatch:c1:t1 1 NX EX 600>
-State 3: <I/O answers [task 1]: redis SET dispatch:c1:t1 1 NX EX 600 raised TimeoutError (injected, after the call ran)>
-  redis = {'dispatch:c1:t1': '1' (ttl 600s)}
+State 3: <I/O answers [task 1]: redis SET ... raised TimeoutError (injected, after the call ran)>
 State 4: <deliver() resumes [task 1]: the task ended with the injected TimeoutError>
 Replay it: tla-py model.py --replay 'init 0; start deliver 0; settle 1 !2; resume 1'
 ```
 
-- An awaited environment call is a request in flight. Answering it (`I/O answers`) is its own step: the stand-in runs the call, or the call fails. The task continuing with the answer is another step. So other tasks run between a write landing and its caller going on, and the requests of different tasks are answered in any order.
-- When a request is answered it may instead fail, once per behaviour by default (`--max-faults N`, 0 turns faults off). Each target has default faults: `ConnectionError` before the call runs and `TimeoutError` after it ran (the server applied the write, the caller saw an error); a redis client gets redis-py's own two. `environment(..., faults=[MyError, tla.Fault(TimeoutError, after=True)])` names others.
-- A declared call that returns a plain value (a sync method or function) doesn't suspend, but it can fail the same way. What the action wrote before the failure stays written.
-- What `environment` takes: an object (its public methods; its attributes are state, `state=False` if not), a class (its methods, for every instance), a bound method, a module-level function (replaced in every module that holds it), or a `redis.asyncio` client on a fakeredis server (every command, pipelines and `WATCH`/`MULTI`/`EXEC` included; the server's contents are state). `awaitable=[...]` marks methods that return awaitables without being `async def`; `on_loop=True` runs a stand-in that waits on futures on an event loop.
-- Stand-ins' contents are part of the state: they are keyed with the module state, shown in traces, and put back before every replay. To plug in another stand-in, implement the `StandIn` protocol in `src/tla_py/realcode.py` (`capture`, `restore`, `key`, `show`, `deadlines`, `key_object`, `owns`). In-memory state that lives in other modules is declared with `tla.state(obj)`, an object that never changes with `tla.opaque(obj)`.
-- Time is logical (`tla.clock`): it stands still while code runs, and the checker advances it, as a step (`time passes to +600s`), to the next moment a stand-in changes by itself, such as a key expiring. `--max-clock-steps N` (default 1) bounds how often. While a step runs, `time.time()` reads this clock.
-- `@tla.max_calls(n)` lets an action run at most n times in a behaviour, without a hand-written counter.
-- `tla.peek(awaitable)` awaits a stand-in's call from a sync invariant.
-- Every trace ends with its schedule. `--replay SCHEDULE` runs exactly that behaviour against the real code, faults included, and evaluates the invariants after each step; `tla_py.replay.replay(model, schedule)` does the same from a regression test.
-- The checker replays the code from the initial state for every step it explores, so code under check must be deterministic given the schedule. When a replay reaches a different state than the recorded one (state in another module that isn't declared, randomness, the real clock), the check stops and says so. A task holding an object tla-py can't compare across an await stops the check with the local's name and line.
+The Redis write landed, the reply timed out, and the claim was left behind forever.
+
+### Things you can tell tla-py
+
+| You write | It means |
+| --- | --- |
+| `tla.environment(obj)` | Every call on this object can pause and fail |
+| `tla.bind(module, name=obj)` | Make your code use the stand-in |
+| `@tla.max_calls(n)` | This action happens at most n times |
+| `tla.peek(...)` | Read a stand-in's value inside a rule |
+| `tla.clock` | Time only moves when tla-py moves it, so keys expire at a chosen moment |
+| `--max-faults N` | How many calls may fail in one run (default 1; 0 turns failures off) |
+| `--replay '<schedule>'` | Re-run one printed trace against your real code |
+
+### Good to know
+
+- Real code is checked by running it, not by translating it to TLA+. tla-py picks this for you.
+- Your code has to behave the same way every time it runs the same steps. If it reads the real clock or random numbers, tla-py stops and tells you.
+- Not supported yet: `async for`, an `await` inside `finally:`, and awaiting anything that isn't a declared stand-in. tla-py stops and names the line.

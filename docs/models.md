@@ -1,55 +1,65 @@
 # Writing models
 
-A model is an ordinary Python module. tla-py reads three things from it.
+A model is a normal Python file. tla-py looks for three things in it.
 
-## State
-
-Module-level data is state. One assignment of values to all of it is one state.
+## 1. State: your module's variables
 
 ```python
-balance = 0                      # starts at 0
-holder: Literal["a", "b"] | None  # declared with no value: starts at every value of its type
+balance = 0
 ```
 
-## Actions
-
-A public function that changes state is an action. tla-py calls it with every value of its parameters' types, from every reachable state.
-
-- A call that changes nothing, such as one stopped by an early `return`, is not a step. That is how a guard says when an action can run.
-- An exception the module raises itself ends the call without a step. An interpreter error (`KeyError`, `TypeError`, …) fails the check. `--strict-throws` fails on both.
-- `@tla.max_calls(n)` bounds how often an action runs in one behaviour.
-
-## Rules
-
-A public function with no parameters that changes nothing is a rule, checked in every state:
-
-- returning a `bool`, it is an **invariant**: it must return `True`;
-- returning anything else, it is a **check**: it must not raise an interpreter error.
+Every variable at the top of the file is part of the state. If you give one a type but no value, tla-py tries every value of that type as a starting point:
 
 ```python
-def counts_every_deposit() -> bool:
-    return not (done["alice"] and done["bob"]) or balance == 2
+holder: Literal["alice", "bob"] | None   # starts as "alice", "bob" and None
 ```
 
-The rule is the part only you can write: the code says how state changes, never what correct means. Write it in one plain sentence first, then as code.
+## 2. Actions: functions that change state
 
-## Values each type gets
+```python
+def withdraw(amount: Literal[1, 2]) -> None:
+    global balance
+    if balance < amount:
+        return            # nothing happens: not a step
+    balance -= amount
+```
 
-| Type | Values |
+tla-py calls every public function that changes state, with every value its arguments can take, in every order.
+
+- If a call changes nothing (like the early `return` above), it doesn't count as a step. That's how you say *when* something is allowed.
+- If your code raises its own exception, the call is simply refused. If Python itself raises one (`KeyError`, `TypeError`, …), that's a bug and the check fails.
+
+## 3. Rules: what must always be true
+
+```python
+def never_overdrawn() -> bool:
+    return balance >= 0
+```
+
+A public function with no arguments that only reads state is a rule. tla-py checks it after every single step. If it ever returns `False`, you get the steps that led there.
+
+A rule that returns something other than `True`/`False` is checked differently: it just must not crash.
+
+!!! tip "The rule is the part only you can write"
+    Your code says *how* things change. It never says what *correct* means. Write the rule as one plain sentence first ("the balance never goes negative"), then as code.
+
+## Which values tla-py tries
+
+| Type | Values tried |
 | --- | --- |
 | `bool` | `False`, `True` |
 | `int` | -3 to 3 |
 | `str` | `""`, `"a"`, `"b"` |
-| `Literal[...]` | each literal |
-| `list[T]`, `tuple[T, ...]` | every sequence of `T` up to 3 long |
-| `set[T]`, `dict[K, V]` | every subset or mapping with up to 3 keys |
+| `Literal[...]` | exactly the values you list |
+| `list[T]`, `tuple[T, ...]` | every list of `T` up to 3 long |
+| `set[T]`, `dict[K, V]` | every set or dict with up to 3 keys |
 | `tuple[A, B]`, `TypedDict`, dataclass, `Enum`, `X \| None` | every combination |
 
-A pass means no rule broke within these values. Put boundary values into the types as literals.
+A pass means nothing broke **for these values**. If your code has an important boundary (a limit of 100, a cap of 3), put it in a `Literal`: `Literal[99, 100, 101]`.
 
-## Good models
+## Tips
 
-- **Narrow inputs to what real callers pass.** A violation on an input nobody sends is noise. `Literal[0, 5, 100]` reaches boundaries `int` doesn't.
-- **Model failures and retries,** not just the happy path. Most real bugs are a claim, lock or flag left behind when a later step fails.
-- **Prove the rule can fail.** Break the code on purpose; the check must go red. A rule that can't fail checks nothing.
-- **Keep the state space small.** Every extra value multiplies the states. Bound loops and queues with guards.
+- **Use realistic inputs.** If a failure needs an input no real caller sends, it isn't a real bug. `Literal` keeps inputs realistic.
+- **Include failures and retries.** Most real bugs happen when something fails halfway and is retried.
+- **Make sure your rule can fail.** Break your code on purpose and check that tla-py catches it.
+- **Keep it small.** Every extra value multiplies the work. Two users and three amounts usually find the bug.

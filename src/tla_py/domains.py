@@ -276,7 +276,7 @@ class _Lister:
                 rejected = error
         if not built:
             raise UnlistableTypeError(f"{_name(hint)}, which rejects every combination tla-py tried: {rejected}")
-        return _dedupe_by_key(built) if any(field.has_default for field in fields) else built
+        return _dedupe(built) if any(field.has_default for field in fields) else built
 
 
 def _scalar(hint: object) -> list[object] | None:
@@ -404,27 +404,36 @@ def _check_width(count: int, hint: object) -> None:
 
 
 def _dedupe(values: Iterable[object]) -> list[object]:
-    """Drop repeats by type and value, so True and 1 both stay; values need not be hashable."""
+    """Drop repeats by type and value, so True and 1 both stay; values need not be hashable.
+
+    Keyed by (type, value) when hashable, else by fingerprint, so a union of large record lists stays
+    linear; a value neither keys falls back to comparing with every kept value it can't key.
+    """
     kept: list[object] = []
-    for value in values:
-        if not any(type(value) is type(other) and value == other for other in kept):
-            kept.append(value)
-    return kept
-
-
-def _dedupe_by_key(values: list[object]) -> list[object]:
-    """Drop repeats among many built records, keyed by fingerprint; fall back to equality."""
     seen: set[object] = set()
-    kept: list[object] = []
+    unkeyed: list[object] = []
     for value in values:
-        try:
-            key = fingerprint(value)
-        except UnsupportedValueError:
-            return _dedupe(values)
-        if key not in seen:
+        key = _key(value)
+        if key is None:
+            if not any(type(value) is type(other) and value == other for other in unkeyed):
+                unkeyed.append(value)
+                kept.append(value)
+        elif key not in seen:
             seen.add(key)
             kept.append(value)
     return kept
+
+
+def _key(value: object) -> object:
+    try:
+        key = (type(value), value)
+        hash(key)
+    except TypeError:
+        try:
+            return ("fingerprint", fingerprint(value))
+        except UnsupportedValueError:
+            return None
+    return key
 
 
 def _sequences(values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:

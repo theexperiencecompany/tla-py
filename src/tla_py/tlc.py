@@ -3,7 +3,6 @@
 import asyncio
 import itertools
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -15,11 +14,9 @@ from pathlib import Path
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
+from tla_py.tlc_jar import find_jar
 from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, Spec
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
-
-JAR_ENVIRONMENT_VARIABLE = "TLA2TOOLS_JAR"
-DEFAULT_JAR = Path(__file__).resolve().parents[2] / "vendor" / "tla2tools.jar"
 
 STATE_HEADER = re.compile(r"^State (\d+): <(.*)>$")
 COUNTS = re.compile(r"^([\d,]+) states generated, ([\d,]+) distinct states found, ([\d,]+) states left on queue\.$")
@@ -40,15 +37,6 @@ class TranslationGapError(Exception):
 class TlcRun:
     result: Result
     output: str
-
-
-def find_jar() -> Path:
-    """Return tla2tools.jar from TLA2TOOLS_JAR or the repo's vendor folder."""
-    configured = os.environ.get(JAR_ENVIRONMENT_VARIABLE)
-    jar = Path(configured) if configured else DEFAULT_JAR
-    if not jar.is_file():
-        raise TlcError(f"tla2tools.jar not found at {jar}. Run scripts/fetch-tlc.sh or set {JAR_ENVIRONMENT_VARIABLE}")
-    return jar
 
 
 def run_tlc(

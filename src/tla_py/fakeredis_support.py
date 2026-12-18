@@ -15,8 +15,8 @@ import redis.exceptions
 from fakeredis import FakeServer
 from fakeredis._core._database import Database, Item
 
-from tla_py.environment import Environment, Fault, Point, _wrap
 from tla_py.fingerprint import fingerprint
+from tla_py.realcode import Environment, Fault, Point, _wrap
 
 DEFAULT_FAULTS = (Fault(redis.exceptions.ConnectionError), Fault(redis.exceptions.TimeoutError, after=True))
 
@@ -65,7 +65,7 @@ class RedisServerState:
             client.connection_pool.reset()
 
     def _live(self) -> list[tuple[int, list[tuple[bytes, Item]]]]:
-        from tla_py.environment import clock
+        from tla_py.realcode import clock
 
         now = clock.now()
         return [
@@ -84,7 +84,7 @@ class RedisServerState:
         )
 
     def show(self) -> object:
-        from tla_py.environment import clock
+        from tla_py.realcode import clock
 
         shown: dict[str, object] = {}
         for index, items in self._live():

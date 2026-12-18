@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from tla_py.environment import ENVIRONMENT_ATTRIBUTE
 from tla_py.model import Model, State
+from tla_py.realcode import ENVIRONMENT_ATTRIBUTE
 
 INITIAL_LABEL = "<Initial predicate>"
 

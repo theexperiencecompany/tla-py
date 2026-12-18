@@ -7,8 +7,8 @@ bug the checker found, the way a hand-written test would drive the same interlea
 
 import asyncio
 
-from tla_py.environment import CLOCK_EPOCH, environment_of
 from tla_py.model import Model
+from tla_py.realcode import CLOCK_EPOCH, environment_of
 from tla_py.tasks import (
     Applied,
     Call,

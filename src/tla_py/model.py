@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.domains import UnlistableTypeError, list_values
-from tla_py.environment import environment_of
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.realcode import environment_of
 
 MAX_ARGUMENT_LISTS = 1_000_000
 MUTATING_METHODS = frozenset(

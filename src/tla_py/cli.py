@@ -9,8 +9,8 @@ from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
-from tla_py.environment import EnvironmentDeclarationError
 from tla_py.model import Model, load_model
+from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.replay import ScheduleError, replay
 from tla_py.tasks import ReplayDivergedError, SharedStateError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc

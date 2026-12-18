@@ -3,9 +3,9 @@
 from collections import deque
 from dataclasses import dataclass
 
-from tla_py.environment import MAX_CALLS_ATTRIBUTE, environment_of
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
+from tla_py.realcode import MAX_CALLS_ATTRIBUTE, environment_of
 from tla_py.tasks import check_async
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, describe_error, evaluate_properties, is_user_throw
 

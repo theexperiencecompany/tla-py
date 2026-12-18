@@ -23,7 +23,9 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
-from tla_py.environment import (
+from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.model import Action, Model, State
+from tla_py.realcode import (
     CLOCK_EPOCH,
     IO_CODE,
     MAX_CALLS_ATTRIBUTE,
@@ -33,9 +35,7 @@ from tla_py.environment import (
     environment_of,
     is_injected,
 )
-from tla_py.environment import step as io_step
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
-from tla_py.model import Action, Model, State
+from tla_py.realcode import step as io_step
 from tla_py.verdict import (
     INITIAL_LABEL,
     ModelBehaviorError,
@@ -412,7 +412,7 @@ class Run:
         where = f"{frame.f_code.co_filename.rsplit('/', 1)[-1]}:{frame.f_lineno}"
         raise UnschedulableAwaitError(
             f"{task.action.name} awaits {leaf!r} at {where}; tla-py schedules asyncio.sleep, async with on a "
-            "module-level asyncio.Lock, coroutines, and I/O calls declared with tla_py.environment(...)"
+            "module-level asyncio.Lock, coroutines, and I/O calls declared with tla_py.realcode(...)"
         )
 
     def _is_runnable(self, task: _Task) -> bool:
@@ -508,7 +508,7 @@ class Run:
         except (UnsupportedValueError, RecursionError) as error:
             raise UnkeyableValueError(
                 f"a suspended task holds {what}, and {error}. Declare the object with tla_py.state(...) if it "
-                "holds state, tla_py.opaque(...) if it never changes, or tla_py.environment(...) if it does I/O"
+                "holds state, tla_py.opaque(...) if it never changes, or tla_py.realcode(...) if it does I/O"
             ) from error
 
     def _frame_contents(self, frame: types.CoroutineType) -> tuple[object, object, object]:
@@ -725,7 +725,7 @@ class _Search:
                 "replaying the schedule " + format_schedule(node.initial, node.schedule) + " reached a different "
                 "state than recording it did. Code under check keeps state tla-py doesn't restore (declare it with "
                 "tla_py.state(...)) or depends on something outside the model (randomness, the real clock, I/O "
-                "not declared with tla_py.environment(...))"
+                "not declared with tla_py.realcode(...))"
             )
         return run
 

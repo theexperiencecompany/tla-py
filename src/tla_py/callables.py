@@ -161,7 +161,7 @@ def _is_identity_wrapper(value: object) -> bool:
     arguments = function.args
     if not (arguments.vararg and arguments.kwarg) or arguments.args or arguments.kwonlyargs:
         return False
-    body = [statement for statement in function.body if not _is_docstring(statement)]
+    body = [statement for statement in function.body if not is_docstring(statement)]
     if len(body) != 1 or not isinstance(body[0], ast.Return) or body[0].value is None:
         return False
     call = body[0].value.value if isinstance(body[0].value, ast.Await) else body[0].value
@@ -180,8 +180,12 @@ def _is_identity_wrapper(value: object) -> bool:
     )
 
 
-def _is_docstring(statement: ast.stmt) -> bool:
-    return isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+def is_docstring(statement: ast.stmt) -> bool:
+    return (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Constant)
+        and isinstance(statement.value.value, str)
+    )
 
 
 def _describe(value: object) -> str:

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from tla_py.binding import Binding, BindingError, bind, parameter_names
-from tla_py.callables import CallKind, NotAFunctionError, resolve
+from tla_py.callables import CallKind, NotAFunctionError, is_docstring, resolve
 from tla_py.domains import list_values
 from tla_py.effects import find_effects
 from tla_py.encode import to_tla
@@ -513,7 +513,7 @@ class _Translator(ObjectTranslation):
                 continue
             if len(node.bases) != 1:
                 raise TranslationError(f"tla-py translates exception classes with exactly one base, not {node.name}")
-            if not all(isinstance(item, ast.Pass) or _is_docstring(item) for item in node.body):
+            if not all(isinstance(item, ast.Pass) or is_docstring(item) for item in node.body):
                 raise TranslationError(f"tla-py translates exception classes with an empty body, not {node.name}")
             self.exceptions[node.name] = exception_bases[0]
 
@@ -1644,10 +1644,6 @@ def _model_values(model: Model) -> list[object]:
 
 def _params(names: list[str]) -> str:
     return f"({', '.join(names)})" if names else ""
-
-
-def _is_docstring(node: ast.stmt) -> bool:
-    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
 
 
 def _in_comprehension(function: ast.FunctionDef, name: ast.Name) -> bool:

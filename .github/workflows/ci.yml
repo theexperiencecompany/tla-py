@@ -15,7 +15,6 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: ./scripts/fetch-tlc.sh
       - run: uv run --with ruff ruff format --check src tests
       - run: uv run --with ruff ruff check src tests
       - run: uv run --group dev pytest -q

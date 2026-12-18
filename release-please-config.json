@@ -3,9 +3,10 @@
   "packages": {
     ".": {
       "release-type": "python",
-      "package-name": "tla-py",
+      "package-name": "tla-python",
       "bump-minor-pre-major": true,
-      "include-v-in-tag": true
+      "include-v-in-tag": true,
+      "include-component-in-tag": false
     }
   }
 }

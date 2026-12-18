@@ -137,4 +137,5 @@ Temporal properties (`eventually`, fairness), task cancellation and timeouts, cl
 ```shell
 uv run --group dev pytest -q
 uv run python -m tests.fuzz.run 0 500 fuzz-out   # every non-"agree" line in fuzz-out/results.tsv is a bug
+uv run python -m tests.fuzz.run 0 100 fuzz-async async   # async models; "refused" means both engines refused
 ```

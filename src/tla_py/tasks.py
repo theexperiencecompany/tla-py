@@ -12,9 +12,12 @@ schedules that reach the same configuration are searched once.
 import asyncio
 import contextlib
 import copy
+import ctypes
 import enum
+import functools
 import gc
 import inspect
+import sys
 import types
 from collections import deque
 from collections.abc import Iterator
@@ -46,6 +49,45 @@ ITERATOR_TYPES = tuple(
         iter({}.items()),
     )
 )
+
+
+@types.coroutine
+def _suspend() -> Iterator[None]:
+    yield
+
+
+async def _probe(error: Exception | None) -> None:
+    if error is None:
+        await _suspend()
+        return
+    try:
+        raise error
+    except type(error):
+        await _suspend()
+
+
+@functools.cache
+def _exception_slot_offset() -> int:
+    """Find where a coroutine keeps the exception its except clause handles; CPython doesn't expose it.
+
+    Python leaves None there after a handler ends and NULL before any, a difference that changes
+    nothing a task does next, so the key reads the slot to tell None from the stack's own values.
+    """
+    marker = LookupError("probe")
+    handling, idle = _probe(marker), _probe(None)
+    handling.send(None)
+    idle.send(None)
+    try:
+        for offset in range(16, 96, 8):
+            if (
+                ctypes.c_void_p.from_address(id(handling) + offset).value == id(marker)
+                and ctypes.c_void_p.from_address(id(idle) + offset).value is None
+            ):
+                return offset
+    finally:
+        handling.close()
+        idle.close()
+    raise RuntimeError(f"tla-py can't read a coroutine's handled exception on Python {sys.version.split()[0]}")
 
 
 class SharedStateError(Exception):
@@ -303,17 +345,12 @@ class Run:
             for frame in self._frames(task)
         )
 
-    def _frame_contents(self, frame: types.CoroutineType) -> tuple[object, object]:
-        """Key a frame's locals and its evaluation stack (with the exception it handles, if any)."""
-        code = frame.cr_code
-        if code.co_cellvars or code.co_freevars:
-            raise UnschedulableAwaitError(f"{code.co_qualname} has a closure, which tla-py can't key")
-        values = frame.cr_frame.f_locals
-        bound = [name for name in code.co_varnames if name in values]
-        referents = gc.get_referents(frame)
-        start = next(index for index, item in enumerate(referents) if item is code) + 1 + len(bound)
-        locals_key = tuple((name, _value_key(values[name], self.model)) for name in bound)
-        return locals_key, tuple(self._stack_key(item) for item in referents[start:])
+    def _frame_contents(self, frame: types.CoroutineType) -> tuple[object, object, object]:
+        """Key a frame's locals, its evaluation stack, and the exception its except clause handles."""
+        values, stack, handled = _frame_parts(frame)
+        locals_key = tuple((name, _value_key(value, self.model)) for name, value in values.items())
+        handled_key = None if handled is None else _value_key(handled, self.model)
+        return locals_key, tuple(self._stack_key(item) for item in stack), handled_key
 
     def _stack_key(self, item: object) -> object:
         if isinstance(item, types.CoroutineType | types.GeneratorType | asyncio.Future):
@@ -335,12 +372,9 @@ class Run:
                 continue
             for frame in self._frames(task):
                 code = frame.cr_code
-                values = frame.cr_frame.f_locals
-                bound = [name for name in code.co_varnames if name in values]
-                referents = gc.get_referents(frame)
-                start = next(position for position, item in enumerate(referents) if item is code) + 1 + len(bound)
-                held = [(f"local {name}", values[name]) for name in bound]
-                held += [("a value on its stack", item) for item in referents[start:] if _is_plain(item)]
+                values, stack, _handled = _frame_parts(frame)
+                held = [(f"local {name}", value) for name, value in values.items()]
+                held += [("a value on its stack", item) for item in stack if _is_plain(item)]
                 for what, value in held:
                     for found in _mutables(value):
                         owner = owners.get(id(found))
@@ -352,6 +386,27 @@ class Run:
                                 "would go unseen: copy it (list(...), dict(...)) before the await"
                             )
                         owners[id(found)] = f"task {index + 1}"
+
+
+def _frame_parts(frame: types.CoroutineType) -> tuple[dict[str, object], list[object], object]:
+    """Split a suspended frame into its bound locals, its evaluation stack, and its handled exception.
+
+    gc.get_referents visits the frame's code object, then every non-empty local slot in order
+    (a captured variable's slot always holds its cell), then the stack, then the handled exception.
+    """
+    code = frame.cr_code
+    values = dict(frame.cr_frame.f_locals)
+    cells = set(code.co_cellvars)
+    slots = sum(1 for name in code.co_varnames if name in cells or name in values)
+    slots += sum(1 for name in code.co_cellvars if name not in code.co_varnames) + len(code.co_freevars)
+    referents = gc.get_referents(frame)
+    start = next(index for index, item in enumerate(referents) if item is code) + 1 + slots
+    stack = referents[start:]
+    handled: object = None
+    if ctypes.c_void_p.from_address(id(frame) + _exception_slot_offset()).value is not None:
+        handled = stack.pop()
+    values = {name: value for name, value in values.items() if name not in code.co_freevars}
+    return values, stack, handled
 
 
 def key_of(state: State, model: Model) -> object:

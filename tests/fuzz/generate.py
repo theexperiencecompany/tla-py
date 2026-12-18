@@ -112,3 +112,101 @@ def generate(seed: int) -> str:
     if rng.random() < 0.4:
         lines += ["", "def check() -> int:", f"    return {rng.choice(CHECKS)}", ""]
     return "\n".join(lines)
+
+
+ASYNC_STATEMENTS = [
+    "await asyncio.sleep(0)",
+    "before = n\nawait asyncio.sleep(0)\nn = (before + 1) % 4",
+    "n = (n + await _get(v)) % 4",
+    "n += await _get(v)\nn = n % 4",
+    "if n < 2:\n    await asyncio.sleep(0)\n    n += 1",
+    "if await _get(v) > 1:\n    flag = not flag",
+    "for item in list(items):\n    await asyncio.sleep(0)\n    n = (n + item) % 4",
+    "for item in [1, 2]:\n    if item == v:\n        continue\n    await asyncio.sleep(0)\n    if n == 3:\n"
+    "        break\nelse:\n    flag = not flag",
+    "for item in [1, 2]:\n    try:\n        await asyncio.sleep(0)\n        if item == v:\n            break\n"
+    "    finally:\n        n = (n + item) % 4",
+    "while n > 0 and n % 2 == 0:\n    await asyncio.sleep(0)\n    n = n // 2",
+    "while flag:\n    flag = False\n    await asyncio.sleep(0)",
+    "try:\n    await _risky(v)\nexcept ValueError:\n    await asyncio.sleep(0)\n    n = 0\nelse:\n    n = (n + 1) % 4\n"
+    "finally:\n    flag = not flag",
+    "try:\n    await asyncio.sleep(0)\n    n = table[k]\nexcept KeyError:\n    n = 3",
+    "try:\n    await asyncio.sleep(0)\n    if v == 0:\n        raise KeyError('x')\nexcept KeyError as error:\n"
+    "    await asyncio.sleep(0)\n    n = 2\n    raise error",
+    "try:\n    for item in list(items):\n        await asyncio.sleep(0)\n        if item == v:\n            return\n"
+    "finally:\n    n = (n + 1) % 4",
+    "async with lock:\n    before = n\n    await asyncio.sleep(0)\n    n = (before + v) % 4",
+    "async with lock:\n    if v == 2:\n        raise ValueError('inside')\n    await asyncio.sleep(0)\n    flag = True",
+    "async with lock:\n    if v == 1:\n        return\n    if len(items) < 3:\n        items.append(n % 3)",
+    "await _bump(v)",
+    "if len(items) < 3:\n    got = await _get(v)\n    items.append(got)",
+    "table[k] = await _get(v)",
+    "pair = (n, await _get(v))\nn = (pair[0] + pair[1]) % 4",
+    "n = max(n, await _get(v))",
+    "await _locked_bump()",
+]
+
+
+def generate_async(seed: int) -> str:
+    """Return the source of one random model whose actions are async."""
+    rng = random.Random(seed)
+    lines = [
+        "import asyncio",
+        "from typing import Literal",
+        "",
+        "Key = Literal['a', 'b']",
+        "",
+        f"n = {rng.choice([0, 1])}",
+        f"items = {rng.choice(['[]', '[1]', '[0, 2]'])}",
+        f"table = {rng.choice(['{}', '{"a": 0}', '{"a": 1, "b": 2}'])}",
+        "seen = set()",
+        "flag = False",
+        "started = 0",
+        "lock = asyncio.Lock()",
+        "",
+        "",
+        "async def _get(x: int) -> int:",
+        "    await asyncio.sleep(0)",
+        "    return (n + x) % 3",
+        "",
+        "",
+        "async def _bump(amount: int) -> None:",
+        "    global n",
+        "    before = n",
+        "    await asyncio.sleep(0)",
+        "    n = (before + amount) % 4",
+        "",
+        "",
+        "async def _risky(x: int) -> None:",
+        "    await asyncio.sleep(0)",
+        "    if x == n % 3:",
+        "        raise ValueError('risky')",
+        "",
+        "",
+        "async def _locked_bump() -> None:",
+        "    global n",
+        "    async with lock:",
+        "        await _bump(1)",
+        "",
+    ]
+    for index in range(rng.randint(1, 2)):
+        lines += [
+            "",
+            f"async def act{index}(k: Key, v: Literal[0, 1, 2]) -> None:",
+            "    global n, items, table, seen, flag, started",
+            f"    if started >= {rng.choice([2, 3])}:",
+            "        return",
+            "    started += 1",
+        ]
+        statements = rng.sample(ASYNC_STATEMENTS, rng.randint(1, 3))
+        statements += rng.sample(STATEMENTS[:-2], rng.randint(0, 1))
+        rng.shuffle(statements)
+        for statement in statements:
+            lines += ["    " + line for line in statement.split("\n")]
+        lines.append("")
+    if rng.random() < 0.3:
+        lines += ["", "def reset() -> None:", "    global flag", "    if flag:", "        flag = False", ""]
+    lines += ["", "def invariant() -> bool:", f"    return {rng.choice(INVARIANTS)}", ""]
+    if rng.random() < 0.3:
+        lines += ["", "def check() -> int:", f"    return {rng.choice(CHECKS)}", ""]
+    return "\n".join(lines)

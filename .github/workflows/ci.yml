@@ -23,3 +23,7 @@ jobs:
         run: |
           uv run python -m tests.fuzz.run 100000 200 fuzz-out
           ! grep -vP '\tagree\t' fuzz-out/results.tsv
+      - name: Fuzz 40 random async models (TLC vs the real coroutines)
+        run: |
+          uv run python -m tests.fuzz.run 200000 40 fuzz-async async
+          ! grep -vP '\t(agree|refused)\t' fuzz-async/results.tsv

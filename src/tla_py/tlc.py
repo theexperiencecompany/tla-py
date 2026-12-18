@@ -8,7 +8,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 
@@ -36,10 +37,20 @@ class TranslationGapError(Exception):
     """The model reached Python behavior the translation doesn't cover."""
 
 
+# Lines TLC prints as it moves from one phase to the next, in order.
+PHASE_MARKERS = (
+    ("startup", "TLC2 Version"),
+    ("parse", "Starting..."),
+    ("init", "Finished computing initial states"),
+)
+
+
 @dataclass(frozen=True)
 class TlcRun:
     result: Result
     output: str
+    # Seconds TLC spent in each phase: startup (JVM), parse, init, search.
+    phases: dict[str, float] = field(default_factory=dict)
 
 
 def find_jar() -> Path:
@@ -64,30 +75,49 @@ def run_tlc(
     java = shutil.which("java")
     if java is None:
         raise TlcError("java is not on PATH; TLC needs Java 11 or later")
-    completed = subprocess.run(
-        [
-            java,
-            "-XX:+UseParallelGC",
-            "-cp",
-            str(find_jar()),
-            "tlc2.TLC",
-            "-nowarning",
-            "-workers",
-            "1",
-            "-noGenerateSpecTE",
-            "-metadir",
-            str(directory / "states"),
-            str(directory / f"{MODULE_NAME}.tla"),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    output = completed.stdout + completed.stderr
+    command = [
+        java,
+        "-XX:+UseParallelGC",
+        "-cp",
+        str(find_jar()),
+        "tlc2.TLC",
+        "-nowarning",
+        "-workers",
+        "1",
+        "-noGenerateSpecTE",
+        "-metadir",
+        str(directory / "states"),
+        str(directory / f"{MODULE_NAME}.tla"),
+    ]
+    output, phases = _run_timed(command)
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
-    return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks), output)
+    return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks), output, phases)
+
+
+def _run_timed(command: list[str]) -> tuple[str, dict[str, float]]:
+    """Run TLC, timing each phase by when its marker line appears."""
+    started = time.monotonic()
+    marks: dict[str, float] = {}
+    lines: list[str] = []
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+        if process.stdout is None:
+            raise TlcError("TLC started without an output pipe")
+        for line in process.stdout:
+            lines.append(line)
+            for phase, marker in PHASE_MARKERS:
+                if phase not in marks and line.startswith(marker):
+                    marks[phase] = time.monotonic() - started
+    ended = time.monotonic() - started
+    phases: dict[str, float] = {}
+    previous = 0.0
+    for phase, _marker in PHASE_MARKERS:
+        if phase in marks:
+            phases[phase] = marks[phase] - previous
+            previous = marks[phase]
+    phases["search"] = ended - previous
+    return "".join(lines), phases
 
 
 def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int) -> Result:

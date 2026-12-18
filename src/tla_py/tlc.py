@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
+from tla_py.objects import HEAP_FIELD, Decoder
 from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, Spec
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
 
@@ -87,10 +89,14 @@ def run_tlc(
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
-    return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks), output)
+    return TlcRun(
+        _parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks, decoder=spec.decoder), output
+    )
 
 
-def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int) -> Result:
+def _parse(
+    model: Model, output: str, *, is_strict_throws: bool, max_tasks: int, decoder: Decoder | None = None
+) -> Result:
     lines = output.splitlines()
     generated = distinct = queued = depth = 0
     for line in lines:
@@ -101,7 +107,7 @@ def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int)
     counts = {"generated": generated, "distinct": distinct, "queued": queued, "depth": depth}
     if any(line.startswith("Model checking completed. No error has been found.") for line in lines):
         return Result(Outcome.PASSED, **counts)
-    entries = _trace_states(model, lines)
+    entries = _trace_states(model, lines, decoder)
     if model.is_async:
         reader: _SyncTrace | _AsyncTrace = _AsyncTrace(model, entries, max_tasks, is_strict_throws)
     else:
@@ -140,7 +146,9 @@ def _verdict(output: str, lines: list[str], reader: "_SyncTrace | _AsyncTrace", 
     raise TlcError("TLC ended without a verdict tla-py knows:\n" + output)
 
 
-def _trace_states(model: Model, lines: list[str]) -> list[tuple[State, dict[str, object] | None]]:
+def _trace_states(
+    model: Model, lines: list[str], decoder: Decoder | None = None
+) -> list[tuple[State, dict[str, object] | None]]:
     """Read every state TLC printed after "The behavior up to this point is", with the call that led to it."""
     states: list[tuple[State, dict[str, object] | None]] = []
     block: list[str] | None = None
@@ -151,12 +159,12 @@ def _trace_states(model: Model, lines: list[str]) -> list[tuple[State, dict[str,
         elif block is not None and line.strip():
             block.append(line)
         elif block is not None:
-            states.append(_read_state(model, " ".join(block)))
+            states.append(_read_state(model, " ".join(block), decoder))
             block = None
     return states
 
 
-def _read_state(model: Model, text: str) -> tuple[State, dict[str, object] | None]:
+def _read_state(model: Model, text: str, decoder: Decoder | None = None) -> tuple[State, dict[str, object] | None]:
     tokens = _tokenize(text)
     values: dict[str, object] = {}
     position = 0
@@ -171,7 +179,11 @@ def _read_state(model: Model, text: str) -> tuple[State, dict[str, object] | Non
     last = values.get(LAST)
     if last is not None and not isinstance(last, dict):
         raise TlcError(f"can't read TLC's {LAST}: {last!r}")
-    return {name: decode(values[f"g_{name}"]) for name in model.state_names}, last
+    resolve = None
+    if decoder is not None:
+        heap = values.get(HEAP_FIELD, [])
+        resolve = decoder.resolver(heap if isinstance(heap, list) else [], decode)
+    return {name: decode(values[f"g_{name}"], resolve) for name in model.state_names}, last
 
 
 TOKEN = re.compile(
@@ -220,8 +232,8 @@ def _parse_value(tokens: list[str], position: int) -> tuple[object, int]:
     return (record if lexeme == "[" else items), position + 1
 
 
-def decode(value: object) -> object:
-    """Turn a tagged PyRuntime value from TLC's JSON back into a Python value."""
+def decode(value: object, resolve: Callable[[dict[str, object]], object] | None = None) -> object:
+    """Turn a tagged PyRuntime value from TLC's JSON back into a Python value; resolve rebuilds objects."""
     if not isinstance(value, dict) or "t" not in value:
         raise TlcError(f"TLC returned a value tla-py didn't encode: {value!r}")
     kind = value["t"]
@@ -231,15 +243,17 @@ def decode(value: object) -> object:
     if kind == "none":
         return None
     if kind == "list":
-        return [decode(item) for item in items]
+        return [decode(item, resolve) for item in items]
     if kind == "tuple":
-        return tuple(decode(item) for item in items)
+        return tuple(decode(item, resolve) for item in items)
     if kind == "dict":
-        return {decode(key): decode(item) for key, item in zip(value["k"], items, strict=True)}
+        return {decode(key, resolve): decode(item, resolve) for key, item in zip(value["k"], items, strict=True)}
     if kind == "set":
-        return {decode(item) for item in items}
+        return {decode(item, resolve) for item in items}
     if kind == "frozenset":
-        return frozenset(decode(item) for item in items)
+        return frozenset(decode(item, resolve) for item in items)
+    if kind in ("ref", "enum") and resolve is not None:
+        return resolve(value)
     if kind == "lock":
         waiters = value["waiters"]
         if not isinstance(waiters, list):

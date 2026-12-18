@@ -1,7 +1,8 @@
 """Check random models with TLC and with Python; every disagreement is a tla-py bug.
 
-Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async]
+Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|objects]
 With async, the models' actions are async functions and up to two tasks are in flight.
+With objects, the models hold class instances, dataclasses and Enums, and use keywords and decorators.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -11,7 +12,7 @@ import time
 import traceback
 from pathlib import Path
 
-from tests.fuzz.generate import generate, generate_async
+from tests.fuzz.generate import generate, generate_async, generate_objects
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
@@ -24,7 +25,7 @@ SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_stat
 
 def main() -> None:
     start, count, output = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
-    make = generate_async if sys.argv[4:] == ["async"] else generate
+    make = {"async": generate_async, "objects": generate_objects}.get(sys.argv[4] if sys.argv[4:] else "", generate)
     output.mkdir(parents=True, exist_ok=True)
     with (output / "results.tsv").open("a") as results:
         for seed in range(start, start + count):

@@ -15,16 +15,10 @@ from pathlib import Path
 
 from tla_py.callables import NotAFunctionError, Target, resolve
 from tla_py.domains import KEYWORD_NAMES, UnlistableTypeError, list_values
+from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 MAX_ARGUMENT_LISTS = 1_000_000
-MUTATING_METHODS = frozenset(
-    {
-        "add", "append", "appendleft", "clear", "difference_update", "discard", "extend",
-        "extendleft", "insert", "intersection_update", "pop", "popitem", "popleft", "remove",
-        "reverse", "rotate", "setdefault", "sort", "symmetric_difference_update", "update",
-    }
-)  # fmt: skip
 
 State = dict[str, object]
 
@@ -63,8 +57,8 @@ class Action:
         return positional, keywords
 
     def call(self, arguments: tuple[object, ...]) -> object:
-        """Call the function with one argument list."""
-        positional, keywords = self._split(arguments)
+        """Call the function with a copy of one argument list, so a call that changes an argument changes no other."""
+        positional, keywords = self._split(copy.deepcopy(arguments))
         return self.function(*positional, **keywords)
 
     def label(self, arguments: tuple[object, ...]) -> str:
@@ -130,7 +124,7 @@ def load_model(path: Path) -> Model:
     ]
     untracked = {name: reason for name in data_names if (reason := _untrackable(getattr(module, name)))}
     state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_hints)
-    writes = _writes(function_nodes, frozenset(state_names))
+    writes = _writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(tree))
     written = frozenset(name for names in writes.values() for name in names)
 
     exported = getattr(module, "__all__", None) or [name for name in function_nodes if not name.startswith("_")]
@@ -166,7 +160,8 @@ def load_model(path: Path) -> Model:
             Action(name, target.call, tuple(itertools.product(*domains)), kinds, target.is_async, tuple(domains))
         )
 
-    base = {name: copy.deepcopy(getattr(module, name)) for name in state_names if name not in unset_hints}
+    # One deepcopy of all state keeps two names that hold one object holding one object.
+    base = copy.deepcopy({name: getattr(module, name) for name in state_names if name not in unset_hints})
     unset_values = [list_values(hint) for hint in unset_hints.values()]
     initial_states = tuple(
         {**base, **dict(zip(unset_hints, combination, strict=True))} for combination in itertools.product(*unset_values)
@@ -282,14 +277,27 @@ def _function_nodes(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFu
     return nodes
 
 
+def _object_mutators(tree: ast.Module) -> frozenset[str]:
+    """The method names of the module's classes that change the object they are called on."""
+    methods: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                    methods.setdefault(item.name, []).append(item)
+    return find_effects({}, methods, (), ()).methods
+
+
 def _writes(
-    function_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda], state_names: frozenset[str]
+    function_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda],
+    state_names: frozenset[str],
+    mutators: frozenset[str],
 ) -> dict[str, frozenset[str]]:
     """Return the state each function writes, itself or through module functions it calls."""
     direct: dict[str, set[str]] = {}
     calls: dict[str, set[str]] = {}
     for name, node in function_nodes.items():
-        direct[name], calls[name] = _direct_writes(node, state_names, frozenset(function_nodes))
+        direct[name], calls[name] = _direct_writes(node, state_names, frozenset(function_nodes), mutators)
     is_changed = True
     while is_changed:
         is_changed = False
@@ -305,6 +313,7 @@ def _direct_writes(
     node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
     state_names: frozenset[str],
     function_names: frozenset[str],
+    mutators: frozenset[str],
 ) -> tuple[set[str], set[str]]:
     declared_global = {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
     arguments = node.args
@@ -322,7 +331,7 @@ def _direct_writes(
             writes.add(sub.id)
         elif isinstance(sub, ast.Subscript | ast.Attribute) and isinstance(sub.ctx, ast.Store | ast.Del):
             writes.add(_root_name(sub))
-        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in MUTATING_METHODS:
+        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in mutators:
             writes.add(_root_name(sub.func.value))
         elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in function_names:
             calls.add(sub.func.id)

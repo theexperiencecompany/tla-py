@@ -1,0 +1,86 @@
+from pathlib import Path
+
+import pytest
+
+from tla_py.checker import ModelBehaviorError, Outcome, check
+from tla_py.model import load_model
+
+ROOT = Path(__file__).parent
+MODELS = ROOT / "models"
+EXAMPLES = ROOT.parent / "examples"
+
+
+def run(path: Path, *, is_strict_throws: bool = False, should_check_deadlock: bool = False):
+    model = load_model(path)
+    return check(
+        model, is_strict_throws=is_strict_throws, should_check_deadlock=should_check_deadlock, max_states=10_000
+    )
+
+
+def labels(result) -> list[str]:
+    return [step.label for step in result.trace]
+
+
+def test_counter_fails_after_three_increments():
+    result = run(EXAMPLES / "counter.py")
+    assert result.outcome is Outcome.INVARIANT
+    assert labels(result)[1:] == ["increment()"] * 3
+
+
+def test_bank_with_int_amount_finds_negative_transfer():
+    result = run(EXAMPLES / "bank.py")
+    assert result.outcome is Outcome.INVARIANT
+    assert labels(result)[-1].endswith("-3)")
+
+
+def test_bank_with_literal_amount_passes_with_five_states():
+    result = run(MODELS / "bank_fixed.py")
+    assert result.outcome is Outcome.PASSED
+    assert result.distinct == 5
+
+
+def test_deposit_race_is_found_in_four_steps():
+    result = run(EXAMPLES / "deposit.py")
+    assert result.outcome is Outcome.INVARIANT
+    assert labels(result)[1:] == ["read('alice')", "read('bob')", "write('alice')", "write('bob')"]
+
+
+def test_deposit_with_compare_and_retry_passes():
+    assert run(MODELS / "deposit_fixed.py").outcome is Outcome.PASSED
+
+
+def test_check_fails_on_interpreter_error():
+    result = run(EXAMPLES / "accounts.py")
+    assert result.outcome is Outcome.EXCEPTION
+    assert "StopIteration" in result.message
+
+
+def test_own_raise_passes_unless_strict():
+    assert run(MODELS / "user_throw.py").outcome is Outcome.PASSED
+    strict = run(MODELS / "user_throw.py", is_strict_throws=True)
+    assert strict.outcome is Outcome.EXCEPTION
+    assert "no accounts left" in strict.message
+
+
+def test_unset_state_starts_at_every_value_of_its_type():
+    model = load_model(MODELS / "unset.py")
+    assert len(model.initial_states) == 6
+    result = run(MODELS / "unset.py")
+    assert result.outcome is Outcome.INVARIANT
+    assert result.trace[-1].state == {"lock": True, "holder": None}
+
+
+def test_zero_argument_writer_returning_bool_is_an_action():
+    model = load_model(MODELS / "try_lock.py")
+    assert [action.name for action in model.actions] == ["try_lock", "unlock"]
+    assert run(MODELS / "try_lock.py").outcome is Outcome.PASSED
+
+
+def test_invariant_that_changes_state_fails_loud():
+    with pytest.raises(ModelBehaviorError, match="push_two changed state"):
+        run(MODELS / "hidden_write.py")
+
+
+def test_deadlock_only_fails_when_asked():
+    assert run(MODELS / "stuck.py").outcome is Outcome.PASSED
+    assert run(MODELS / "stuck.py", should_check_deadlock=True).outcome is Outcome.DEADLOCK

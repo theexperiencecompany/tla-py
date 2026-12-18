@@ -1,0 +1,25 @@
+[project]
+name = "tla-py"
+version = "0.1.0"
+description = "Model check Python code: every action, every argument, every reachable state."
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+tla-py = "tla_py.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint.per-file-ignores]
+# The checker runs arbitrary model code: every exception it catches becomes a reported failure or a non-step.
+"src/tla_py/checker.py" = ["BLE001"]
+# State declared with a type and no value is bound by the checker, once per value of the type.
+"tests/models/unset.py" = ["F821"]

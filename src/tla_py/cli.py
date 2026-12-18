@@ -9,11 +9,12 @@ from pathlib import Path
 from tla_py.checker import INITIAL_LABEL, Outcome, Result, check
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
-from tla_py.tlc import TranslationGapError, run_tlc
+from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, explain, translate
 
 EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
+EXIT_TLC_FAILED = 5
 
 EXIT_CODES = {
     Outcome.PASSED: 0,
@@ -79,6 +80,9 @@ def main() -> None:
         print(f"tla-py can't check {path.name} with TLC: {error}")
         print("Run it with --engine python to check it by running the Python directly.")
         sys.exit(EXIT_UNTRANSLATABLE)
+    except TlcError as error:
+        print(f"tla-py couldn't run TLC: {error}")
+        sys.exit(EXIT_TLC_FAILED)
     if options.emit_tla:
         (options.emit_tla / "tlc-output.txt").write_text(run.output)
     if not options.no_cross_check:

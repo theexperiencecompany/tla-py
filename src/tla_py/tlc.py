@@ -81,6 +81,9 @@ def run_tlc(model: Model, spec: Spec, *, is_strict_throws: bool, workdir: Path |
         check=False,
     )
     output = completed.stdout + completed.stderr
+    if "TLC2 Version" not in output:
+        # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
+        raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
     return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws), output)
 
 

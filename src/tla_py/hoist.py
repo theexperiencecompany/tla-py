@@ -27,7 +27,8 @@ class Hoister:
         is_isolated: Callable[[ast.Call, ast.expr], bool],
     ) -> None:
         """is_container_method: a call that may change a list, dict or set receiver in place, which has no
-        object identity to bind; is_isolated: an effect that can't change what such a receiver (the second argument) refers to."""
+        object identity to bind; is_isolated: an effect that can't change what such a receiver (the second
+        argument) refers to."""
         self.is_effect = is_effect
         self.is_container_method = is_container_method
         self.is_isolated = is_isolated

@@ -316,7 +316,8 @@ class Classes:
                 arms.append(f'x.cls = "{info.name}" -> Gap("setting an attribute of a frozen or validating model")')
             elif info.frozen:
                 arms.append(
-                    f'x.cls = "{info.name}" -> Err("FrozenInstanceError", "cannot assign to field \'" \\o name \\o "\'")'
+                    f'x.cls = "{info.name}" -> '
+                    'Err("FrozenInstanceError", "cannot assign to field \'" \\o name \\o "\'")'
                 )
             elif info.pydantic_fields is not None:
                 fields = ", ".join(f'"{name}"' for name in sorted(info.pydantic_fields))
@@ -405,7 +406,8 @@ def _walk_operators() -> list[str]:
         "VisitSeq(h, s, seen) == IF s = <<>> THEN seen ELSE VisitSeq(h, Tail(s), Visit(h, Head(s), seen))",
         "VisitFields(h, f, i, seen) ==",
         "  IF i > Len(FieldOrder) THEN seen",
-        "  ELSE VisitFields(h, f, i + 1, IF FieldOrder[i] \\in DOMAIN f THEN Visit(h, f[FieldOrder[i]], seen) ELSE seen)",
+        "  ELSE VisitFields(h, f, i + 1,",
+        "                   IF FieldOrder[i] \\in DOMAIN f THEN Visit(h, f[FieldOrder[i]], seen) ELSE seen)",
         "HeapPosition(seen, id) == CHOOSE i \\in 1..Len(seen) : seen[i] = id",
         "RECURSIVE Renumber(_, _)",
         "Renumber(v, seen) ==",
@@ -448,7 +450,8 @@ def _equality_operators() -> list[str]:
         "    THEN Len(a.v) = Len(b.v) /\\ \\A i \\in 1..Len(a.v) : DeepEq(h, a.v[i], b.v[i])",
         '  ELSE IF a.t = "dict" /\\ b.t = "dict"',
         "    THEN Len(a.k) = Len(b.k)",
-        "         /\\ \\A i \\in 1..Len(a.k) : \\E j \\in 1..Len(b.k) : Eq(a.k[i], b.k[j]) /\\ DeepEq(h, a.v[i], b.v[j])",
+        "         /\\ \\A i \\in 1..Len(a.k) : \\E j \\in 1..Len(b.k) :",
+        "              Eq(a.k[i], b.k[j]) /\\ DeepEq(h, a.v[i], b.v[j])",
         "  ELSE Eq(a, b)",
         "PyEqH(h, a, b) == PyBool(DeepEq(h, a, b))",
         "PyNeH(h, a, b) == PyBool(~DeepEq(h, a, b))",

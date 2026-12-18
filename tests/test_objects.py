@@ -80,12 +80,14 @@ def test_a_model_validator_rejects_combinations_no_caller_can_pass():
 
 
 def test_a_model_that_contains_itself_is_refused_by_name():
-    with pytest.raises(UnlistableTypeError, match="Node.children: Node, which contains itself"):
+    with pytest.raises(UnlistableTypeError, match=r"Node\.children: Node, which contains itself"):
         list_values(Node)
 
 
 def test_a_model_too_wide_names_its_widest_field():
-    with pytest.raises(UnlistableTypeError, match=r"Wide, whose fields make 64,000,000 combinations.*widest field is a"):
+    with pytest.raises(
+        UnlistableTypeError, match=r"Wide, whose fields make 64,000,000 combinations.*widest field is a"
+    ):
         list_values(Wide)
 
 

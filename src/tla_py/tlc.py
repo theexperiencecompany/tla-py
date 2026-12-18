@@ -14,8 +14,8 @@ from pathlib import Path
 
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
-from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
 from tla_py.objects import HEAP_FIELD, Decoder
+from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
 from tla_py.tlc_jar import find_jar
 from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, Spec
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw

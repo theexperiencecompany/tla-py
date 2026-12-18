@@ -68,7 +68,7 @@ class ObjectTranslation:
         def read(values: list[str]) -> str:
             value = values[0]
             arms = [
-                f'{value}.cls = "{owner}" -> {self._pure_call(method, [value], [], env, node)}'
+                f'{value}.cls = "{owner}" -> {self._pure_call(method, [value], env, node)}'
                 for owner, method in properties.items()
             ]
             fallback = f'GetAttr({heap}, {value}, "{node.attr}")'
@@ -257,8 +257,7 @@ class ObjectTranslation:
 
         return self._strict([receiver, *arguments], run)
 
-    def _pure_call(self: "_Translator", method: Method, arguments: list[str], _values: list[str], env: str,
-                   node: ast.AST) -> str:  # fmt: skip
+    def _pure_call(self: "_Translator", method: Method, arguments: list[str], env: str, node: ast.AST) -> str:
         if method.node is None:
             return f'Gap("the library property .{getattr(node, "attr", "")}")'
         if method.node.name in self.effects.methods:
@@ -266,7 +265,10 @@ class ObjectTranslation:
                 f"the property {method.owner}.{method.node.name} changes state, which tla-py doesn't translate"
             )
         result = self._fresh("r")
-        return f'(LET {result} == {self._invoke(method, arguments, env)} IN IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+        return (
+            f"(LET {result} == {self._invoke(method, arguments, env)} IN "
+            f'IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+        )
 
     def _invoke(self: "_Translator", method: Method, arguments: list[str], env: str) -> str:
         operator = method.operator
@@ -298,8 +300,8 @@ class ObjectTranslation:
             name
             for name, node in self.function_nodes.items()
             if any(
-                isinstance(sub, ast.Call) and (self.is_construction(sub) or self.is_user_method_call(sub))
-                or isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store)
+                (isinstance(sub, ast.Call) and (self.is_construction(sub) or self.is_user_method_call(sub)))
+                or (isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store))
                 for sub in ast.walk(node)
             )
         )
@@ -319,8 +321,10 @@ class ObjectTranslation:
             for sub in ast.walk(method.node):
                 if isinstance(sub, ast.Call) and self.effects.changes_state(sub):
                     return False
-                if isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store) and not (
-                    isinstance(sub.value, ast.Name) and sub.value.id == self_name
+                if (
+                    isinstance(sub, ast.Attribute)
+                    and isinstance(sub.ctx, ast.Store)
+                    and not (isinstance(sub.value, ast.Name) and sub.value.id == self_name)
                 ):
                     return False
                 if isinstance(sub, ast.Global):
@@ -373,7 +377,8 @@ class ObjectTranslation:
             back = self._fresh("e")
             return (
                 allocate
-                + f"LET {result} == F_{operator}(Env_{operator}({', '.join([*state, f'{made}.r', *assemble(values)])})) IN "
+                + f"LET {result} == F_{operator}(Env_{operator}({', '.join([*state, f'{made}.r', *assemble(values)])}))"
+                " IN "
                 f"LET {back} == {self._copy_back(fresh, result)} IN "
                 f'IF {result}.ctl = "raise" THEN Raise({back}, {result}.exc) ELSE {then(back, f"{made}.r")})'
             )
@@ -470,8 +475,9 @@ class ObjectTranslation:
                 for index in slot.arguments:
                     if not _is_fresh_value(binding.arguments[index]):
                         raise TranslationError(
-                            f"{info.name}({slot.parameter}=...) stores a list, dict or set that the caller may share, and "
-                            f"code changes .{slot.parameter} in place; pass a copy (line {binding.arguments[index].lineno})"
+                            f"{info.name}({slot.parameter}=...) stores a list, dict or set that the caller may "
+                            f"share, and code changes .{slot.parameter} in place; pass a copy "
+                            f"(line {binding.arguments[index].lineno})"
                         )
 
     # --------------------------------------------------------------- writing

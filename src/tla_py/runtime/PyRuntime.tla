@@ -32,9 +32,7 @@ TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE IF x.t \in {"ref", "enum"} T
 (* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
 IsRef(x) == x.t = "ref"
 (* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
-IsEnum(x) == x.t = "enum"
 HasBase(x) == x.t = "enum" /\ x.b.t # "none"
-GapValue(msg) == IF Assert(FALSE, "tla-py-gap: " \o msg) THEN Gap(msg) ELSE Gap(msg)
 IsNum(x) == x.t \in {"int", "bool"}
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 

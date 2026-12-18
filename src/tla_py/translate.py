@@ -428,9 +428,12 @@ class _Translator(ObjectTranslation):
                 if self.model.is_async:
                     lines += [f"  /\\ {TASKS}' = {TASKS}", f"  /\\ {LAST}' = {label.format('call', '0')}"]
             if params:
-                bindings = ", ".join(
-                    f"a_{param} \\in {{{', '.join(self._argument_literal(value, param, function) for value in domain)}}}"
+                literals = [
+                    ", ".join(self._argument_literal(value, param, function) for value in domain)
                     for param, domain in zip(function.params, action.domains, strict=True)
+                ]
+                bindings = ", ".join(
+                    f"a_{param} \\in {{{literal}}}" for param, literal in zip(function.params, literals, strict=True)
                 )
                 disjuncts.append(f"\\E {bindings} : Act_{action.name}({', '.join(params)})")
             else:

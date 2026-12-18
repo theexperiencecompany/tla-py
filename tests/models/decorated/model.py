@@ -4,7 +4,7 @@ from typing import Literal
 from tests.models.decorated.decorators import logged, passthrough, tool
 
 count = 0
-__all__ = ["Limit", "bump", "cached_square", "forwarded", "logged_add", "tool_add", "count_is_small"]
+__all__ = ["Limit", "bump", "cached_square", "count_is_small", "forwarded", "logged_add", "tool_add"]
 
 
 class Limit:

@@ -95,6 +95,8 @@ class Model:
 
 def load_model(path: Path) -> Model:
     """Import the file and classify every top-level name in it."""
+    # Tracebacks name the absolute path; telling the model's own raise apart depends on matching it.
+    path = path.resolve()
     source = path.read_text()
     tree = ast.parse(source, filename=str(path))
     module = _import(path)

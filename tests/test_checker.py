@@ -102,3 +102,11 @@ def test_relative_imports_keyword_only_and_non_function_exports():
     assert result.outcome is Outcome.EXCEPTION
     assert "AssertionError" in result.message
     assert any("keyword_only(amount=" in label for label in labels(result))
+
+
+def test_own_raise_passes_when_the_model_path_is_relative(monkeypatch):
+    """Regression (CI fuzz seed 100051): a relative path made the model's own raise look like an interpreter error."""
+    monkeypatch.chdir(ROOT)
+    model = load_model(Path("models/user_throw.py"))
+    result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=10_000)
+    assert result.outcome is Outcome.PASSED

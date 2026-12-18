@@ -24,6 +24,8 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "BLE", "S", "RUF", "C4", "PIE"]
 [tool.ruff.lint.per-file-ignores]
 # The checker runs arbitrary model code: every exception it catches becomes a reported failure or a non-step.
 "src/tla_py/checker.py" = ["BLE001"]
+# --explain over many files reports a file whose import fails and goes on to the next.
+"src/tla_py/cli.py" = ["BLE001"]
 # Labelling a TLC trace replays calls on the real module; a call that raises is simply not the step sought.
 "src/tla_py/tlc.py" = ["BLE001", "S112", "S603"]
 # The fuzzer records every failure per seed instead of stopping.

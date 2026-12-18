@@ -26,7 +26,7 @@ EXIT_CODES = {
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="tla-py", description="Model check a Python file.")
-    parser.add_argument("file", type=Path)
+    parser.add_argument("files", type=Path, nargs="+", help="a model; --explain takes several")
     parser.add_argument("--strict-throws", action="store_true", help="fail on errors the model raises itself too")
     parser.add_argument("--check-deadlock", action="store_true", help="fail on a state where no action changes state")
     parser.add_argument("--max-states", type=int, default=1_000_000, help="stop after this many distinct states")
@@ -45,16 +45,14 @@ def main() -> None:
     )
     options = parser.parse_args()
 
-    path = options.file.resolve()
-    model = load_model(path)
     if options.explain:
-        report = {
-            "translates": explain(model),
-            "skipped": dict(model.skipped),
-            "untracked_state": dict(model.untracked),
-        }
-        print(json.dumps(report))
+        for file in options.files:
+            print(json.dumps({"file": str(file), **_explain_file(file.resolve())}), flush=True)
         return
+    if len(options.files) != 1:
+        parser.error("checking takes exactly one file; only --explain takes several")
+    path = options.files[0].resolve()
+    model = load_model(path)
     for name, reason in model.skipped:
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:
@@ -92,6 +90,15 @@ def main() -> None:
             sys.exit(EXIT_DISAGREEMENT)
     _report(model, run.result, time.monotonic() - started)
     sys.exit(EXIT_CODES[run.result.outcome])
+
+
+def _explain_file(path: Path) -> dict[str, object]:
+    """Report one file for --explain; a file that fails to load is reported, not fatal, so a batch goes on."""
+    try:
+        model = load_model(path)
+    except Exception as error:
+        return {"load_error": f"{type(error).__name__}: {str(error)[:300]}"}
+    return {"translates": explain(model), "skipped": dict(model.skipped), "untracked_state": dict(model.untracked)}
 
 
 def _report(model: Model, result: Result, seconds: float) -> None:

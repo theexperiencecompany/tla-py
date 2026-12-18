@@ -4,6 +4,8 @@ import dataclasses
 import datetime
 import enum
 import pathlib
+import re
+import types
 import uuid
 from collections import deque
 
@@ -19,6 +21,10 @@ def fingerprint(value: object) -> object:
     """Return a hashable key that is equal exactly when two values behave the same."""
     if value is None or (isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum)):
         return (type(value).__name__, value)
+    if isinstance(value, re.Pattern):
+        return ("Pattern", value.pattern, value.flags)
+    if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
+        return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
     if isinstance(value, VALUE_TYPES):
         return (type(value).__name__, repr(value))
     if isinstance(value, enum.Enum):

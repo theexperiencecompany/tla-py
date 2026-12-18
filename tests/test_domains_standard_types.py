@@ -33,3 +33,12 @@ def test_newtype_lists_its_supertype():
 def test_value_types_fingerprint_by_value():
     assert fingerprint(datetime.date(2024, 1, 1)) == fingerprint(datetime.date(2024, 1, 1))
     assert fingerprint(datetime.date(2024, 1, 1)) != fingerprint(datetime.date(2024, 1, 2))
+
+
+def test_compiled_patterns_classes_and_functions_fingerprint_by_identity_of_what_they_are():
+    import re
+
+    assert fingerprint(re.compile("a+")) == fingerprint(re.compile("a+"))
+    assert fingerprint(re.compile("a+")) != fingerprint(re.compile("b+"))
+    assert fingerprint(dict) == fingerprint(dict)
+    assert fingerprint(print) != fingerprint(len)

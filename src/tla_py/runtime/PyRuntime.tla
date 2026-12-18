@@ -218,8 +218,15 @@ InsertAt(s, j, x) == SubSeq(s, 1, j - 1) \o <<x>> \o SubSeq(s, j, Len(s))
 (* Python index n into a sequence of length l: 0-based position, or -1.   *)
 Position(n, l) == LET j == IF n < 0 THEN n + l ELSE n IN IF j < 0 \/ j >= l THEN -1 ELSE j
 
+(* d[k] for a str k, the hottest read in most models: Hashable and KeyIndex inlined. *)
+GetStrKey(c, i) ==
+  IF \E j \in 1..Len(c.k) : c.k[j].t = "str" /\ c.k[j].v = i.v
+    THEN c.v[CHOOSE j \in 1..Len(c.k) : c.k[j].t = "str" /\ c.k[j].v = i.v]
+  ELSE Err("KeyError", Repr(i))
+
 GetItem(c, i) ==
-  CASE c.t = "dict" ->
+  CASE c.t = "dict" /\ i.t = "str" -> GetStrKey(c, i)
+    [] c.t = "dict" ->
          IF ~Hashable(i) THEN Unhashable(i)
          ELSE LET j == KeyIndex(c.k, i) IN IF j = 0 THEN Err("KeyError", Repr(i)) ELSE c.v[j]
     [] c.t = "list" \/ c.t = "tuple" \/ c.t = "range" ->

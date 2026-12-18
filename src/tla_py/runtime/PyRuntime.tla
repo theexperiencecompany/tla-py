@@ -29,7 +29,7 @@ Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable refe
 
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE x.t
-IsNum(x) == x.t \in {"int", "bool"}
+IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 
 RECURSIVE Join(_)
@@ -49,8 +49,11 @@ Repr(x) ==
 ExcText(x) == IF x.t = "str" THEN x.v ELSE Repr(x)
 
 RECURSIVE Eq(_, _)
+(* The first two arms are fast paths for the common kinds; the rest is the general rule. *)
 Eq(a, b) ==
-  IF IsNum(a) /\ IsNum(b) THEN Num(a) = Num(b)
+  IF a.t = "str" THEN b.t = "str" /\ a.v = b.v
+  ELSE IF a.t = "int" /\ b.t = "int" THEN a.v = b.v
+  ELSE IF IsNum(a) /\ IsNum(b) THEN Num(a) = Num(b)
   ELSE IF a.t \in {"set", "frozenset"} /\ b.t \in {"set", "frozenset"}
     THEN (\A x \in a.v : \E y \in b.v : Eq(x, y)) /\ (\A y \in b.v : \E x \in a.v : Eq(x, y))
   ELSE IF a.t # b.t THEN FALSE
@@ -65,13 +68,20 @@ Eq(a, b) ==
 
 RECURSIVE Hashable(_)
 Hashable(x) ==
-  \/ x.t \in {"int", "bool", "str", "none", "frozenset", "range"}
+  \/ x.t = "str" \/ x.t = "int" \/ x.t = "bool" \/ x.t = "none" \/ x.t = "frozenset" \/ x.t = "range"
   \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
 
 Unhashable(x) == Err("TypeError", "unhashable type: '" \o TypeName(x) \o "'")
 
+(* A str or int key inlines what Eq does for its kind, a hot path.         *)
 KeyIndex(ks, key) ==
-  IF \E i \in 1..Len(ks) : Eq(ks[i], key) THEN CHOOSE i \in 1..Len(ks) : Eq(ks[i], key) ELSE 0
+  IF key.t = "str"
+    THEN IF \E i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v
+         THEN CHOOSE i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v ELSE 0
+  ELSE IF key.t = "int"
+    THEN IF \E i \in 1..Len(ks) : IsNum(ks[i]) /\ Num(ks[i]) = key.v
+         THEN CHOOSE i \in 1..Len(ks) : IsNum(ks[i]) /\ Num(ks[i]) = key.v ELSE 0
+  ELSE IF \E i \in 1..Len(ks) : Eq(ks[i], key) THEN CHOOSE i \in 1..Len(ks) : Eq(ks[i], key) ELSE 0
 
 SetHas(s, x) == \E y \in s : Eq(y, x)
 
@@ -109,7 +119,7 @@ FloorDiv(x, y) == IF y > 0 THEN x \div y ELSE (-x) \div (-y)
 SetMinus(a, b) == {x \in a : ~SetHas(b, x)}
 SetUnion(a, b) == a \cup SetMinus(b, a)
 SetInter(a, b) == {x \in a : SetHas(b, x)}
-IsSet(x) == x.t \in {"set", "frozenset"}
+IsSet(x) == x.t = "set" \/ x.t = "frozenset"
 
 Add(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) + Num(b))
@@ -209,13 +219,13 @@ InsertAt(s, j, x) == SubSeq(s, 1, j - 1) \o <<x>> \o SubSeq(s, j, Len(s))
 Position(n, l) == LET j == IF n < 0 THEN n + l ELSE n IN IF j < 0 \/ j >= l THEN -1 ELSE j
 
 GetItem(c, i) ==
-  CASE c.t \in {"list", "tuple", "range"} ->
+  CASE c.t = "dict" ->
+         IF ~Hashable(i) THEN Unhashable(i)
+         ELSE LET j == KeyIndex(c.k, i) IN IF j = 0 THEN Err("KeyError", Repr(i)) ELSE c.v[j]
+    [] c.t = "list" \/ c.t = "tuple" \/ c.t = "range" ->
          IF ~IsNum(i) THEN Err("TypeError", c.t \o " indices must be integers or slices, not " \o TypeName(i))
          ELSE LET j == Position(Num(i), Len(c.v)) IN
               IF j < 0 THEN Err("IndexError", c.t \o " index out of range") ELSE c.v[j + 1]
-    [] c.t = "dict" ->
-         IF ~Hashable(i) THEN Unhashable(i)
-         ELSE LET j == KeyIndex(c.k, i) IN IF j = 0 THEN Err("KeyError", Repr(i)) ELSE c.v[j]
     [] c.t = "str" -> Gap("indexing strings")
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
 

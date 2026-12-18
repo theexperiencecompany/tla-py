@@ -13,6 +13,7 @@ is marked DISAGREE: a speedup that changes a verdict is a bug, not a speedup.
 import argparse
 import json
 import os
+import resource
 import statistics
 import sys
 import tempfile
@@ -42,6 +43,8 @@ class Measurement:
     trace: int
     agrees: bool
     wall: float
+    # User plus system seconds of every TLC process the run started; load moves it far less than wall.
+    cpu: float
     phases: dict[str, float]
 
     @property
@@ -49,12 +52,17 @@ class Measurement:
         search = self.phases.get("search", 0.0) + self.phases.get("init", 0.0)
         return self.distinct / search if search else 0.0
 
+    @property
+    def states_per_cpu_second(self) -> float:
+        return self.distinct / self.cpu if self.cpu else 0.0
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output", type=Path)
     parser.add_argument("models", type=Path, nargs="*")
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--pause", type=float, default=0.0, help="idle seconds before each TLC run, for a cool CPU")
     parser.add_argument("--fuzz", action="append", default=[], help="sync:START-END or async:START-END")
     parser.add_argument("--compare", type=Path, help="print BEFORE (this) against OUTPUT, run nothing")
     options = parser.parse_args()
@@ -66,7 +74,7 @@ def main() -> None:
     print(f"load: {os.getloadavg()[0]:.2f}  models: {len(models)}  repeat: {options.repeat}", flush=True)
     results: list[Measurement] = []
     for path in models:
-        measurement = _measure(path, options.repeat)
+        measurement = _measure(path, options.repeat, options.pause)
         if measurement is None:
             continue
         results.append(measurement)
@@ -102,7 +110,7 @@ def _fuzz_corpus(specs: list[str], directory: Path) -> list[Path]:
     return files
 
 
-def _measure(path: Path, repeat: int) -> Measurement | None:
+def _measure(path: Path, repeat: int, pause: float) -> Measurement | None:
     """Run TLC repeat times and Python once; None when either engine refuses the model."""
     try:
         model = load_model(path)
@@ -114,15 +122,17 @@ def _measure(path: Path, repeat: int) -> Measurement | None:
         return None
     runs = []
     for _ in range(repeat):
+        time.sleep(pause)
         started = time.monotonic()
+        cpu_before = _children_cpu()
         try:
             run = run_tlc(model, spec, is_strict_throws=False, workdir=Path(tempfile.mkdtemp(prefix="tla-py-bench-")))
         except TranslationGapError:
             print(f"skip {path.name}: TranslationGapError", flush=True)
             return None
-        runs.append((time.monotonic() - started, run))
-    walls = [wall for wall, _run in runs]
-    result = runs[0][1].result
+        runs.append((time.monotonic() - started, _children_cpu() - cpu_before, run))
+    walls = [wall for wall, _cpu, _run in runs]
+    result = runs[0][2].result
     return Measurement(
         model=_name(path),
         outcome=str(result.outcome),
@@ -131,8 +141,14 @@ def _measure(path: Path, repeat: int) -> Measurement | None:
         trace=len(result.trace),
         agrees=not find_differences(direct, result),
         wall=statistics.median(walls),
-        phases={phase: statistics.median(run.phases.get(phase, 0.0) for _wall, run in runs) for phase in PHASES},
+        cpu=statistics.median(cpu for _wall, cpu, _run in runs),
+        phases={phase: statistics.median(run.phases.get(phase, 0.0) for _wall, _cpu, run in runs) for phase in PHASES},
     )
+
+
+def _children_cpu() -> float:
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
 
 
 def _name(path: Path) -> str:
@@ -144,7 +160,8 @@ def _row(result: Measurement) -> str:
     verdict = "" if result.agrees else "  DISAGREE"
     return (
         f"{result.model:42} {result.outcome:9} {result.distinct:>8} trace {result.trace:>3}  "
-        f"wall {result.wall:6.2f}  [{phases}]  {result.states_per_second:9.0f} st/s{verdict}"
+        f"wall {result.wall:6.2f} cpu {result.cpu:6.2f}  [{phases}]  {result.states_per_second:7.0f} st/s "
+        f"{result.states_per_cpu_second:7.0f} st/cpu-s{verdict}"
     )
 
 
@@ -153,21 +170,31 @@ def _load(path: Path) -> dict[str, Measurement]:
 
 
 def _print_comparison(before: dict[str, Measurement], after: dict[str, Measurement]) -> None:
-    print(f"{'model':42} {'states':>8} {'before s':>9} {'after s':>8} {'speedup':>8} {'st/s before':>12} {'after':>10}")
-    total_before = total_after = 0.0
+    print(
+        f"{'model':40} {'states':>7} {'wall before':>11} {'after':>6} {'speedup':>7} "
+        f"{'cpu before':>10} {'after':>6} {'speedup':>7} {'st/cpu-s before':>15} {'after':>7}"
+    )
+    totals = {"wall before": 0.0, "wall after": 0.0, "cpu before": 0.0, "cpu after": 0.0}
     for name, old in before.items():
         new = after.get(name)
         if new is None:
-            print(f"{name:42} missing after")
+            print(f"{name:40} missing after")
             continue
         same = (old.outcome, old.distinct, old.trace) == (new.outcome, new.distinct, new.trace) and new.agrees
-        total_before += old.wall
-        total_after += new.wall
+        totals["wall before"] += old.wall
+        totals["wall after"] += new.wall
+        totals["cpu before"] += old.cpu
+        totals["cpu after"] += new.cpu
         print(
-            f"{name:42} {new.distinct:>8} {old.wall:9.2f} {new.wall:8.2f} {old.wall / new.wall:7.1f}x "
-            f"{old.states_per_second:12.0f} {new.states_per_second:10.0f}{'' if same else '  CHANGED'}"
+            f"{name:40} {new.distinct:>7} {old.wall:11.2f} {new.wall:6.2f} {old.wall / new.wall:6.1f}x "
+            f"{old.cpu:10.2f} {new.cpu:6.2f} {old.cpu / new.cpu:6.1f}x "
+            f"{old.states_per_cpu_second:15.0f} {new.states_per_cpu_second:7.0f}{'' if same else '  CHANGED'}"
         )
-    print(f"{'total':42} {'':>8} {total_before:9.2f} {total_after:8.2f} {total_before / total_after:7.1f}x")
+    print(
+        f"{'total':40} {'':>7} {totals['wall before']:11.2f} {totals['wall after']:6.2f} "
+        f"{totals['wall before'] / totals['wall after']:6.1f}x {totals['cpu before']:10.2f} {totals['cpu after']:6.2f} "
+        f"{totals['cpu before'] / totals['cpu after']:6.1f}x"
+    )
 
 
 if __name__ == "__main__":

@@ -5,9 +5,7 @@ import itertools
 import json
 import re
 import shutil
-import subprocess
 import tempfile
-import time
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -15,8 +13,8 @@ from pathlib import Path
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
-from tla_py.tlc_jar import find_jar
-from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, Spec
+from tla_py.tlc_run import PASSED_LINE, search
+from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, STATE, Spec
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
 
 STATE_HEADER = re.compile(r"^State (\d+): <(.*)>$")
@@ -32,14 +30,6 @@ class TlcError(Exception):
 
 class TranslationGapError(Exception):
     """The model reached Python behavior the translation doesn't cover."""
-
-
-# Lines TLC prints as it moves from one phase to the next, in order.
-PHASE_MARKERS = (
-    ("startup", "TLC2 Version"),
-    ("parse", "Starting..."),
-    ("init", "Finished computing initial states"),
-)
 
 
 @dataclass(frozen=True)
@@ -63,49 +53,11 @@ def run_tlc(
     java = shutil.which("java")
     if java is None:
         raise TlcError("java is not on PATH; TLC needs Java 11 or later")
-    command = [
-        java,
-        "-XX:+UseParallelGC",
-        "-cp",
-        str(find_jar()),
-        "tlc2.TLC",
-        "-nowarning",
-        "-workers",
-        "1",
-        "-noGenerateSpecTE",
-        "-metadir",
-        str(directory / "states"),
-        str(directory / f"{MODULE_NAME}.tla"),
-    ]
-    output, phases = _run_timed(command)
+    output, phases = search(java, directory)
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
     return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks), output, phases)
-
-
-def _run_timed(command: list[str]) -> tuple[str, dict[str, float]]:
-    """Run TLC, timing each phase by when its marker line appears."""
-    started = time.monotonic()
-    marks: dict[str, float] = {}
-    lines: list[str] = []
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
-        if process.stdout is None:
-            raise TlcError("TLC started without an output pipe")
-        for line in process.stdout:
-            lines.append(line)
-            for phase, marker in PHASE_MARKERS:
-                if phase not in marks and line.startswith(marker):
-                    marks[phase] = time.monotonic() - started
-    ended = time.monotonic() - started
-    phases: dict[str, float] = {}
-    previous = 0.0
-    for phase, _marker in PHASE_MARKERS:
-        if phase in marks:
-            phases[phase] = marks[phase] - previous
-            previous = marks[phase]
-    phases["search"] = ended - previous
-    return "".join(lines), phases
 
 
 def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int) -> Result:
@@ -117,7 +69,7 @@ def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int)
         if match := DEPTH.match(line):
             depth = int(match.group(1))
     counts = {"generated": generated, "distinct": distinct, "queued": queued, "depth": depth}
-    if any(line.startswith("Model checking completed. No error has been found.") for line in lines):
+    if any(line.startswith(PASSED_LINE) for line in lines):
         return Result(Outcome.PASSED, **counts)
     entries = _trace_states(model, lines)
     if model.is_async:
@@ -189,7 +141,10 @@ def _read_state(model: Model, text: str) -> tuple[State, dict[str, object] | Non
     last = values.get(LAST)
     if last is not None and not isinstance(last, dict):
         raise TlcError(f"can't read TLC's {LAST}: {last!r}")
-    return {name: decode(values[f"g_{name}"]) for name in model.state_names}, last
+    state = values.get(STATE)
+    if not isinstance(state, dict):
+        raise TlcError(f"can't read TLC's {STATE}: {state!r}")
+    return {name: decode(state[f"g_{name}"]) for name in model.state_names}, last
 
 
 TOKEN = re.compile(

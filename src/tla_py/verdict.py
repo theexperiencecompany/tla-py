@@ -1,0 +1,80 @@
+"""What a search finds, shared by the sync and async engines and by the TLC reader."""
+
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from tla_py.model import Model, State
+
+INITIAL_LABEL = "<Initial predicate>"
+
+
+class ModelBehaviorError(Exception):
+    """A function tla-py read as an invariant or check changed state."""
+
+
+class Outcome(StrEnum):
+    PASSED = "passed"
+    INVARIANT = "invariant"
+    EXCEPTION = "exception"
+    DEADLOCK = "deadlock"
+    BOUND = "bound"
+
+
+@dataclass(frozen=True)
+class Step:
+    label: str
+    state: State
+
+
+@dataclass
+class Result:
+    outcome: Outcome
+    message: str = ""
+    trace: list[Step] = field(default_factory=list)
+    generated: int = 0
+    distinct: int = 0
+    depth: int = 0
+    queued: int = 0
+    silent_actions: tuple[str, ...] = ()
+
+
+def evaluate_properties(
+    model: Model, key: object, current_key: Callable[[], object], prepare: Callable[[], None], *, is_strict_throws: bool
+) -> tuple[Outcome, str] | None:
+    """Evaluate every invariant and check; prepare() binds the state each one reads."""
+    for prop in model.properties:
+        prepare()
+        try:
+            result = prop.function()
+        except Exception as error:
+            if is_strict_throws or not is_user_throw(error, model):
+                return Outcome.EXCEPTION, f"Check {prop.name} raised {describe_error(error, model)}"
+            continue
+        if current_key() != key:
+            raise ModelBehaviorError(
+                f"{prop.name} changed state, but tla-py saw no write to state in it and read it as an invariant. "
+                "Write the state it changes directly in the function, or give it a parameter."
+            )
+        if result is False:
+            return Outcome.INVARIANT, f"Invariant {prop.name} is violated."
+    return None
+
+
+def _innermost_frame(error: BaseException) -> traceback.FrameSummary:
+    return traceback.extract_tb(error.__traceback__)[-1]
+
+
+def is_user_throw(error: BaseException, model: Model) -> bool:
+    """True when the model's own raise statement threw the error, not the interpreter."""
+    frame = _innermost_frame(error)
+    return frame.filename == str(model.path) and frame.lineno in model.raise_lines
+
+
+def describe_error(error: BaseException, model: Model) -> str:
+    """Name an error and the model line that raised it."""
+    frames = [frame for frame in traceback.extract_tb(error.__traceback__) if frame.filename == str(model.path)]
+    where = f" at {model.path.name}:{frames[-1].lineno}" if frames else ""
+    detail = f": {error}" if str(error) else ""
+    return f"{type(error).__name__}{detail}{where}"

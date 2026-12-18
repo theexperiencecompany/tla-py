@@ -40,6 +40,7 @@ class Action:
     function: Callable[..., object]
     argument_lists: tuple[tuple[object, ...], ...]
     keyword_names: tuple[str, ...] = ()
+    is_async: bool = False
 
     def call(self, arguments: tuple[object, ...]) -> object:
         """Call the function; the last len(keyword_names) arguments go by name."""
@@ -76,6 +77,11 @@ class Model:
     untracked: tuple[tuple[str, str], ...]
     raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
+
+    @property
+    def is_async(self) -> bool:
+        """True when some action starts an async call, so states hold tasks in flight."""
+        return any(action.is_async for action in self.actions)
 
     def restore(self, state: State) -> None:
         """Bind the module's globals to a fresh copy of the state."""
@@ -114,11 +120,9 @@ def load_model(path: Path) -> Model:
         if not inspect.isfunction(function):
             skipped.append((name, "it is not a plain function"))
             continue
-        if inspect.iscoroutinefunction(function):
-            skipped.append((name, "it is async"))
-            continue
+        is_async = inspect.iscoroutinefunction(function)
         parameters = inspect.signature(function).parameters
-        if not parameters and not writes.get(name):
+        if not parameters and not writes.get(name) and not is_async:
             properties.append(Property(name, function))
             continue
         try:
@@ -129,7 +133,7 @@ def load_model(path: Path) -> Model:
         keyword_names = tuple(
             parameter.name for parameter in parameters.values() if parameter.kind is inspect.Parameter.KEYWORD_ONLY
         )
-        actions.append(Action(name, function, argument_lists, keyword_names))
+        actions.append(Action(name, function, argument_lists, keyword_names, is_async))
 
     base = {name: copy.deepcopy(getattr(module, name)) for name in state_names if name not in unset_hints}
     unset_values = [list_values(hint) for hint in unset_hints.values()]

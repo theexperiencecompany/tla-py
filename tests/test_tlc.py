@@ -1,14 +1,16 @@
 """TLC on the TLA+ translation must reach the same verdict as running the Python."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from tla_py.checker import Outcome, check
+from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
 from tla_py.tlc import run_tlc
 from tla_py.translate import TranslationError, translate
+from tla_py.verdict import Outcome
 
 ROOT = Path(__file__).parent
 TRANSLATABLE = [
@@ -81,3 +83,20 @@ def test_failing_call_label_raises_the_error_tlc_reported(tmp_path: Path):
     with pytest.raises(Exception) as raised:
         action.call(arguments)
     assert type(raised.value).__name__ == error_class
+
+
+def test_tlc_runs_from_the_callers_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A version manager's java shim resolves by working directory, so TLC must not run inside the temp dir."""
+
+    calls = []
+    real_run = subprocess.run
+
+    def recording_run(*args, **kwargs):
+        calls.append(kwargs)
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    model = load_model(ROOT.parent / "examples" / "counter.py")
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
+    run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path)
+    assert "cwd" not in calls[0]

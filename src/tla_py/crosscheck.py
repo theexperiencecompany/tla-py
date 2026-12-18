@@ -1,6 +1,6 @@
 """Compare the TLC verdict on the TLA+ translation with running the Python directly."""
 
-from tla_py.checker import Outcome, Result
+from tla_py.verdict import Outcome, Result
 
 
 def find_differences(direct: Result, tlc: Result) -> list[str]:

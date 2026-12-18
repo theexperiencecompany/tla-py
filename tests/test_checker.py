@@ -2,8 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from tla_py.checker import ModelBehaviorError, Outcome, check
+from tla_py.checker import check
 from tla_py.model import load_model
+from tla_py.verdict import ModelBehaviorError, Outcome
 
 ROOT = Path(__file__).parent
 MODELS = ROOT / "models"

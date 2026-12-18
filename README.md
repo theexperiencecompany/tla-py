@@ -50,6 +50,52 @@ State 4: <write('alice')>
 State 5: <write('bob')>     balance = 1
 ```
 
+## Async functions: every await is a place another call can run
+
+```python
+# lost_update.py: two increments read, wait, then write
+import asyncio
+
+count = 0
+started = 0
+finished = 0
+
+
+async def increment() -> None:
+    global count, started, finished
+    if started == 2:
+        return
+    started += 1
+    seen = count
+    await asyncio.sleep(0)
+    count = seen + 1
+    finished += 1
+
+
+def counts_every_increment() -> bool:
+    return count == finished
+```
+
+```text
+$ tla-py lost_update.py
+Error: Invariant counts_every_increment is violated.
+State 1: <Initial predicate>
+State 2: <increment() [task 1]>
+State 3: <increment() [task 2]>
+State 4: <increment() resumes [task 1]>
+State 5: <increment() resumes [task 2]>     count = 1, finished = 2
+```
+
+- An exported `async def` is an action that starts a call (a task) with every argument list. Up to `--max-tasks` tasks (default 2) are in flight at once, so two requests at the same time are explored.
+- A task runs without interruption from one suspension to the next, as asyncio runs it. Between two of its steps any other in-flight task may run, a new call may start, or a sync action may run.
+- A task suspends where Python's would: at `await asyncio.sleep(...)` (a pure yield point; time is not modelled) and at `async with lock:` while the lock is held. `await` on another `async def` in the module runs it like a call; its own suspensions are the task's suspensions.
+- `asyncio.Lock()` at module level works as asyncio's does: `async with lock:` takes a free lock without suspending, otherwise the task queues and waits its turn (first come, first served), and the lock is released however the block exits, including by an exception or `return`.
+- Invariants and checks hold in every state, including the states between a task's steps. A task's locals and where it is suspended are part of the state.
+- An exception that escapes a task ends that task; what it wrote before stays written, as in Python. An interpreter error fails the check as it does for sync actions.
+- Labels in a trace name the call and its task: `increment() [task 1]` starts it, `increment() resumes [task 1]` runs its next step.
+
+Anything else a task awaits (I/O, other libraries' coroutines), `async for`, an `await` in a `finally:` block, and a task holding a list, dict or set that module state also holds across an await stop the check with the construct and line. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
+
 ## Values each type gets
 
 | Type | Values |
@@ -78,17 +124,18 @@ uv run tla-py model.py
 uv run tla-py model.py --emit-tla out/   # keep the generated TLA+ and TLC's output
 ```
 
-Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--engine python`, `--no-cross-check`.
+Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--max-tasks N` (async calls in flight at once, default 2), `--engine python`, `--no-cross-check`.
 
 Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant or check failed.
 
 ## Not supported yet
 
-Temporal properties (`eventually`, fairness), `async` functions, classes and attribute access, slices, string indexing and ordering, iterating sets, and objects shared between two names (tla-py refuses to translate code that changes a shared object in place).
+Temporal properties (`eventually`, fairness), task cancellation and timeouts, classes and attribute access, slices, string indexing and ordering, iterating sets, and objects shared between two names (tla-py refuses to translate code that changes a shared object in place).
 
 ## Development
 
 ```shell
 uv run --group dev pytest -q
 uv run python -m tests.fuzz.run 0 500 fuzz-out   # every non-"agree" line in fuzz-out/results.tsv is a bug
+uv run python -m tests.fuzz.run 0 100 fuzz-async async   # async models; "refused" means both engines refused
 ```

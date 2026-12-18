@@ -3,6 +3,8 @@ name = "tla-py"
 version = "0.1.0"
 description = "Formally verify Python with TLA+: every action, every argument, every interleaving, checked by TLC."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["tla+", "tlc", "model checking", "formal verification", "concurrency", "asyncio"]
 classifiers = [
     "Development Status :: 3 - Alpha",

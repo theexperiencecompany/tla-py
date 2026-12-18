@@ -61,6 +61,9 @@ def main() -> None:
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:
         print(f"tla-py tracks no {name} as state: {reason}")
+    for name, found in model.notes.items():
+        for note in found:
+            print(f"tla-py calls {name}: {note}")
     print(
         f"Checking {path.name}: {len(model.state_names)} state variables, "
         f"{len(model.actions)} actions, {len(model.properties)} invariants and checks, "
@@ -117,7 +120,13 @@ def _explain_file(path: Path) -> dict[str, object]:
         model = load_model(path)
     except Exception as error:
         return {"load_error": f"{type(error).__name__}: {str(error)[:300]}"}
-    return {"translates": explain(model), "skipped": dict(model.skipped), "untracked_state": dict(model.untracked)}
+    return {
+        "translates": explain(model),
+        "skipped": dict(model.skipped),
+        "not_functions": dict(model.not_functions),
+        "notes": {name: list(found) for name, found in model.notes.items()},
+        "untracked_state": dict(model.untracked),
+    }
 
 
 def _report(model: Model, result: Result, seconds: float) -> None:

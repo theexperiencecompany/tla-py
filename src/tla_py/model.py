@@ -13,7 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tla_py.domains import UnlistableTypeError, list_values
+from tla_py.callables import NotAFunctionError, Target, resolve
+from tla_py.domains import KEYWORD_NAMES, UnlistableTypeError, list_values
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 MAX_ARGUMENT_LISTS = 1_000_000
@@ -34,23 +35,41 @@ class ModelError(Exception):
 
 @dataclass(frozen=True)
 class Action:
-    """A function that may change state, with every argument list to call it with."""
+    """A function that may change state, with every argument list to call it with.
+
+    An argument list holds one value per parameter in signature order; kinds says how each
+    is passed: positionally, by name, spread as *args (a tuple) or as **kwargs (a dict).
+    """
 
     name: str
     function: Callable[..., object]
     argument_lists: tuple[tuple[object, ...], ...]
-    keyword_names: tuple[str, ...] = ()
+    kinds: tuple[tuple[str, inspect._ParameterKind], ...] = ()
     is_async: bool = False
+    domains: tuple[tuple[object, ...], ...] = ()
+
+    def _split(self, arguments: tuple[object, ...]) -> tuple[list[object], dict[str, object]]:
+        positional: list[object] = []
+        keywords: dict[str, object] = {}
+        for (name, kind), value in zip(self.kinds, arguments, strict=True):
+            if kind is inspect.Parameter.VAR_POSITIONAL:
+                positional.extend(value)  # type: ignore[call-overload]
+            elif kind is inspect.Parameter.VAR_KEYWORD:
+                keywords.update(value)  # type: ignore[call-overload]
+            elif kind is inspect.Parameter.KEYWORD_ONLY:
+                keywords[name] = value
+            else:
+                positional.append(value)
+        return positional, keywords
 
     def call(self, arguments: tuple[object, ...]) -> object:
-        """Call the function; the last len(keyword_names) arguments go by name."""
-        split = len(arguments) - len(self.keyword_names)
-        return self.function(*arguments[:split], **dict(zip(self.keyword_names, arguments[split:], strict=True)))
+        """Call the function with one argument list."""
+        positional, keywords = self._split(arguments)
+        return self.function(*positional, **keywords)
 
     def label(self, arguments: tuple[object, ...]) -> str:
-        split = len(arguments) - len(self.keyword_names)
-        shown = [repr(value) for value in arguments[:split]]
-        shown += [f"{name}={value!r}" for name, value in zip(self.keyword_names, arguments[split:], strict=True)]
+        positional, keywords = self._split(arguments)
+        shown = [repr(value) for value in positional] + [f"{name}={value!r}" for name, value in keywords.items()]
         return f"{self.name}({', '.join(shown)})"
 
 
@@ -74,6 +93,9 @@ class Model:
     actions: tuple[Action, ...]
     properties: tuple[Property, ...]
     skipped: tuple[tuple[str, str], ...]
+    not_functions: tuple[tuple[str, str], ...]
+    notes: dict[str, tuple[str, ...]]
+    targets: dict[str, Target]
     untracked: tuple[tuple[str, str], ...]
     raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
@@ -115,25 +137,34 @@ def load_model(path: Path) -> Model:
     actions: list[Action] = []
     properties: list[Property] = []
     skipped: list[tuple[str, str]] = []
+    not_functions: list[tuple[str, str]] = []
+    notes: dict[str, tuple[str, ...]] = {}
+    targets: dict[str, Target] = {}
     for name in exported:
-        function = getattr(module, name)
-        if not inspect.isfunction(function):
-            skipped.append((name, "it is not a plain function"))
-            continue
-        is_async = inspect.iscoroutinefunction(function)
-        parameters = inspect.signature(function).parameters
-        if not parameters and not writes.get(name) and not is_async:
-            properties.append(Property(name, function))
-            continue
         try:
-            argument_lists = _argument_lists(function, parameters)
+            target = resolve(name, getattr(module, name), module)
+        except NotAFunctionError as error:
+            not_functions.append((name, str(error)))
+            continue
+        targets[name] = target
+        parameters = inspect.signature(target.call).parameters
+        if not parameters and not writes.get(name) and not target.is_async:
+            properties.append(Property(name, target.call))
+            if target.note:
+                notes[name] = (target.note,)
+            continue
+        found: list[str] = [target.note] if target.note else []
+        try:
+            domains = _parameter_domains(target, parameters, found)
         except UnlistableTypeError as error:
             skipped.append((name, str(error)))
             continue
-        keyword_names = tuple(
-            parameter.name for parameter in parameters.values() if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        if found:
+            notes[name] = tuple(found)
+        kinds = tuple((parameter.name, parameter.kind) for parameter in parameters.values())
+        actions.append(
+            Action(name, target.call, tuple(itertools.product(*domains)), kinds, target.is_async, tuple(domains))
         )
-        actions.append(Action(name, function, argument_lists, keyword_names, is_async))
 
     base = {name: copy.deepcopy(getattr(module, name)) for name in state_names if name not in unset_hints}
     unset_values = [list_values(hint) for hint in unset_hints.values()]
@@ -156,6 +187,9 @@ def load_model(path: Path) -> Model:
         actions=tuple(actions),
         properties=tuple(properties),
         skipped=tuple(skipped),
+        not_functions=tuple(not_functions),
+        notes=notes,
+        targets=targets,
         untracked=tuple(untracked.items()),
         raise_lines=raise_lines,
         writes=writes,
@@ -232,7 +266,7 @@ def _unset_hints(tree: ast.Module, module: types.ModuleType) -> dict[str, object
     ]
     if not names:
         return {}
-    hints = typing.get_type_hints(module)
+    hints = typing.get_type_hints(module, include_extras=True)
     return {name: hints[name] for name in names}
 
 
@@ -301,20 +335,42 @@ def _root_name(node: ast.expr) -> str:
     return node.id if isinstance(node, ast.Name) else ""
 
 
-def _argument_lists(
-    function: Callable[..., object], parameters: typing.Mapping[str, inspect.Parameter]
-) -> tuple[tuple[object, ...], ...]:
-    hints = typing.get_type_hints(function)
-    domains = []
+def _parameter_domains(
+    target: Target, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
+) -> list[tuple[object, ...]]:
+    """List each parameter's values; *args and **kwargs get tuples and dicts of their annotated type."""
+    hints = typing.get_type_hints(target.definition, include_extras=True)
+    domains: list[tuple[object, ...]] = []
     for name, parameter in parameters.items():
-        if parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-            continue
-        if name not in hints:
-            raise UnlistableTypeError(f"its parameter {name} has no type hint, so tla-py can't list its values")
-        domains.append(list_values(hints[name]))
+        has_default = parameter.default is not inspect.Parameter.empty
+        if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+            hint: object = tuple[hints[name], ...] if name in hints else None  # type: ignore[valid-type]
+        elif parameter.kind is inspect.Parameter.VAR_KEYWORD:
+            keys = typing.Literal[KEYWORD_NAMES]  # type: ignore[valid-type]
+            hint = dict[keys, hints[name]] if name in hints else None  # type: ignore[valid-type]
+        else:
+            hint = hints.get(name)
+        is_variadic = parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        try:
+            if hint is None:
+                raise UnlistableTypeError(f"its parameter {name} has no type hint, so tla-py can't list its values")
+            values = list_values(hint, notes)
+        except UnlistableTypeError as error:
+            if not (has_default or is_variadic):
+                raise
+            empty: object = () if parameter.kind is inspect.Parameter.VAR_POSITIONAL else {}
+            values = [parameter.default if has_default else empty]
+            notes.append(f"{name} takes only {values[0]!r}: {error}")
+        if has_default and not any(_same(value, parameter.default) for value in values):
+            values = [*values, parameter.default]
+        domains.append(tuple(values))
     count = math.prod(len(domain) for domain in domains)
     if count > MAX_ARGUMENT_LISTS:
         raise UnlistableTypeError(
             f"its parameters make {count:,} argument lists, over the {MAX_ARGUMENT_LISTS:,} limit"
         )
-    return tuple(itertools.product(*domains))
+    return domains
+
+
+def _same(value: object, other: object) -> bool:
+    return value is other or (type(value) is type(other) and value == other)

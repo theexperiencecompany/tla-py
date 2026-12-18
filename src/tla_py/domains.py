@@ -1,16 +1,28 @@
-"""Finite value lists for the type hints of action parameters and unset state."""
+"""Finite value lists for the type hints of action parameters and unset state.
+
+Scalars get small fixed lists (NUMBERS, STRINGS, ...). Records (dataclasses, Pydantic v2
+models, attrs classes, TypedDicts, NamedTuples) get every combination of their fields'
+values, built through the class itself so its own validation decides which combinations
+exist. Constraints written on a field or in Annotated[...] (ge/gt/le/lt, multiple_of,
+min_length/max_length, pattern) narrow a field's list and add its boundary values.
+"""
 
 import collections.abc
 import dataclasses
 import datetime
 import enum
 import itertools
+import math
 import pathlib
+import re
 import types
 import typing
 import uuid
 from collections.abc import Callable, Iterable, Iterator
-from typing import Literal, Union, get_args, get_origin, is_typeddict
+from dataclasses import dataclass
+from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
+
+from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 NUMBERS = tuple(range(-3, 4))
 STRINGS = ("", "a", "b")
@@ -20,6 +32,7 @@ PATHS = (pathlib.PurePosixPath(""), pathlib.PurePosixPath("a"), pathlib.PurePosi
 UUIDS = (uuid.UUID(int=0), uuid.UUID(int=1))
 DATETIMES = (datetime.datetime(2024, 1, 1), datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC))
 DATES = (datetime.date(2024, 1, 1), datetime.date(2024, 12, 31))
+KEYWORD_NAMES = ("a", "b")
 SEQUENCE_ORIGINS = (
     collections.abc.Sequence,
     collections.abc.MutableSequence,
@@ -29,71 +42,330 @@ SEQUENCE_ORIGINS = (
 MAPPING_ORIGINS = (collections.abc.Mapping, collections.abc.MutableMapping)
 SET_ORIGINS = (collections.abc.Set, collections.abc.MutableSet)
 MAX_LENGTH = 3
+# No one type's list may grow past this; the same number caps an action's argument lists.
+MAX_VALUES = 1_000_000
+CONSTRAINT_NAMES = ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern")
 
 
 class UnlistableTypeError(Exception):
     """A type hint whose values tla-py cannot list."""
 
 
-def list_values(hint: object) -> list[object]:
-    """Return every value tla-py tries for a type hint."""
-    if hint is bool:
-        return [False, True]
-    if hint is int:
-        return list(NUMBERS)
-    if hint is str:
-        return list(STRINGS)
-    if hint is float:
-        return list(FLOATS)
-    if hint is bytes:
-        return list(BYTES)
-    if hint is datetime.datetime:
-        return list(DATETIMES)
-    if hint is datetime.date:
-        return list(DATES)
-    if hint is uuid.UUID:
-        return list(UUIDS)
-    if hint in (pathlib.PurePath, pathlib.PurePosixPath):
-        return list(PATHS)
-    if hint is None or hint is type(None):
-        return [None]
-    if callable(hint) and hasattr(hint, "__supertype__"):
-        return list_values(hint.__supertype__)
-    origin = get_origin(hint)
-    args = get_args(hint)
-    if origin is Literal:
-        return _dedupe(args)
-    if origin is Union or origin is types.UnionType:
-        return _dedupe(value for arg in args for value in list_values(arg))
-    if origin in SEQUENCE_ORIGINS:
-        origin = list
-    elif origin in MAPPING_ORIGINS:
-        origin = dict
-    elif origin in SET_ORIGINS:
-        origin = set
-    if origin is list:
-        return [list(items) for items in _sequences(list_values(args[0]))]
-    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
-        return [tuple(items) for items in _sequences(list_values(args[0]))]
-    if origin is tuple:
-        return [tuple(items) for items in itertools.product(*(list_values(arg) for arg in args))]
-    if origin in (set, frozenset):
-        return [origin(items) for items in _subsets(list_values(args[0]))]
-    if origin is dict:
-        values = list_values(args[1])
-        return [
-            dict(zip(keys, chosen, strict=True))
-            for keys in _subsets(list_values(args[0]))
-            for chosen in itertools.product(values, repeat=len(keys))
+class _Omitted:
+    """A record field left out of the constructor call, so the class's own default applies."""
+
+    def __repr__(self) -> str:
+        return "<default>"
+
+
+OMITTED = _Omitted()
+
+
+@dataclass(frozen=True)
+class Constraints:
+    """The bounds written on a field: Field(ge=...), Annotated[int, Ge(...)], constr(...)."""
+
+    gt: object = None
+    ge: object = None
+    lt: object = None
+    le: object = None
+    multiple_of: object = None
+    min_length: int | None = None
+    max_length: int | None = None
+    pattern: str | None = None
+
+    def merge(self, metadata: Iterable[object]) -> "Constraints":
+        """Add the constraints of every metadata object that names one (annotated_types, Pydantic, ...)."""
+        found = dict(vars(self))
+        for item in metadata:
+            for name in CONSTRAINT_NAMES:
+                value = getattr(item, name, None)
+                if value is not None:
+                    found[name] = value.pattern if isinstance(value, re.Pattern) else value
+        return Constraints(**found)
+
+    def is_empty(self) -> bool:
+        return all(value is None for value in vars(self).values())
+
+    def admits(self, value: object) -> bool:
+        checks: list[Callable[[], bool]] = [
+            lambda: self.gt is None or value > self.gt,  # type: ignore[operator]
+            lambda: self.ge is None or value >= self.ge,  # type: ignore[operator]
+            lambda: self.lt is None or value < self.lt,  # type: ignore[operator]
+            lambda: self.le is None or value <= self.le,  # type: ignore[operator]
+            lambda: self.multiple_of is None or value % self.multiple_of == 0,  # type: ignore[operator]
+            lambda: self.min_length is None or len(value) >= self.min_length,  # type: ignore[arg-type]
+            lambda: self.max_length is None or len(value) <= self.max_length,  # type: ignore[arg-type]
+            # Pydantic matches a pattern anywhere in the string, as re.search does.
+            lambda: self.pattern is None or re.search(self.pattern, value) is not None,  # type: ignore[arg-type]
         ]
-    if isinstance(hint, type) and issubclass(hint, enum.Enum):
-        return list(hint)
+        try:
+            return all(check() for check in checks)
+        except TypeError:
+            return False
+
+    def bounds(self) -> list[object]:
+        """The numbers at each edge of a numeric range, so a boundary bug is reached."""
+        edges: list[object] = []
+        for low, step in ((self.ge, 0), (self.gt, 1)):
+            if isinstance(low, int | float):
+                edges += [low + step, low + step + 1]
+        for high, step in ((self.le, 0), (self.lt, 1)):
+            if isinstance(high, int | float):
+                edges += [high - step - 1, high - step]
+        return edges
+
+    def __str__(self) -> str:
+        return ", ".join(f"{name}={value!r}" for name, value in vars(self).items() if value is not None)
+
+
+@dataclass(frozen=True)
+class _Field:
+    name: str
+    hint: object
+    constraints: Constraints
+    has_default: bool
+
+
+def list_values(hint: object, notes: list[str] | None = None) -> list[object]:
+    """Return every value tla-py tries for a type hint; notes collects how a value list was narrowed."""
+    return _Lister(notes if notes is not None else []).values(hint, Constraints(), ())
+
+
+class _Lister:
+    def __init__(self, notes: list[str]) -> None:
+        self.notes = notes
+
+    def values(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
+        if get_origin(hint) is Annotated:
+            base, *metadata = get_args(hint)
+            return self.values(base, constraints.merge(metadata), expanding)
+        if get_origin(hint) in (Required, NotRequired):
+            return self.values(get_args(hint)[0], constraints, expanding)
+        if constraints.is_empty():
+            return self._plain(hint, expanding)
+        if get_origin(hint) is Union or get_origin(hint) is types.UnionType:
+            # A constraint on X | None bounds X; None stays allowed, as Pydantic applies it.
+            return _dedupe(
+                value
+                for arg in get_args(hint)
+                for value in self.values(arg, Constraints() if arg is type(None) else constraints, expanding)
+            )
+        if hint in (int, float, str, bytes) or get_origin(hint) in (list, tuple, set, frozenset, dict):
+            return self._constrained(hint, constraints, expanding)
+        values = [value for value in self._plain(hint, expanding) if constraints.admits(value)]
+        if not values:
+            raise UnlistableTypeError(f"{_name(hint)} with {constraints}, none of whose values tla-py lists")
+        return values
+
+    def _constrained(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
+        if hint in (int, float):
+            candidates = [*(NUMBERS if hint is int else FLOATS), *constraints.bounds()]
+            values = _dedupe(hint(value) for value in candidates if constraints.admits(hint(value)))  # type: ignore[operator]
+        elif hint in (str, bytes):
+            lengths = [length for length in (constraints.min_length, constraints.max_length) if length is not None]
+            base = STRINGS if hint is str else tuple(value.decode() for value in BYTES)
+            candidates = [*base, *("a" * length for length in lengths), *("b" * length for length in lengths)]
+            encoded = [value if hint is str else value.encode() for value in candidates]
+            values = _dedupe(value for value in encoded if constraints.admits(value))
+        else:
+            longest = constraints.max_length if constraints.max_length is not None else MAX_LENGTH
+            shortest = constraints.min_length or 0
+            plain = self._plain(hint, expanding, lengths=range(shortest, max(shortest, min(longest, MAX_LENGTH)) + 1))
+            values = [value for value in plain if constraints.admits(value)]
+        if not values:
+            raise UnlistableTypeError(f"{_name(hint)} with {constraints}, none of whose values tla-py lists")
+        return values
+
+    def _plain(
+        self, hint: object, expanding: tuple[object, ...], lengths: range = range(MAX_LENGTH + 1)
+    ) -> list[object]:
+        scalar = _scalar(hint)
+        if scalar is not None:
+            return scalar
+        if callable(hint) and hasattr(hint, "__supertype__"):
+            return self.values(hint.__supertype__, Constraints(), expanding)
+        if isinstance(hint, TypeVar):
+            return self._type_variable(hint, expanding)
+        origin = get_origin(hint)
+        args = get_args(hint)
+        if origin is Literal:
+            return _dedupe(args)
+        if origin is Union or origin is types.UnionType:
+            return _dedupe(value for arg in args for value in self.values(arg, Constraints(), expanding))
+        if origin in SEQUENCE_ORIGINS:
+            origin = list
+        elif origin in MAPPING_ORIGINS:
+            origin = dict
+        elif origin in SET_ORIGINS:
+            origin = set
+        if origin is list:
+            return [list(items) for items in _sequences(self.values(args[0], Constraints(), expanding), lengths, hint)]
+        if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+            return [tuple(items) for items in _sequences(self.values(args[0], Constraints(), expanding), lengths, hint)]
+        if origin is tuple:
+            parts = [self.values(arg, Constraints(), expanding) for arg in args]
+            _check_width(math.prod(len(part) for part in parts), hint)
+            return [tuple(items) for items in itertools.product(*parts)]
+        if origin in (set, frozenset):
+            return [origin(items) for items in _subsets(self.values(args[0], Constraints(), expanding), lengths, hint)]
+        if origin is dict:
+            keys = self.values(args[0], Constraints(), expanding)
+            items = self.values(args[1], Constraints(), expanding)
+            _check_width(sum(math.comb(len(keys), size) * len(items) ** size for size in lengths), hint)
+            return [
+                dict(zip(chosen_keys, chosen, strict=True))
+                for chosen_keys in _subsets(keys, lengths, hint)
+                for chosen in itertools.product(items, repeat=len(chosen_keys))
+            ]
+        if isinstance(hint, type) and issubclass(hint, enum.Enum):
+            return list(hint)
+        if hint in expanding:
+            raise UnlistableTypeError(f"{_name(hint)}, which contains itself, so its values never end")
+        record = _record_fields(hint)
+        if record is not None:
+            fields, build = record
+            return self._records(hint, fields, build, (*expanding, hint))
+        raise UnlistableTypeError(f"{_name(hint)}, whose values tla-py can't list")
+
+    def _type_variable(self, hint: TypeVar, expanding: tuple[object, ...]) -> list[object]:
+        if hint.__constraints__:
+            return _dedupe(
+                value for arg in hint.__constraints__ for value in self.values(arg, Constraints(), expanding)
+            )
+        if hint.__bound__ is not None:
+            return self.values(hint.__bound__, Constraints(), expanding)
+        raise UnlistableTypeError(f"{hint.__name__}, a type variable with no bound, whose values tla-py can't list")
+
+    def _records(
+        self, hint: object, fields: list[_Field], build: Callable[[dict[str, object]], object], expanding: tuple
+    ) -> list[object]:
+        domains: list[list[object]] = []
+        for field in fields:
+            try:
+                domain = self.values(field.hint, field.constraints, expanding)
+            except UnlistableTypeError as error:
+                if not field.has_default:
+                    raise UnlistableTypeError(f"{_name(hint)}.{field.name}: {error}") from error
+                self.notes.append(f"{_name(hint)}.{field.name} takes only its default: {error}")
+                domain = []
+            domains.append([*domain, OMITTED] if field.has_default else domain)
+        count = math.prod(len(domain) for domain in domains)
+        if count > MAX_VALUES:
+            widest = max(range(len(fields)), key=lambda index: len(domains[index]))
+            raise UnlistableTypeError(
+                f"{_name(hint)}, whose fields make {count:,} combinations, over the {MAX_VALUES:,} limit; "
+                f"its widest field is {fields[widest].name} with {len(domains[widest]):,} values"
+            )
+        built: list[object] = []
+        rejected: Exception | None = None
+        for combination in itertools.product(*domains):
+            arguments = {
+                field.name: value for field, value in zip(fields, combination, strict=True) if value is not OMITTED
+            }
+            try:
+                built.append(build(arguments))
+            except (ValueError, TypeError) as error:
+                # The class's own validation rejects this combination, so no caller can pass it.
+                rejected = error
+        if not built:
+            raise UnlistableTypeError(f"{_name(hint)}, which rejects every combination tla-py tried: {rejected}")
+        return _dedupe_by_key(built) if any(field.has_default for field in fields) else built
+
+
+def _scalar(hint: object) -> list[object] | None:
+    fixed: dict[object, tuple[object, ...]] = {
+        bool: (False, True),
+        int: NUMBERS,
+        str: STRINGS,
+        float: FLOATS,
+        bytes: BYTES,
+        datetime.datetime: DATETIMES,
+        datetime.date: DATES,
+        uuid.UUID: UUIDS,
+        pathlib.PurePath: PATHS,
+        pathlib.PurePosixPath: PATHS,
+        None: (None,),
+        type(None): (None,),
+    }
+    try:
+        values = fixed.get(hint)
+    except TypeError:
+        return None
+    return None if values is None else list(values)
+
+
+def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, object]], object]] | None:
+    """Return a record type's fields and how to build one, or None when the hint is not a record."""
     if is_typeddict(hint):
-        return _records(typing.get_type_hints(hint), dict)
-    if isinstance(hint, type) and dataclasses.is_dataclass(hint):
-        return _records(typing.get_type_hints(hint), hint)
-    name = getattr(hint, "__name__", repr(hint))
-    raise UnlistableTypeError(f"{name}, whose values tla-py can't list")
+        hints = typing.get_type_hints(hint, include_extras=True)
+        optional = getattr(hint, "__optional_keys__", frozenset())
+        fields = [_Field(name, field_hint, Constraints(), name in optional) for name, field_hint in hints.items()]
+        return fields, dict
+    if not isinstance(hint, type):
+        return None
+    if hasattr(hint, "model_fields") and hasattr(hint, "model_validate"):
+        return _pydantic_fields(hint)
+    if dataclasses.is_dataclass(hint):
+        hints = typing.get_type_hints(hint, include_extras=True)
+        fields = [
+            _Field(
+                field.name,
+                hints[field.name],
+                Constraints(),
+                field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING,
+            )
+            for field in dataclasses.fields(hint)
+            if field.init
+        ]
+        return fields, lambda arguments: hint(**arguments)
+    attributes = getattr(hint, "__attrs_attrs__", None)
+    if attributes is not None:
+        hints = typing.get_type_hints(hint, include_extras=True)
+        fields = [
+            _Field(
+                attribute.name,
+                hints.get(attribute.name, attribute.type),
+                Constraints(),
+                type(attribute.default).__name__ != "_Nothing",
+            )
+            for attribute in attributes
+            if attribute.init
+        ]
+        # attrs strips a leading underscore from the __init__ parameter name.
+        return fields, lambda arguments: hint(**{name.lstrip("_"): value for name, value in arguments.items()})
+    if issubclass(hint, tuple) and hasattr(hint, "_fields"):
+        hints = typing.get_type_hints(hint, include_extras=True)
+        defaults = getattr(hint, "_field_defaults", {})
+        fields = [_Field(name, hints[name], Constraints(), name in defaults) for name in hint._fields]
+        return fields, lambda arguments: hint(**arguments)
+    return None
+
+
+def _pydantic_fields(model: type) -> tuple[list[_Field], Callable[[dict[str, object]], object]]:
+    fields: list[_Field] = []
+    keys: dict[str, str] = {}
+    for name, info in model.model_fields.items():  # type: ignore[attr-defined]
+        if getattr(info, "init", None) is False:
+            continue
+        fields.append(_Field(name, info.annotation, Constraints().merge(info.metadata), not info.is_required()))
+        alias = info.validation_alias if isinstance(info.validation_alias, str) else info.alias
+        keys[name] = alias or name
+
+    def build(arguments: dict[str, object]) -> object:
+        # model_validate runs the model's own validators; their ValidationError is a ValueError.
+        return model.model_validate({keys[name]: value for name, value in arguments.items()})  # type: ignore[attr-defined]
+
+    return fields, build
+
+
+def _name(hint: object) -> str:
+    return getattr(hint, "__name__", None) or repr(hint)
+
+
+def _check_width(count: int, hint: object) -> None:
+    if count > MAX_VALUES:
+        raise UnlistableTypeError(f"{_name(hint)}, which has {count:,} values, over the {MAX_VALUES:,} limit")
 
 
 def _dedupe(values: Iterable[object]) -> list[object]:
@@ -105,19 +377,29 @@ def _dedupe(values: Iterable[object]) -> list[object]:
     return kept
 
 
-def _sequences(values: list[object]) -> Iterator[tuple[object, ...]]:
-    for length in range(MAX_LENGTH + 1):
+def _dedupe_by_key(values: list[object]) -> list[object]:
+    """Drop repeats among many built records, keyed by fingerprint; fall back to equality."""
+    seen: set[object] = set()
+    kept: list[object] = []
+    for value in values:
+        try:
+            key = fingerprint(value)
+        except UnsupportedValueError:
+            return _dedupe(values)
+        if key not in seen:
+            seen.add(key)
+            kept.append(value)
+    return kept
+
+
+def _sequences(values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
+    _check_width(sum(len(values) ** length for length in lengths), hint)
+    for length in lengths:
         yield from itertools.product(values, repeat=length)
 
 
-def _subsets(values: list[object]) -> Iterator[tuple[object, ...]]:
-    for length in range(min(len(values), MAX_LENGTH) + 1):
-        yield from itertools.combinations(values, length)
-
-
-def _records(fields: dict[str, object], build: Callable[..., object]) -> list[object]:
-    names = list(fields)
-    return [
-        build(**dict(zip(names, combination, strict=True)))
-        for combination in itertools.product(*(list_values(fields[name]) for name in names))
-    ]
+def _subsets(values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
+    _check_width(sum(math.comb(len(values), length) for length in lengths), hint)
+    for length in lengths:
+        if length <= len(values):
+            yield from itertools.combinations(values, length)

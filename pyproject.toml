@@ -9,7 +9,11 @@ dependencies = []
 tla-py = "tla_py.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "attrs>=26.1.0",
+    "pydantic>=2.14.4",
+    "pytest>=8",
+]
 
 [build-system]
 requires = ["hatchling"]

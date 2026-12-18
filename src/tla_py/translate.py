@@ -15,6 +15,8 @@ import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from tla_py.binding import BindingError, bind, parameter_names
+from tla_py.callables import CallKind, NotAFunctionError, resolve
 from tla_py.domains import list_values
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Model
@@ -383,7 +385,7 @@ class _Translator:
         }
         if not names:
             return {}
-        hints = typing.get_type_hints(self.model.module)
+        hints = typing.get_type_hints(self.model.module, include_extras=True)
         return {name: hints[name] for name in names}
 
     def _actions(self, variables: list[str], state_tuple: str) -> list[str]:
@@ -391,7 +393,6 @@ class _Translator:
         disjuncts = []
         for action in self.model.actions:
             function = self.functions[action.name]
-            hints = typing.get_type_hints(action.function)
             params = [f"a_{param}" for param in function.params]
             environment = f"Env_{action.name}({', '.join([*self._state_args(variables), *params])})"
             label = f'[act |-> "{{}}", fn |-> "{action.name}", args |-> <<{", ".join(params)}>>, slot |-> {{}}]'
@@ -418,8 +419,8 @@ class _Translator:
                     lines += [f"  /\\ {TASKS}' = {TASKS}", f"  /\\ {LAST}' = {label.format('call', '0')}"]
             if params:
                 bindings = ", ".join(
-                    f"a_{param} \\in {{{', '.join(to_tla(value) for value in list_values(hints[param]))}}}"
-                    for param in function.params
+                    f"a_{param} \\in {{{', '.join(to_tla(value) for value in domain)}}}"
+                    for param, domain in zip(function.params, action.domains, strict=True)
                 )
                 disjuncts.append(f"\\E {bindings} : Act_{action.name}({', '.join(params)})")
             else:
@@ -465,12 +466,9 @@ class _Translator:
             self.exceptions[node.name] = exception_bases[0]
 
     def _describe_function(self, node: ast.FunctionDef) -> _Function:
-        arguments = node.args
-        if arguments.vararg or arguments.kwarg or arguments.kwonlyargs or arguments.posonlyargs:
-            raise TranslationError(f"tla-py translates only plain positional parameters, not those of {node.name}")
         if node.decorator_list:
-            raise TranslationError(f"tla-py doesn't translate decorated functions such as {node.name}")
-        params = [argument.arg for argument in arguments.args]
+            self._definition(node.name, as_callee=False)
+        params = parameter_names(node)
         declared_global = {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
         assigned = {
             sub.id
@@ -664,9 +662,10 @@ class _Translator:
         then: Callable[[str, str], str],
     ) -> str:
         name = call.func.id  # type: ignore[attr-defined]
-        arguments = self._call_arguments(call, name, function, env, renames)
+        arguments, assemble = self._call_arguments(call, name, function, env, renames)
 
-        def run(values: list[str]) -> str:
+        def run(evaluated: list[str]) -> str:
+            values = assemble(evaluated)
             state = [f"{env}.g_{state_name}" for state_name in self.state]
             result = self._fresh("r")
             back = self._fresh("e")
@@ -689,34 +688,51 @@ class _Translator:
         renames: dict[str, str],
         *,
         allow_async: bool = False,
-    ) -> list[str]:
+    ) -> tuple[list[str], Callable[[list[str]], list[str]]]:
+        """Return the call's argument expressions in evaluation order, and how their values fill the parameters."""
         callee = self.function_nodes[name]
         if isinstance(callee, ast.AsyncFunctionDef) and not allow_async:
             raise TranslationError(f"tla-py translates a call to async function {name} only as await {name}(...)")
         if not isinstance(callee, ast.FunctionDef | ast.AsyncFunctionDef):
             raise TranslationError(f"tla-py can't translate the call to {name}")
-        params = [argument.arg for argument in callee.args.args]
-        if len(call.args) > len(params) or any(isinstance(arg, ast.Starred) for arg in call.args):
-            raise TranslationError(f"tla-py can't translate the call to {name} on line {call.lineno}")
-        given: dict[str, ast.expr] = dict(zip(params, call.args, strict=False))
-        for keyword in call.keywords:
-            if keyword.arg is None or keyword.arg not in params or keyword.arg in given:
-                raise TranslationError(f"tla-py can't translate the keywords of the call to {name}")
-            given[keyword.arg] = keyword.value
-        defaults = inspect.signature(getattr(self.model.module, name)).parameters
-        expressions = []
-        for param in params:
-            if param in given:
-                expressions.append(self._expr(given[param], function, env, renames))
-            elif defaults[param].default is not inspect.Parameter.empty:
-                expressions.append(to_tla(defaults[param].default))
-            else:
-                raise TranslationError(f"the call to {name} on line {call.lineno} has no value for {param}")
-        # Arguments are evaluated in parameter order, which is Python's order only when keywords follow it.
-        keyword_order = [params.index(keyword.arg) for keyword in call.keywords if keyword.arg is not None]
-        if keyword_order != sorted(keyword_order):
-            raise TranslationError(f"tla-py translates keyword arguments only in parameter order ({name})")
-        return expressions
+        try:
+            binding = bind(call, name, inspect.signature(self._definition(name, as_callee=True)))
+        except BindingError as error:
+            raise TranslationError(str(error)) from error
+        expressions = [self._expr(argument, function, env, renames) for argument in binding.arguments]
+
+        def assemble(values: list[str]) -> list[str]:
+            filled = []
+            for slot in binding.slots:
+                given = [values[index] for index in slot.arguments]
+                if slot.kind is inspect.Parameter.VAR_POSITIONAL:
+                    filled.append(f"PyTuple(<<{', '.join(given)}>>)")
+                elif slot.kind is inspect.Parameter.VAR_KEYWORD:
+                    keys = ", ".join(to_tla(key) for key in slot.keys)
+                    filled.append(f"PyDict(<<{keys}>>, <<{', '.join(given)}>>)")
+                elif given:
+                    filled.append(given[0])
+                else:
+                    filled.append(to_tla(slot.default))
+            return filled
+
+        return expressions, assemble
+
+    def _definition(self, name: str, *, as_callee: bool) -> Callable[..., object]:
+        """Return the def a module name runs; refuse a decorator whose own code would run instead."""
+        try:
+            target = resolve(name, getattr(self.model.module, name), self.model.module)
+        except NotAFunctionError as error:
+            raise TranslationError(str(error)) from error
+        translatable = target.runs_definition_only and (
+            not as_callee or target.kind in (CallKind.PLAIN, CallKind.IDENTITY)
+        )
+        if not translatable:
+            where = "a call to it runs" if as_callee else "tla-py calls"
+            raise TranslationError(
+                f"{name} is {target.note}, and {where} code tla-py doesn't translate; check it with --engine python"
+            )
+        return target.definition
 
     def _mutating_method(
         self,
@@ -1287,10 +1303,11 @@ class _Translator:
                     f"{func.id} changes state, so tla-py translates a call to it only as a whole statement "
                     f"(x = {func.id}(...), {func.id}(...) or return {func.id}(...)), line {node.lineno}"
                 )
-            arguments = self._call_arguments(node, func.id, function, env, renames)
+            arguments, assemble = self._call_arguments(node, func.id, function, env, renames)
             state = [f"{env}.g_{name}" for name in self.state]
 
-            def run(values: list[str]) -> str:
+            def run(evaluated: list[str]) -> str:
+                values = assemble(evaluated)
                 result = self._fresh("r")
                 return (
                     f"(LET {result} == F_{func.id}(Env_{func.id}({', '.join([*state, *values])})) IN "

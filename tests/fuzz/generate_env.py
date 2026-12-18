@@ -18,7 +18,9 @@ ENV_STATEMENTS = [
     "try:\n    await STORE_PUT(k, v)\nexcept ConnectionError:\n    flag = True",
     "try:\n    n = await STORE_GET(k)\nexcept (ConnectionError, TimeoutError):\n    n = 3",
     "try:\n    await STORE_INCR(k)\nexcept TimeoutError:\n    await STORE_PUT(k, 0)",
-    "claimed = await STORE_INCR('c')\ntry:\n    await STORE_PUT(k, v)\nfinally:\n    await STORE_PUT('c', 0)",
+    "claimed = await STORE_INCR('c')\ntry:\n    await STORE_PUT(k, v)\n"
+    "except (ConnectionError, TimeoutError) as error:\n    await STORE_PUT('c', 0)\n    raise error\n"
+    "await STORE_PUT('c', 0)",
     "before = n\nawait asyncio.sleep(0)\nn = (before + 1) % 4",
     "if n < 2:\n    STORE_NOTE(k)\n    n += 1",
     "async with lock:\n    got = await STORE_GET(k)\n    await STORE_PUT(k, (got + 1) % 3)",
@@ -176,6 +178,7 @@ def generate_env(seed: int) -> tuple[str, str]:
         statements = rng.sample(ENV_STATEMENTS, rng.randint(1, 2))
         body = [line for statement in statements for line in statement.split("\n")]
         actions.append((index, body))
+    has_poke = rng.random() < 0.3
     sources = []
     for is_twin in (False, True):
         header = (TWIN_HEADER if is_twin else ENV_HEADER).replace("{INITIAL}", initial)
@@ -199,7 +202,7 @@ def generate_env(seed: int) -> tuple[str, str]:
             lines += ["    in_flight += 1", "    try:"]
             lines += ["        " + line for line in numbered]
             lines += ["    finally:", "        in_flight -= 1"]
-        if rng.random() < 0.3:
+        if has_poke:
             body, count = _number_calls(["STORE_NOTE(k)"], is_twin=is_twin)
             parameters = "k: Key" + (f", fail: Literal[{', '.join(map(str, range(2 * count + 1)))}]" if is_twin else "")
             lines += ["", "", f"def poke({parameters}) -> None:", "    global n", "    if n != 1:", "        return"]

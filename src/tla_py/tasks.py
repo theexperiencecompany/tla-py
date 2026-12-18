@@ -437,8 +437,7 @@ class Run:
             with cleanup:
                 for task in self.tasks:
                     if task is not None:
-                        with contextlib.suppress(Exception):
-                            task.coroutine.close()
+                        _finish_closing(task.coroutine)
         finally:
             asyncio.events._set_running_loop(None)
         self.tasks = [None] * len(self.tasks)
@@ -561,6 +560,26 @@ class Run:
 
 
 TICK_NAME = "<clock>"
+MAX_CLOSE_ATTEMPTS = 1_000
+
+
+def _finish_closing(coroutine: types.CoroutineType) -> None:
+    """Close a coroutine for good, even one whose finally block awaits.
+
+    close() alone gives up when a finally block awaits again, leaving the coroutine suspended; the
+    garbage collector would later run the rest of its finally blocks against whatever state is live then.
+    """
+    for _ in range(MAX_CLOSE_ATTEMPTS):
+        if coroutine.cr_frame is None:
+            return
+        try:
+            coroutine.throw(GeneratorExit)
+        except (GeneratorExit, StopIteration):
+            return
+        except Exception:
+            # An error raised while unwinding ends the coroutine; cancellation is not something tla-py checks.
+            return
+    raise ModelBehaviorError(f"{coroutine.__qualname__} keeps awaiting while it is being closed")
 
 
 def settle_label(slot: int) -> str:

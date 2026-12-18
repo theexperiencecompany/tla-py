@@ -106,6 +106,7 @@ fakeredis = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "fakeredis" },
     { name = "pytest" },
 ]
 
@@ -114,4 +115,7 @@ requires-dist = [{ name = "fakeredis", marker = "extra == 'fakeredis'", specifie
 provides-extras = ["fakeredis"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
+dev = [
+    { name = "fakeredis", specifier = ">=2.34" },
+    { name = "pytest", specifier = ">=8" },
+]

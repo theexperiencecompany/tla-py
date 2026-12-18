@@ -26,7 +26,7 @@ fakeredis = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "fakeredis>=2.34"]
 
 [build-system]
 requires = ["hatchling"]

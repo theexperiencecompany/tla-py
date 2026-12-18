@@ -156,3 +156,9 @@ def test_cli_prints_a_replay_command_that_reproduces_the_trace():
     again = subprocess.run([TLA_PY, str(path), "--replay", schedule], capture_output=True, text=True)
     assert again.returncode == 12
     assert "the task ended with the injected TimeoutError" in again.stdout
+
+
+def test_a_finally_block_that_awaits_is_closed_with_its_replay():
+    """Regression: close() gave up at the finally block's await, and the GC later ran `in_flight -= 1` live."""
+    result = run("await_in_finally")
+    assert result.outcome is Outcome.PASSED

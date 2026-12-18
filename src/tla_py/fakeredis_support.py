@@ -53,8 +53,9 @@ class RedisServerState:
         for index, items in self.initial.items():
             database: Database = self.server.dbs[index]
             database._dict.clear()
-            database._expiry_heap.clear()
             database._watches.clear()
+            if isinstance(getattr(database, "_expiry_heap", None), list):  # fakeredis 2.35+ indexes expiries
+                database._expiry_heap.clear()
             for key, value, expireat in items:
                 item = Item(copy.deepcopy(value))
                 item.expireat = expireat

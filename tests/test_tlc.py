@@ -5,11 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from tla_py.checker import Outcome, check
+from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
 from tla_py.tlc import run_tlc
 from tla_py.translate import TranslationError, translate
+from tla_py.verdict import Outcome
 
 ROOT = Path(__file__).parent
 TRANSLATABLE = [

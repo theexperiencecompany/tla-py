@@ -8,6 +8,7 @@ TranslationError naming the construct, never a silent approximation.
 """
 
 import ast
+import asyncio
 import inspect
 import itertools
 import typing
@@ -15,10 +16,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from tla_py.domains import list_values
+from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Model
 
 MODULE_NAME = "TlaPyModel"
 BOUND_INVARIANT = "TlaPyBound"
+TASKS = "tasks"
+LAST = "last"
+UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
 CONTROL_FIELDS = ("ctl", "ret", "exc", "cur")
 
 # Built-in exception classes and their bases, as in CPython.
@@ -131,6 +136,10 @@ def to_tla(value: object) -> str:
     if isinstance(value, set | frozenset):
         kind = "PySet" if isinstance(value, set) else "PyFrozenSet"
         return f"{kind}({{{', '.join(to_tla(item) for item in value)}}})"
+    if isinstance(value, asyncio.Lock):
+        if value.locked() or value._waiters:
+            raise TranslationError("tla-py translates an asyncio.Lock only while it is free, as a module creates it")
+        return UNLOCKED
     raise TranslationError(f"tla-py can't translate a value of type {type(value).__qualname__} to TLA+")
 
 
@@ -153,10 +162,15 @@ def _string_literal(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def translate(model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int) -> Spec:
+def translate(
+    model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int, max_tasks: int = 2
+) -> Spec:
     """Build the TLA+ module and TLC configuration for a loaded model."""
     return _Translator(model).build(
-        is_strict_throws=is_strict_throws, should_check_deadlock=should_check_deadlock, max_states=max_states
+        is_strict_throws=is_strict_throws,
+        should_check_deadlock=should_check_deadlock,
+        max_states=max_states,
+        max_tasks=max_tasks,
     )
 
 
@@ -174,10 +188,17 @@ class _Translator:
         self.definitions: list[str] = []
         self.recursive: list[str] = []
         self.counter = itertools.count(1)
+        self.locks = frozenset(
+            name
+            for name in self.state
+            if any(isinstance(state.get(name), asyncio.Lock) for state in model.initial_states)
+        )
+        self.lowering = AsyncLowering(self, self.locks)
+        self.compiled: set[str] = set()
 
     # ------------------------------------------------------------------ module
 
-    def build(self, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int) -> Spec:
+    def build(self, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int, max_tasks: int) -> Spec:
         if self.model.untracked:
             names = ", ".join(name for name, _reason in self.model.untracked)
             raise TranslationError(f"tla-py can't translate state it can't compare: {names}")
@@ -185,14 +206,16 @@ class _Translator:
             [action.name for action in self.model.actions] + [prop.name for prop in self.model.properties]
         )
         env_operators = [self._env_operator(function) for function in self.functions.values()]
+        is_async = self.model.is_async
 
         variables = [f"g_{name}" for name in self.state] or ["g_unit"]
         state_tuple = f"<<{', '.join(variables)}>>"
+        all_variables = [*variables, TASKS, LAST] if is_async else variables
         lines = [
             f"---- MODULE {MODULE_NAME} ----",
             "EXTENDS PyRuntime",
-            f"VARIABLES {', '.join(variables)}",
-            f"vars == {state_tuple}",
+            f"VARIABLES {', '.join(all_variables)}",
+            f"vars == <<{', '.join(all_variables)}>>",
             f"Strict == {'TRUE' if is_strict_throws else 'FALSE'}",
             "(* where names the call: an action, or the check that raised. *)",
             "ThrowCheck(r, where) ==",
@@ -202,21 +225,113 @@ class _Translator:
             "  ELSE TRUE",
             "ToFrozenSet(s) == LET r == ToSet(s) IN IF IsExc(r) THEN r ELSE PyFrozenSet(r.v)",
         ]
+        if is_async:
+            lines += self._task_machinery(variables, max_tasks)
         if self.recursive:
             lines.append(f"RECURSIVE {', '.join(self.recursive)}")
         lines += env_operators + self.definitions + bodies
+        if is_async:
+            lines += self._task_steps(variables)
         lines += self._init(variables)
+        if is_async:
+            lines[-1:] = [lines[-1], f"  /\\ {TASKS} = [s \\in 1..MaxTasks |-> Free]", f"  /\\ {LAST} = NoCall"]
         lines += self._actions(variables, state_tuple)
         invariants = self._invariants(variables, state_tuple, lines)
         lines.append(f'{BOUND_INVARIANT} == TLCGet("distinct") < {max_states}')
+        if is_async:
+            lines.append(f"View == <<{', '.join([*variables, TASKS])}>>")
         lines.append("====")
         config = [
             "INIT Init",
             "NEXT Next",
+            *(["VIEW View"] if is_async else []),
             *(f"INVARIANT {name}" for name in [*invariants, BOUND_INVARIANT]),
             f"CHECK_DEADLOCK {'TRUE' if should_check_deadlock else 'FALSE'}",
         ]
         return Spec(module="\n".join(lines) + "\n", config="\n".join(config) + "\n")
+
+    def _task_machinery(self, variables: list[str], max_tasks: int) -> list[str]:
+        """Frames, outcomes of a block, and the lock operations every task step uses."""
+        zeroed = ", ".join(f"!.{variable} = 0" for variable in variables)
+        loaded = ", ".join(f"!.{variable} = src.{variable}" for variable in variables)
+        return [
+            f"MaxTasks == {max_tasks}",
+            'Free == [fn |-> "", args |-> <<>>, fs |-> <<>>]',
+            'NoCall == [act |-> "init", fn |-> "", args |-> <<>>, slot |-> 0]',
+            "(* A suspended frame keeps its locals, not state: state lives in the variables. *)",
+            "SaveFrame(e, pc, into) ==",
+            "  [pc |-> pc, into |-> into,",
+            f'   e |-> [e EXCEPT !.ctl = "normal", !.ret = PyNone, !.exc = PyNone, {zeroed}]]',
+            f"LoadEnv(fr, src) == [fr.e EXCEPT {loaded}]",
+            'Jump(pc, e) == [k |-> "jump", pc |-> pc, e |-> e]',
+            'Yield(pc, e) == [k |-> "yield", pc |-> pc, e |-> e]',
+            'Exit(e) == [k |-> "exit", e |-> e]',
+            "CallOut(pc, into, e, cpc, ce) ==",
+            '  [k |-> "call", pc |-> pc, into |-> into, e |-> e, cpc |-> cpc, ce |-> ce]',
+            'AcquireOut(pc, wpc, lock, e) == [k |-> "acquire", pc |-> pc, wpc |-> wpc, lock |-> lock, e |-> e]',
+            "(* asyncio.Lock.release: unlock and wake the first waiter, which takes the lock when it runs. *)",
+            "ReleaseLock(e, f) ==",
+            '  IF ~e[f].locked THEN Raise(e, Err("RuntimeError", "Lock is not acquired."))',
+            "  ELSE LET L == e[f] IN",
+            "       [e EXCEPT ![f] = [L EXCEPT !.locked = FALSE, !.woken = L.woken \\/ L.waiters # <<>>]]",
+        ]
+
+    def _task_steps(self, variables: list[str]) -> list[str]:
+        """Exec runs one block by label; Run runs a task's frames until it suspends or its first frame exits."""
+        lowered = self.lowering.out
+        arms = " [] ".join(f'pc = "{label}" -> Blk_{label}(e)' for label in lowered.labels)
+        runnable = " [] ".join(
+            f'pc = "{wait}" -> LET L == G.{lock} IN L.waiters # <<>> /\\ L.waiters[1] = slot /\\ L.woken'
+            for wait, lock in lowered.waits.items()
+        )
+        return [
+            *lowered.blocks,
+            f"Exec(pc, e) == CASE {arms}",
+            'Suspend(rest, pc, e) == [k |-> "yield", fs |-> Append(rest, SaveFrame(e, pc, "")), e |-> e]',
+            "RECURSIVE Run(_, _, _, _)",
+            "Run(rest, pc, e, slot) ==",
+            "  LET o == Exec(pc, e) IN",
+            '  CASE o.k = "jump" -> Run(rest, o.pc, o.e, slot)',
+            '    [] o.k = "yield" -> Suspend(rest, o.pc, o.e)',
+            '    [] o.k = "call" -> Run(Append(rest, SaveFrame(o.e, o.pc, o.into)), o.cpc, o.ce, slot)',
+            '    [] o.k = "acquire" ->',
+            "         LET L == o.e[o.lock] IN",
+            "         IF ~L.locked /\\ L.waiters = <<>>",
+            "         THEN Run(rest, o.pc, [o.e EXCEPT ![o.lock] = [L EXCEPT !.locked = TRUE]], slot)",
+            "         ELSE Suspend(rest, o.wpc, [o.e EXCEPT ![o.lock] = [L EXCEPT !.waiters = Append(@, slot)]])",
+            '    [] o.k = "exit" ->',
+            '         IF rest = <<>> THEN [k |-> "done", fs |-> <<>>, e |-> o.e]',
+            "         ELSE LET caller == rest[Len(rest)]",
+            "                  back == LoadEnv(caller, o.e)",
+            "              IN Run(SubSeq(rest, 1, Len(rest) - 1), caller.pc,",
+            '                     IF o.e.ctl = "raise" THEN [back EXCEPT !.ctl = "raise", !.exc = o.e.exc]',
+            "                     ELSE [back EXCEPT ![caller.into] = o.e.ret], slot)",
+            (
+                f"Runnable(fs, slot, G) == LET pc == fs[Len(fs)].pc IN CASE {runnable} [] OTHER -> TRUE"
+                if runnable
+                else "Runnable(fs, slot, G) == TRUE"
+            ),
+            f"Globals == [{', '.join(f'{variable} |-> {variable}' for variable in variables)}]",
+            "FreeSlots == {s \\in 1..MaxTasks : tasks[s] = Free}",
+            "FirstFree == CHOOSE s \\in FreeSlots : \\A j \\in FreeSlots : s <= j",
+            "(* Take a task's run: its error check, the new state, and the task left in its slot. *)",
+            "Finish(r, slot, task, label) ==",
+            '  LET after == IF r.k = "done" THEN [tasks EXCEPT ![slot] = Free]',
+            "               ELSE [tasks EXCEPT ![slot] = [task EXCEPT !.fs = r.fs]]",
+            '  IN /\\ IF r.k = "done" THEN ThrowCheck(r.e, "") ELSE TRUE',
+            f"     /\\ <<{', '.join(f'r.e.{variable}' for variable in variables)}, after>>",
+            f"        # <<{', '.join(variables)}, tasks>>",
+            *(f"     /\\ {variable}' = r.e.{variable}" for variable in variables),
+            "     /\\ tasks' = after",
+            "     /\\ last' = label",
+            "Resume(s) ==",
+            "  /\\ tasks[s] # Free",
+            "  /\\ Runnable(tasks[s].fs, s, Globals)",
+            "  /\\ LET fs == tasks[s].fs",
+            "         top == fs[Len(fs)]",
+            "     IN Finish(Run(SubSeq(fs, 1, Len(fs) - 1), top.pc, LoadEnv(top, Globals), s), s, tasks[s],",
+            '               [act |-> "resume", fn |-> tasks[s].fn, args |-> tasks[s].args, slot |-> s])',
+        ]
 
     def _compile_functions(self, names: list[str]) -> list[str]:
         """Compile the named functions and every module function they call into operators."""
@@ -226,11 +341,23 @@ class _Translator:
             if name in self.functions:
                 continue
             node = self.function_nodes.get(name)
-            if not isinstance(node, ast.FunctionDef):
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 raise TranslationError(f"tla-py translates only plain def functions, and {name} is not one")
-            self.functions[name] = self._describe_function(node)
-            pending.extend(self._called_functions(node))
-        return [self._function_operator(function) for function in self.functions.values()]
+            self.functions[name] = self._describe_function(node)  # type: ignore[arg-type]
+            pending.extend(self._called_functions(node))  # type: ignore[arg-type]
+        operators = []
+        for function in self.functions.values():
+            if function.name in self.compiled:
+                continue
+            self.compiled.add(function.name)
+            if isinstance(function.node, ast.AsyncFunctionDef):
+                try:
+                    self.lowering.lower(function)
+                except LoweringError as error:
+                    raise TranslationError(str(error)) from error
+            else:
+                operators.append(self._function_operator(function))
+        return operators
 
     def _init(self, variables: list[str]) -> list[str]:
         if not self.state:
@@ -266,16 +393,29 @@ class _Translator:
             function = self.functions[action.name]
             hints = typing.get_type_hints(action.function)
             params = [f"a_{param}" for param in function.params]
-            call = f"F_{action.name}(Env_{action.name}({', '.join([*self._state_args(variables), *params])}))"
-            after = [f"r.g_{name}" for name in self.state] or ["r.g_unit"]
-            lines += [
-                f"Act_{action.name}{_params(params)} ==",
-                f"  LET r == {call} IN",
-                '  /\\ ThrowCheck(r, "")',
-                '  /\\ r.ctl # "raise"',
-                f"  /\\ <<{', '.join(after)}>> # {state_tuple}",
-                *(f"  /\\ {variable}' = r.{variable}" for variable in variables),
-            ]
+            environment = f"Env_{action.name}({', '.join([*self._state_args(variables), *params])})"
+            label = f'[act |-> "{{}}", fn |-> "{action.name}", args |-> <<{", ".join(params)}>>, slot |-> {{}}]'
+            if action.is_async:
+                lines += [
+                    f"Act_{action.name}{_params(params)} ==",
+                    "  /\\ FreeSlots # {}",
+                    f'  /\\ LET r == Run(<<>>, "{entry_label(action.name)}", {environment}, FirstFree) IN',
+                    f'     Finish(r, FirstFree, [fn |-> "{action.name}", args |-> <<{", ".join(params)}>>,',
+                    "                           fs |-> <<>>],",
+                    f"            {label.format('start', 'FirstFree')})",
+                ]
+            else:
+                after = [f"r.g_{name}" for name in self.state] or ["r.g_unit"]
+                lines += [
+                    f"Act_{action.name}{_params(params)} ==",
+                    f"  LET r == F_{action.name}({environment}) IN",
+                    '  /\\ ThrowCheck(r, "")',
+                    '  /\\ r.ctl # "raise"',
+                    f"  /\\ <<{', '.join(after)}>> # {state_tuple}",
+                    *(f"  /\\ {variable}' = r.{variable}" for variable in variables),
+                ]
+                if self.model.is_async:
+                    lines += [f"  /\\ {TASKS}' = {TASKS}", f"  /\\ {LAST}' = {label.format('call', '0')}"]
             if params:
                 bindings = ", ".join(
                     f"a_{param} \\in {{{', '.join(to_tla(value) for value in list_values(hints[param]))}}}"
@@ -284,6 +424,8 @@ class _Translator:
                 disjuncts.append(f"\\E {bindings} : Act_{action.name}({', '.join(params)})")
             else:
                 disjuncts.append(f"Act_{action.name}")
+        if self.model.is_async:
+            disjuncts.append("\\E s \\in 1..MaxTasks : Resume(s)")
         lines.append("Next ==" if disjuncts else "Next == FALSE /\\ UNCHANGED vars")
         lines += [f"  \\/ {disjunct}" for disjunct in disjuncts]
         return lines
@@ -539,11 +681,20 @@ class _Translator:
         return self._with_values(arguments, env, run)
 
     def _call_arguments(
-        self, call: ast.Call, name: str, function: _Function, env: str, renames: dict[str, str]
+        self,
+        call: ast.Call,
+        name: str,
+        function: _Function,
+        env: str,
+        renames: dict[str, str],
+        *,
+        allow_async: bool = False,
     ) -> list[str]:
         callee = self.function_nodes[name]
-        if not isinstance(callee, ast.FunctionDef):
-            raise TranslationError(f"tla-py can't translate a call to async function {name}")
+        if isinstance(callee, ast.AsyncFunctionDef) and not allow_async:
+            raise TranslationError(f"tla-py translates a call to async function {name} only as await {name}(...)")
+        if not isinstance(callee, ast.FunctionDef | ast.AsyncFunctionDef):
+            raise TranslationError(f"tla-py can't translate the call to {name}")
         params = [argument.arg for argument in callee.args.args]
         if len(call.args) > len(params) or any(isinstance(arg, ast.Starred) for arg in call.args):
             raise TranslationError(f"tla-py can't translate the call to {name} on line {call.lineno}")
@@ -1035,6 +1186,10 @@ class _Translator:
         return result
 
     def _name(self, name: str, function: _Function, env: str, renames: dict[str, str], line: int) -> str:
+        if name in self.locks and name not in function.locals:
+            raise TranslationError(
+                f"tla-py translates the lock {name} only in async with {name}: (line {line} of {function.name})"
+            )
         if name in renames:
             return f"{env}.{renames[name]}"
         if name in function.locals:

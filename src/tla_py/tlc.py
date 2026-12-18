@@ -1,5 +1,6 @@
 """Run the official TLC model checker on a translated model and read its verdict."""
 
+import asyncio
 import itertools
 import json
 import os
@@ -11,10 +12,11 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from tla_py.checker import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
-from tla_py.translate import BOUND_INVARIANT, MODULE_NAME, Spec
+from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
+from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, Spec
+from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
 
 JAR_ENVIRONMENT_VARIABLE = "TLA2TOOLS_JAR"
 DEFAULT_JAR = Path(__file__).resolve().parents[2] / "vendor" / "tla2tools.jar"
@@ -49,7 +51,9 @@ def find_jar() -> Path:
     return jar
 
 
-def run_tlc(model: Model, spec: Spec, *, is_strict_throws: bool, workdir: Path | None = None) -> TlcRun:
+def run_tlc(
+    model: Model, spec: Spec, *, is_strict_throws: bool, workdir: Path | None = None, max_tasks: int = 2
+) -> TlcRun:
     """Write the spec next to PyRuntime.tla, run TLC on it and parse the result."""
     directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
     directory.mkdir(parents=True, exist_ok=True)
@@ -80,10 +84,10 @@ def run_tlc(model: Model, spec: Spec, *, is_strict_throws: bool, workdir: Path |
         check=False,
     )
     output = completed.stdout + completed.stderr
-    return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws), output)
+    return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks), output)
 
 
-def _parse(model: Model, output: str, *, is_strict_throws: bool) -> Result:
+def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int) -> Result:
     lines = output.splitlines()
     generated = distinct = queued = depth = 0
     for line in lines:
@@ -91,18 +95,29 @@ def _parse(model: Model, output: str, *, is_strict_throws: bool) -> Result:
             generated, distinct, queued = (int(group.replace(",", "")) for group in match.groups())
         if match := DEPTH.match(line):
             depth = int(match.group(1))
-    states = _trace_states(model, lines)
     counts = {"generated": generated, "distinct": distinct, "queued": queued, "depth": depth}
     if any(line.startswith("Model checking completed. No error has been found.") for line in lines):
         return Result(Outcome.PASSED, **counts)
+    entries = _trace_states(model, lines)
+    if model.is_async:
+        reader: _SyncTrace | _AsyncTrace = _AsyncTrace(model, entries, max_tasks, is_strict_throws)
+    else:
+        reader = _SyncTrace(model, [state for state, _last in entries], is_strict_throws)
+    try:
+        return _verdict(output, lines, reader, counts)
+    finally:
+        reader.close()
+
+
+def _verdict(output: str, lines: list[str], reader: "_SyncTrace | _AsyncTrace", counts: dict[str, int]) -> Result:
     for index, line in enumerate(lines):
         if match := INVARIANT.match(line):
             name = match.group(1)
             if name == BOUND_INVARIANT:
                 return Result(Outcome.BOUND, "Stopped at the state bound; the search is incomplete.", **counts)
             prop = name.removeprefix("Inv_")
-            _confirm_invariant_fails(model, prop, states[-1])
-            return Result(Outcome.INVARIANT, f"Invariant {prop} is violated.", _label_trace(model, states), **counts)
+            reader.confirm_invariant_fails(prop)
+            return Result(Outcome.INVARIANT, f"Invariant {prop} is violated.", reader.steps(), **counts)
         if "The first argument of Assert evaluated to FALSE" in line:
             message = ASSERT_MESSAGE.match(lines[index + 1]) if index + 1 < len(lines) else None
             if message is None:
@@ -113,21 +128,18 @@ def _parse(model: Model, output: str, *, is_strict_throws: bool) -> Result:
                 raise TranslationGapError(text)
             where, _bar, error = text.partition("|")
             if where:
-                # A check that raises while TLC computes initial states comes with no state printed.
-                if not states:
-                    states = [_failing_initial_state(model, where, error.split(":")[0], is_strict_throws)]
-                trace = _label_trace(model, states)
+                trace = reader.check_raises(where, error.split(":")[0])
                 return Result(Outcome.EXCEPTION, f"Check {where} raised {error}", trace, **counts)
-            failing = _find_failing_call(model, states[-1], error.split(":")[0], is_strict_throws=is_strict_throws)
-            return Result(Outcome.EXCEPTION, error, [*_label_trace(model, states), Step(failing, {})], **counts)
+            failing = reader.failing_call(error.split(":")[0])
+            return Result(Outcome.EXCEPTION, error, [*reader.steps(), Step(failing, {})], **counts)
         if line.startswith("Error: Deadlock reached."):
-            return Result(Outcome.DEADLOCK, "Deadlock reached.", _label_trace(model, states), **counts)
+            return Result(Outcome.DEADLOCK, "Deadlock reached.", reader.steps(), **counts)
     raise TlcError("TLC ended without a verdict tla-py knows:\n" + output)
 
 
-def _trace_states(model: Model, lines: list[str]) -> list[State]:
-    """Read every state TLC printed after "The behavior up to this point is"."""
-    states: list[State] = []
+def _trace_states(model: Model, lines: list[str]) -> list[tuple[State, dict[str, object] | None]]:
+    """Read every state TLC printed after "The behavior up to this point is", with the call that led to it."""
+    states: list[tuple[State, dict[str, object] | None]] = []
     block: list[str] | None = None
     for line in [*lines, ""]:
         is_initial_violation = line.startswith("Error: Invariant") and "violated by the initial state" in line
@@ -141,7 +153,7 @@ def _trace_states(model: Model, lines: list[str]) -> list[State]:
     return states
 
 
-def _read_state(model: Model, text: str) -> State:
+def _read_state(model: Model, text: str) -> tuple[State, dict[str, object] | None]:
     tokens = _tokenize(text)
     values: dict[str, object] = {}
     position = 0
@@ -153,9 +165,10 @@ def _read_state(model: Model, text: str) -> State:
             raise TlcError(f"can't read TLC's state: {text}")
         value, position = _parse_value(tokens, position + 2)
         values[name] = value
-    if not model.state_names:
-        return {}
-    return {name: decode(values[f"g_{name}"]) for name in model.state_names}
+    last = values.get(LAST)
+    if last is not None and not isinstance(last, dict):
+        raise TlcError(f"can't read TLC's {LAST}: {last!r}")
+    return {name: decode(values[f"g_{name}"]) for name in model.state_names}, last
 
 
 TOKEN = re.compile(
@@ -224,6 +237,11 @@ def decode(value: object) -> object:
         return {decode(item) for item in items}
     if kind == "frozenset":
         return frozenset(decode(item) for item in items)
+    if kind == "lock":
+        waiters = value["waiters"]
+        if not isinstance(waiters, list):
+            raise TlcError(f"TLC returned a lock tla-py didn't encode: {value!r}")
+        return LockState(bool(value["locked"]), tuple(int(slot) for slot in waiters), bool(value["woken"]))
     raise TlcError(f"TLC returned a {kind} value, which can't be state")
 
 
@@ -282,3 +300,117 @@ def _find_failing_call(model: Model, state: State, error_class: str, *, is_stric
                 if type(error).__name__ == error_class and (is_strict_throws or not is_user_throw(error, model)):
                     return action.label(arguments)
     raise TlcError(f"TLC reported a {error_class} that no Python call raises there; the translation disagrees")
+
+
+class _SyncTrace:
+    """A TLC trace of a sync model: each step is found by calling every action on the real module."""
+
+    def __init__(self, model: Model, states: list[State], is_strict_throws: bool) -> None:
+        self.model = model
+        self.states = states
+        self.is_strict_throws = is_strict_throws
+
+    def steps(self) -> list[Step]:
+        return _label_trace(self.model, self.states)
+
+    def confirm_invariant_fails(self, name: str) -> None:
+        _confirm_invariant_fails(self.model, name, self.states[-1])
+
+    def check_raises(self, name: str, error_class: str) -> list[Step]:
+        # A check that raises while TLC computes initial states comes with no state printed.
+        if not self.states:
+            self.states = [_failing_initial_state(self.model, name, error_class, self.is_strict_throws)]
+        return self.steps()
+
+    def failing_call(self, error_class: str) -> str:
+        return _find_failing_call(self.model, self.states[-1], error_class, is_strict_throws=self.is_strict_throws)
+
+    def close(self) -> None:
+        """Nothing stays live between calls of a sync model."""
+
+
+class _AsyncTrace:
+    """A TLC trace of an async model: replay its calls on real coroutines and compare every state."""
+
+    def __init__(
+        self,
+        model: Model,
+        entries: list[tuple[State, dict[str, object] | None]],
+        max_tasks: int,
+        is_strict_throws: bool,
+    ) -> None:
+        self.model = model
+        self.max_tasks = max_tasks
+        self.is_strict_throws = is_strict_throws
+        self.loop = asyncio.new_event_loop()
+        self.labelled: list[Step] = []
+        self.transitions: list[Transition] = []
+        self.initial = 0
+        self.run: Run | None = None
+        if not entries:
+            return
+        first = key_of(entries[0][0], model)
+        self.initial = next(
+            (index for index, state in enumerate(model.initial_states) if key_of(state, model) == first), -1
+        )
+        if self.initial < 0:
+            raise TlcError("TLC's trace starts in a state Python's module doesn't start in")
+        self.run = Run.replay(model, self.loop, max_tasks, self.initial, ())
+        self.labelled.append(Step(INITIAL_LABEL, entries[0][0]))
+        for position, (state, last) in enumerate(entries[1:], start=2):
+            transition, label = self._transition(last)
+            outcome = self.run.apply(transition, is_strict_throws=False)
+            if outcome is not Applied.STEPPED or key_of(self.run.globals(), model) != key_of(state, model):
+                raise TlcError(
+                    f"TLC's state {position} ({label}) is not what Python reaches; the translation disagrees"
+                )
+            self.transitions.append(transition)
+            self.labelled.append(Step(label, state))
+
+    def _transition(self, last: dict[str, object] | None) -> tuple[Transition, str]:
+        if last is None:
+            raise TlcError("TLC printed an async model's state without the call that led to it")
+        action = next((action for action in self.model.actions if action.name == last["fn"]), None)
+        if action is None:
+            raise TlcError(f"TLC named a call to {last['fn']!r}, which is no action")
+        arguments_raw = last["args"]
+        if not isinstance(arguments_raw, list):
+            raise TlcError(f"can't read TLC's call arguments: {arguments_raw!r}")
+        arguments = tuple(decode(argument) for argument in arguments_raw)
+        slot = int(last["slot"])  # type: ignore[call-overload]
+        if last["act"] == "start":
+            return Start(action, arguments), task_label(action.label(arguments), slot, is_resume=False)
+        if last["act"] == "resume":
+            return Resume(slot), task_label(action.label(arguments), slot, is_resume=True)
+        return Call(action, arguments), action.label(arguments)
+
+    def steps(self) -> list[Step]:
+        return self.labelled
+
+    def confirm_invariant_fails(self, name: str) -> None:
+        prop = next(prop for prop in self.model.properties if prop.name == name)
+        if self.run is None or prop.function() is not False:
+            raise TlcError(f"TLC says {name} fails on a state where Python's {name} holds; the translation disagrees")
+
+    def check_raises(self, name: str, error_class: str) -> list[Step]:
+        if self.run is None:
+            return [Step(INITIAL_LABEL, _failing_initial_state(self.model, name, error_class, self.is_strict_throws))]
+        return self.labelled
+
+    def failing_call(self, error_class: str) -> str:
+        if self.run is None:
+            raise TlcError("TLC reported a failing call with no state before it")
+        for transition, label, _name in self.run.enabled():
+            attempt = Run.replay(self.model, self.loop, self.max_tasks, self.initial, tuple(self.transitions))
+            try:
+                outcome = attempt.apply(transition, is_strict_throws=self.is_strict_throws)
+                if isinstance(outcome, Failed) and type(outcome.error).__name__ == error_class:
+                    return label
+            finally:
+                attempt.close()
+        raise TlcError(f"TLC reported a {error_class} that no Python call raises there; the translation disagrees")
+
+    def close(self) -> None:
+        if self.run is not None:
+            self.run.close()
+        self.loop.close()

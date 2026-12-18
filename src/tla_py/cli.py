@@ -6,11 +6,13 @@ import sys
 import time
 from pathlib import Path
 
-from tla_py.checker import INITIAL_LABEL, Outcome, Result, check
+from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
+from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, explain, translate
+from tla_py.verdict import INITIAL_LABEL, Outcome, Result
 
 EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
@@ -30,6 +32,7 @@ def main() -> None:
     parser.add_argument("--strict-throws", action="store_true", help="fail on errors the model raises itself too")
     parser.add_argument("--check-deadlock", action="store_true", help="fail on a state where no action changes state")
     parser.add_argument("--max-states", type=int, default=1_000_000, help="stop after this many distinct states")
+    parser.add_argument("--max-tasks", type=int, default=2, help="async calls in flight at once (default 2)")
     parser.add_argument(
         "--engine",
         choices=("tlc", "python"),
@@ -67,14 +70,21 @@ def main() -> None:
         "is_strict_throws": options.strict_throws,
         "should_check_deadlock": options.check_deadlock,
         "max_states": options.max_states,
+        "max_tasks": options.max_tasks,
     }
     if options.engine == "python":
-        result = check(model, **settings)
+        try:
+            result = check(model, **settings)
+        except (SharedStateError, UnschedulableAwaitError) as error:
+            print(f"tla-py can't check {path.name}: {error}")
+            sys.exit(EXIT_UNTRANSLATABLE)
         _report(model, result, time.monotonic() - started)
         sys.exit(EXIT_CODES[result.outcome])
     try:
         spec = translate(model, **settings)
-        run = run_tlc(model, spec, is_strict_throws=options.strict_throws, workdir=options.emit_tla)
+        run = run_tlc(
+            model, spec, is_strict_throws=options.strict_throws, workdir=options.emit_tla, max_tasks=options.max_tasks
+        )
     except (TranslationError, TranslationGapError) as error:
         print(f"tla-py can't check {path.name} with TLC: {error}")
         print("Run it with --engine python to check it by running the Python directly.")
@@ -82,7 +92,12 @@ def main() -> None:
     if options.emit_tla:
         (options.emit_tla / "tlc-output.txt").write_text(run.output)
     if not options.no_cross_check:
-        differences = find_differences(check(model, **settings), run.result)
+        try:
+            direct = check(model, **settings)
+        except (SharedStateError, UnschedulableAwaitError) as error:
+            print(f"tla-py can't check {path.name}: {error}")
+            sys.exit(EXIT_UNTRANSLATABLE)
+        differences = find_differences(direct, run.result)
         if differences:
             print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
             for difference in differences:

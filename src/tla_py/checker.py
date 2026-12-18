@@ -1,44 +1,12 @@
 """Breadth-first search over every state the model's actions reach."""
 
-import traceback
 from collections import deque
-from dataclasses import dataclass, field
-from enum import StrEnum
+from dataclasses import dataclass
 
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
-
-INITIAL_LABEL = "<Initial predicate>"
-
-
-class ModelBehaviorError(Exception):
-    """A function tla-py read as an invariant or check changed state."""
-
-
-class Outcome(StrEnum):
-    PASSED = "passed"
-    INVARIANT = "invariant"
-    EXCEPTION = "exception"
-    DEADLOCK = "deadlock"
-    BOUND = "bound"
-
-
-@dataclass(frozen=True)
-class Step:
-    label: str
-    state: State
-
-
-@dataclass
-class Result:
-    outcome: Outcome
-    message: str = ""
-    trace: list[Step] = field(default_factory=list)
-    generated: int = 0
-    distinct: int = 0
-    depth: int = 0
-    queued: int = 0
-    silent_actions: tuple[str, ...] = ()
+from tla_py.tasks import check_async
+from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, describe_error, evaluate_properties, is_user_throw
 
 
 @dataclass(frozen=True)
@@ -49,8 +17,18 @@ class _Node:
     depth: int
 
 
-def check(model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int) -> Result:
+def check(
+    model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int, max_tasks: int = 2
+) -> Result:
     """Call every action with every argument list from every reachable state."""
+    if model.is_async:
+        return check_async(
+            model,
+            is_strict_throws=is_strict_throws,
+            should_check_deadlock=should_check_deadlock,
+            max_states=max_states,
+            max_tasks=max_tasks,
+        )
     seen: dict[object, _Node] = {}
     queue: deque[object] = deque()
     stepped: set[str] = set()
@@ -72,7 +50,13 @@ def check(model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, 
 
     def add(key: object, node: _Node) -> Result | None:
         seen[key] = node
-        failure = _evaluate_properties(model, node.state, key, is_strict_throws=is_strict_throws)
+        failure = evaluate_properties(
+            model,
+            key,
+            lambda: fingerprint(model.snapshot()),
+            lambda: model.restore(node.state),
+            is_strict_throws=is_strict_throws,
+        )
         if failure:
             return finish(failure[0], failure[1], trace_to(key))
         queue.append(key)
@@ -97,7 +81,7 @@ def check(model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, 
                 except Exception as error:
                     if is_strict_throws or not is_user_throw(error, model):
                         return finish(
-                            Outcome.EXCEPTION, _describe_error(error, model), [*trace_to(key), Step(label, {})]
+                            Outcome.EXCEPTION, describe_error(error, model), [*trace_to(key), Step(label, {})]
                         )
                     continue
                 after = model.snapshot()
@@ -118,41 +102,3 @@ def check(model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, 
         if should_check_deadlock and not has_successor:
             return finish(Outcome.DEADLOCK, "Deadlock reached.", trace_to(key))
     return finish(Outcome.PASSED)
-
-
-def _evaluate_properties(
-    model: Model, state: State, key: object, *, is_strict_throws: bool
-) -> tuple[Outcome, str] | None:
-    for prop in model.properties:
-        model.restore(state)
-        try:
-            result = prop.function()
-        except Exception as error:
-            if is_strict_throws or not is_user_throw(error, model):
-                return Outcome.EXCEPTION, f"Check {prop.name} raised {_describe_error(error, model)}"
-            continue
-        if fingerprint(model.snapshot()) != key:
-            raise ModelBehaviorError(
-                f"{prop.name} changed state, but tla-py saw no write to state in it and read it as an invariant. "
-                "Write the state it changes directly in the function, or give it a parameter."
-            )
-        if result is False:
-            return Outcome.INVARIANT, f"Invariant {prop.name} is violated."
-    return None
-
-
-def _innermost_frame(error: BaseException) -> traceback.FrameSummary:
-    return traceback.extract_tb(error.__traceback__)[-1]
-
-
-def is_user_throw(error: BaseException, model: Model) -> bool:
-    """True when the model's own raise statement threw the error, not the interpreter."""
-    frame = _innermost_frame(error)
-    return frame.filename == str(model.path) and frame.lineno in model.raise_lines
-
-
-def _describe_error(error: BaseException, model: Model) -> str:
-    frames = [frame for frame in traceback.extract_tb(error.__traceback__) if frame.filename == str(model.path)]
-    where = f" at {model.path.name}:{frames[-1].lineno}" if frames else ""
-    detail = f": {error}" if str(error) else ""
-    return f"{type(error).__name__}{detail}{where}"

@@ -1,0 +1,189 @@
+"""Async calls: every suspension is a place another task can run, in TLC and in the direct engine alike."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from tla_py.checker import check
+from tla_py.crosscheck import find_differences
+from tla_py.model import load_model
+from tla_py.tasks import SharedStateError, UnschedulableAwaitError
+from tla_py.tlc import run_tlc
+from tla_py.translate import TranslationError, translate
+from tla_py.verdict import Outcome, Result
+
+ROOT = Path(__file__).parent
+TASKS = ROOT / "models" / "tasks"
+LOST_UPDATE = ROOT.parent / "examples" / "lost_update.py"
+MODELS = [LOST_UPDATE, *sorted(TASKS.glob("*.py"))]
+LOST_UPDATE_TRACE = [
+    "<Initial predicate>",
+    "increment() [task 1]",
+    "increment() [task 2]",
+    "increment() resumes [task 1]",
+    "increment() resumes [task 2]",
+]
+
+
+def both(path: Path, tmp_path: Path, **overrides: object) -> tuple[Result, Result]:
+    settings: dict = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
+    settings.update(overrides)
+    model = load_model(path)
+    direct = check(model, **settings)
+    spec = translate(model, **settings)
+    tlc = run_tlc(
+        model, spec, is_strict_throws=settings["is_strict_throws"], workdir=tmp_path, max_tasks=settings["max_tasks"]
+    ).result
+    return direct, tlc
+
+
+def labels(result: Result) -> list[str]:
+    return [step.label for step in result.trace]
+
+
+@pytest.mark.parametrize("path", MODELS, ids=lambda path: path.stem)
+@pytest.mark.parametrize("is_strict_throws", [False, True])
+@pytest.mark.parametrize("should_check_deadlock", [False, True])
+def test_tlc_agrees_with_running_the_coroutines(
+    path: Path, is_strict_throws: bool, should_check_deadlock: bool, tmp_path: Path
+):
+    max_tasks = 3 if path.stem == "fifo_lock" else 2
+    direct, tlc = both(
+        path,
+        tmp_path,
+        is_strict_throws=is_strict_throws,
+        should_check_deadlock=should_check_deadlock,
+        max_tasks=max_tasks,
+    )
+    assert find_differences(direct, tlc) == []
+    if direct.trace and tlc.trace:
+        assert labels(direct) == labels(tlc)
+
+
+def test_lost_update_is_caught_by_both_engines_with_the_same_trace(tmp_path: Path):
+    direct, tlc = both(LOST_UPDATE, tmp_path)
+    for result in (direct, tlc):
+        assert result.outcome is Outcome.INVARIANT
+        assert labels(result) == LOST_UPDATE_TRACE
+        assert result.trace[-1].state == {"count": 1, "started": 2, "finished": 2}
+
+
+def test_lost_update_needs_two_tasks_in_flight(tmp_path: Path):
+    direct, tlc = both(LOST_UPDATE, tmp_path, max_tasks=1)
+    assert direct.outcome is tlc.outcome is Outcome.PASSED
+    assert direct.distinct == tlc.distinct
+
+
+def test_lock_fixes_the_lost_update(tmp_path: Path):
+    direct, tlc = both(TASKS / "lost_update_locked.py", tmp_path)
+    assert direct.outcome is tlc.outcome is Outcome.PASSED
+    assert direct.distinct == tlc.distinct == 8
+
+
+def test_lock_is_released_when_its_block_raises(tmp_path: Path):
+    """The success after a failure inside the lock is reachable only if the failing task released it."""
+    direct, tlc = both(TASKS / "lock_released_on_raise.py", tmp_path)
+    for result in (direct, tlc):
+        assert result.outcome is Outcome.INVARIANT
+        assert labels(result)[1:] == [
+            "work(True) [task 1]",
+            "work(True) resumes [task 1]",
+            "work(False) [task 1]",
+            "work(False) resumes [task 1]",
+        ]
+
+
+def test_waiters_take_the_lock_in_arrival_order(tmp_path: Path):
+    direct, tlc = both(TASKS / "fifo_lock.py", tmp_path, max_tasks=3)
+    assert direct.outcome is tlc.outcome is Outcome.PASSED
+    assert direct.distinct == tlc.distinct
+
+
+def test_operand_read_before_an_await_keeps_its_old_value(tmp_path: Path):
+    direct, tlc = both(TASKS / "hoisting.py", tmp_path)
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+    assert direct.trace[-1].state["n"] == tlc.trace[-1].state["n"] == 1
+
+
+def test_interpreter_error_in_a_later_step_names_the_resume(tmp_path: Path):
+    direct, tlc = both(TASKS / "mixed.py", tmp_path)
+    for result in (direct, tlc):
+        assert result.outcome is Outcome.EXCEPTION
+        assert result.message.startswith("KeyError")
+        assert labels(result)[-1] == "use() resumes [task 1]"
+
+
+def test_escaping_error_ends_the_task_and_keeps_its_writes(tmp_path: Path):
+    direct, tlc = both(TASKS / "raise_ends_task.py", tmp_path)
+    assert direct.outcome is tlc.outcome is Outcome.PASSED
+    assert direct.distinct == tlc.distinct
+    strict_direct, strict_tlc = both(TASKS / "raise_ends_task.py", tmp_path / "strict", is_strict_throws=True)
+    assert strict_direct.outcome is strict_tlc.outcome is Outcome.EXCEPTION
+    assert "after the write" in strict_tlc.message
+
+
+REFUSED = {
+    "unknown_awaitable": (
+        "import asyncio\nn = 0\n\nasync def f() -> None:\n    await asyncio.wait_for(asyncio.sleep(0), 1)\n",
+        "can't schedule `await asyncio.wait_for",
+    ),
+    "async_for": (
+        "n = 0\n\nasync def f() -> None:\n    async for x in g():\n        pass\n",
+        "async for",
+    ),
+    "await_in_finally": (
+        "import asyncio\nn = 0\n\nasync def f() -> None:\n    global n\n    try:\n        n = 1\n"
+        "    finally:\n        await asyncio.sleep(0)\n",
+        "await in a finally block",
+    ),
+    "loop_over_state": (
+        "import asyncio\nitems = [1]\n\nasync def f() -> None:\n    for x in items:\n        await asyncio.sleep(0)\n",
+        "Iterate over a copy",
+    ),
+    "local_alias": (
+        "import asyncio\nitems = [1]\n\nasync def f() -> None:\n    seen = items\n    await asyncio.sleep(0)\n"
+        "    items.append(len(seen))\n",
+        "binds seen to items",
+    ),
+    "lock_as_value": (
+        "import asyncio\nlock = asyncio.Lock()\nn = 0\n\nasync def f() -> None:\n    global n\n    print(lock)\n",
+        "the lock lock only in async with",
+    ),
+    "call_without_await": (
+        "import asyncio\nn = 0\n\nasync def _g() -> int:\n    return 1\n\nasync def f() -> None:\n"
+        "    global n\n    n = _g()\n",
+        "only as await _g(...)",
+    ),
+    "await_in_boolop_tail": (
+        "import asyncio\nn = 0\n\nasync def _g() -> int:\n    return 1\n\nasync def f() -> None:\n"
+        "    global n\n    n = n and await _g()\n",
+        "await inside BoolOp",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(REFUSED))
+def test_untranslatable_async_code_names_the_construct(name: str, tmp_path: Path):
+    source, message = REFUSED[name]
+    path = tmp_path / f"{name}.py"
+    path.write_text(source)
+    model = load_model(path)
+    with pytest.raises(TranslationError, match=re.escape(message)):
+        translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
+
+
+def test_direct_engine_refuses_an_unknown_awaitable(tmp_path: Path):
+    path = tmp_path / "unknown.py"
+    path.write_text(
+        REFUSED["unknown_awaitable"][0].replace("asyncio.wait_for(asyncio.sleep(0), 1)", "asyncio.Event().wait()")
+    )
+    with pytest.raises(UnschedulableAwaitError, match="awaits"):
+        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+
+
+def test_direct_engine_refuses_state_shared_across_an_await(tmp_path: Path):
+    path = tmp_path / "shared.py"
+    path.write_text(REFUSED["local_alias"][0])
+    with pytest.raises(SharedStateError, match="local seen"):
+        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)

@@ -1,5 +1,10 @@
 # Bugs
 
+- [tinycss2](tinycss2-unclosed-string-block.md): tinycss2 serializes a closing bracket inside an unclosed string in a block.
+- [tinycss2](tinycss2-bad-string-newline.md): tinycss2's bad-string placeholder gains a newline on every serialize/parse pass.
+- [num2words](num2words-italian-scientific-float.md): num2words raises IndexError for small or large Italian floats.
+- [num2words](num2words-ukrainian-scientific-float.md): num2words raises ValueError for small or large Ukrainian floats.
+- [inflection](inflection-titleize-idempotence.md): inflection.titleize is not idempotent on digit-letter boundaries.
 - [tinycss2](tinycss2-chromatic-adaptation.md): tinycss2 converts xyz-d65 and Oklab colors to Lab without D65-to-D50 chromatic adaptation.
 - [tinycss2](tinycss2-color-schemes-dark.md): tinycss2.parse_color ignores a string color scheme other than normal.
 - [tinycss2](tinycss2-lightness-clamping.md): tinycss2 does not clamp Lab/Oklab lightness or Oklch chroma at parse time.

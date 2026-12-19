@@ -163,8 +163,8 @@ def test_conformance_reports_a_planted_runtime_bug(tmp_path: Path, monkeypatch: 
 
 
 def test_translation_error_names_the_line(tmp_path: Path):
-    reasons = _explain(tmp_path, "count = 0\n\n\ndef step() -> None:\n    global count\n    count = 'a'.encode()\n")
-    assert reasons["step"] == "tla-py can't translate the method .encode (line 6)"
+    reasons = _explain(tmp_path, "count = 0\n\n\ndef step() -> None:\n    global count\n    count = 'a'.expandtabs()\n")
+    assert reasons["step"] == "tla-py can't translate the method .expandtabs (line 6)"
 
 
 def test_explain_does_not_count_a_call_that_stops_at_run_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

@@ -345,6 +345,12 @@ MCodec(x, encoding, errors, name) ==
      ELSE IF MapStr(enc.v, LowerTab) \notin AsciiCodecs THEN Gap(name \o "() with the codec " \o enc.v)
      ELSE IF name = "encode" THEN PyBytes(x.v) ELSE PyStr(x.v)
 
+(* os.fspath: a str or bytes is its own path; an object's __fspath__ is code tla-py doesn't run here. *)
+FsPath(x) ==
+  CASE IsText(x) -> x
+    [] x.t \in {"ref", "enum"} -> Gap("os.fspath of an object")
+    [] OTHER -> Err("TypeError", "expected str, bytes or os.PathLike object, not " \o TypeName(x))
+
 StrList(seq) == PyList([i \in DOMAIN seq |-> PyStr(seq[i])])
 BytesList(seq) == PyList([i \in DOMAIN seq |-> PyBytes(seq[i])])
 (* bytes.split and rsplit by a separator; on whitespace, bytes count only C's isspace, a gap here. *)

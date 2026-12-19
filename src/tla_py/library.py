@@ -13,6 +13,7 @@ import functools
 import json
 import logging
 import math
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -234,6 +235,7 @@ BUILTIN_FUNCTIONS: dict[object, Callee] = {
         "TimeDeltaNew(Opt({days}, PyInt(0)), Opt({seconds}, PyInt(0)), Opt({microseconds}, PyInt(0)), "
         "Opt({milliseconds}, PyInt(0)), Opt({minutes}, PyInt(0)), Opt({hours}, PyInt(0)), Opt({weeks}, PyInt(0)))",
     ),
+    os.fspath: signature("path", "FsPath({path})"),
     math.floor: signature("x, /", 'MathInt({x}, "floor")'),
     math.ceil: signature("x, /", 'MathInt({x}, "ceil")'),
     math.trunc: signature("x, /", 'MathInt({x}, "trunc")'),

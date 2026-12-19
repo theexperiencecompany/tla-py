@@ -80,11 +80,35 @@ def test_a_library_function_refused_on_one_branch_stops_only_there(tmp_path: Pat
     _agrees(path, tmp_path / "tlc")
 
 
+def test_a_c_function_is_translated_from_the_pure_python_version_its_module_falls_back_to(tmp_path: Path):
+    """Regression: posixpath.normpath is posix._path_normpath, C, so the translation stopped at it."""
+    path = _model(
+        tmp_path,
+        """
+        import posixpath
+        from os.path import normpath
+        from typing import Literal
+
+        out = ""
+
+
+        def act(text: Literal["a//b", "a/./b/..", "/../x", "", "//x/"]) -> None:
+            global out
+            out = normpath(text) + "|" + posixpath.normpath(text + "/.")
+
+
+        def no_double_slash() -> bool:
+            return "//" not in out
+        """,
+    )
+    assert explain(load_model(path)) == {"act": None, "no_double_slash": None}
+    _agrees(path, tmp_path / "tlc")
+
+
 @pytest.mark.parametrize(
     ("call", "reason"),
     [
-        ("quote(text)", "in urllib.parse.quote: tla-py can't translate the method .encode"),
-        ("normpath(text)", "_path_normpath is implemented in C"),
+        ("quote(text)", "in urllib.parse.quote_from_bytes: tla-py can't translate isinstance against bytearray"),
     ],
 )
 def test_explain_names_where_library_code_stops(tmp_path: Path, call: str, reason: str):

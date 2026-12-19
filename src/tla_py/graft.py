@@ -42,6 +42,9 @@ class Grafter:
         return (
             isinstance(value, types.FunctionType)
             and value.__module__ != self.module.__name__
+            # asyncio.sleep and the rest of the event loop are scheduling, which the async lowering models.
+            and not inspect.iscoroutinefunction(value)
+            and not (value.__module__ or "").startswith("asyncio")
             and not self.is_modeled(value)
         )
 

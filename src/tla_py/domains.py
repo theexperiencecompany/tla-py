@@ -44,8 +44,9 @@ SEQUENCE_ORIGINS = (
 MAPPING_ORIGINS = (collections.abc.Mapping, collections.abc.MutableMapping)
 SET_ORIGINS = (collections.abc.Set, collections.abc.MutableSet)
 MAX_LENGTH = 3
-# No one type's list may grow past this; the same number caps an action's argument lists.
-MAX_VALUES = 1_000_000
+# No one type's list may grow past this; the same number caps an action's argument lists. A check calls
+# every argument list from every state, so more than this many is a search no run finishes.
+MAX_VALUES = 10_000
 SCALAR_CANDIDATES = (None, False, True, *NUMBERS, *FLOATS, *STRINGS, *BYTES, *DATETIMES, *DATES, *UUIDS, *PATHS)
 CONSTRAINT_NAMES = ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern")
 

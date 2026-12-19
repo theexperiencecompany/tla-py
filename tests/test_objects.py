@@ -376,3 +376,28 @@ def test_a_container_method_whose_argument_changes_the_receiver_path_is_refused(
     )
     with pytest.raises(TranslationError, match=r"arguments of \.append"):
         translate(model, **SETTINGS)
+
+
+def test_a_function_with_too_many_argument_lists_names_its_widest_parameter(tmp_path: Path):
+    model = load_model(
+        _write(tmp_path, "wide_args", "def step(flags: list[bool], counts: list[int], on: bool) -> None:\n    pass\n")
+    )
+    assert dict(model.skipped)["step"] == (
+        "its parameters make 12,000 argument lists, over the 10,000 limit; "
+        "its widest parameter is counts with 400 values"
+    )
+
+
+def test_a_set_of_objects_reached_after_a_step_is_a_reported_limit(tmp_path: Path, capsys):
+    """Review: fingerprinting a successor that holds a set of objects crashed the checker."""
+    source = _write(
+        tmp_path,
+        "object_set",
+        "class Key:\n    pass\n\n\nkeys = set()\n\n\ndef add() -> None:\n    if not keys:\n        keys.add(Key())\n",
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("sys.argv", ["tla-py", "--engine", "python", str(source)])
+        with pytest.raises(SystemExit) as exited:
+            main()
+    assert exited.value.code == 3
+    assert "a set of objects, whose order is hash order, in the state add() reaches" in capsys.readouterr().out

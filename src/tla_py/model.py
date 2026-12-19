@@ -382,7 +382,11 @@ def _parameter_domains(
         domains.append(tuple(values))
     count = math.prod(len(domain) for domain in domains)
     if count > MAX_VALUES:
-        raise UnlistableTypeError(f"its parameters make {count:,} argument lists, over the {MAX_VALUES:,} limit")
+        widest = max(range(len(domains)), key=lambda index: len(domains[index]))
+        raise UnlistableTypeError(
+            f"its parameters make {count:,} argument lists, over the {MAX_VALUES:,} limit; "
+            f"its widest parameter is {list(parameters)[widest]} with {len(domains[widest]):,} values"
+        )
     return domains
 
 

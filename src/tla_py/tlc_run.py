@@ -3,12 +3,14 @@
 import math
 import os
 import queue
+import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
 from tla_py.tlc_jar import find_jar
+from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
 from tla_py.translate import MODULE_NAME
 
 WORKERS_ENVIRONMENT_VARIABLE = "TLA_PY_WORKERS"
@@ -29,6 +31,19 @@ class TlcLaunchError(Exception):
     """TLC's process could not be started or read."""
 
 
+def find_java() -> str:
+    """The java on PATH, which TLC runs on."""
+    java = shutil.which("java")
+    if java is None:
+        raise TlcLaunchError("java is not on PATH; TLC needs Java 11 or later")
+    return java
+
+
+def tlc_command(java: str, *arguments: str) -> list[str]:
+    """Run TLC from the pinned jar with these arguments."""
+    return [java, "-XX:+UseParallelGC", "-cp", str(find_jar()), "tlc2.TLC", *arguments]
+
+
 def search_workers() -> int:
     """TLC worker threads for the raced search: TLA_PY_WORKERS, else the idle cores up to MAX_WORKERS.
 
@@ -44,7 +59,9 @@ def search_workers() -> int:
     return max(1, min(idle, MAX_WORKERS))
 
 
-def search(java: str, directory: Path) -> tuple[str, dict[str, float]]:
+def search(
+    java: str, directory: Path, settings: ModelTlcSettings = DEFAULT_TLC_SETTINGS
+) -> tuple[str, dict[str, float]]:
     """Run TLC on directory's module; return its output and the seconds each phase took.
 
     One worker searches breadth-first, so its counterexample is a shortest one and its state count
@@ -52,13 +69,18 @@ def search(java: str, directory: Path) -> tuple[str, dict[str, float]]:
     first. Both run at once: a pass from the parallel run is the answer, anything else is the
     single worker's. The parallel run starts only once the single one has run RACE_AFTER_SECONDS.
     """
-    workers = search_workers()
-    single = _Run(_command(java, directory, 1))
+    arguments = list(settings.arguments)
+    if settings.is_single_run:
+        # Only a simulation may spread over workers: a search's verdict must come from one breadth-first worker.
+        workers = (settings.workers or 1) if settings.is_simulation else 1
+        return _Run(_command(java, directory, workers) + arguments).wait()
+    workers = settings.workers or search_workers()
+    single = _Run(_command(java, directory, 1) + arguments)
     finished: queue.Queue[_Run] = queue.Queue()
     single.notify(finished)
     if workers == 1 or _exits_within(finished, RACE_AFTER_SECONDS):
         return single.wait()
-    parallel = _Run(_command(java, directory, workers))
+    parallel = _Run(_command(java, directory, workers) + arguments)
     parallel.notify(finished)
     first = finished.get()
     if first is parallel and PASSED_LINE in parallel.output():
@@ -77,12 +99,8 @@ def _exits_within(finished: "queue.Queue[_Run]", seconds: float) -> bool:
 
 
 def _command(java: str, directory: Path, workers: int) -> list[str]:
-    return [
+    return tlc_command(
         java,
-        "-XX:+UseParallelGC",
-        "-cp",
-        str(find_jar()),
-        "tlc2.TLC",
         "-nowarning",
         "-workers",
         str(workers),
@@ -90,7 +108,7 @@ def _command(java: str, directory: Path, workers: int) -> list[str]:
         "-metadir",
         str(directory / f"states-{workers}"),
         str(directory / f"{MODULE_NAME}.tla"),
-    ]
+    )
 
 
 class _Run:

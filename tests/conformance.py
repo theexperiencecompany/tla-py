@@ -20,9 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.model import load_model
-from tla_py.tlc import write_runtime
 from tla_py.tlc_jar import find_jar
-from tla_py.translate import TranslationError, _Translator, to_tla
+from tla_py.translate import TranslationError, _Translator, runtime_modules, to_tla
 
 CHUNK = 400
 # The modules a case may use, imported by the probe module and given to eval alike.
@@ -119,7 +118,8 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
         *translator.definitions,
         *(code for function in functions for code in function.code if code.startswith("F_")),
     ]
-    write_runtime(workdir)
+    for name, text in runtime_modules().items():
+        (workdir / f"{name}.tla").write_text(text)
     (workdir / "Probes.cfg").write_text("\n")
     while checks:
         output = _tlc(workdir, "\n".join([*header, *checks.values(), "===="]) + "\n")

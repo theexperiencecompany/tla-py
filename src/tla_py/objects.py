@@ -18,7 +18,7 @@ import dataclasses
 import enum
 import inspect
 import types
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 from tla_py.encode import to_tla
@@ -382,7 +382,7 @@ class Decoder:
             return built[int(value["id"]) - 1]  # type: ignore[call-overload]
 
         for instance, entry in zip(built, heap, strict=True):
-            fields = entry["f"] if isinstance(entry["f"], dict) else {}  # type: ignore[index]
+            fields = entry["f"] if isinstance(entry["f"], Mapping) else {}  # type: ignore[index]
             attributes = vars(instance)
             attributes.clear()
             for name, value in fields.items():

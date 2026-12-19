@@ -69,6 +69,11 @@ class ObjectTranslation:
             for name, method in self.classes.methods_named(node.attr).items()
             if method.kind is MethodKind.PROPERTY
         }
+        if properties and all(method.node is None for method in properties.values()):
+            self.run_time_stops.append(
+                f"the library property .{node.attr} of {', '.join(sorted(properties))} is not translated, so reading "
+                f"it stops the check (line {node.lineno})"
+            )
         heap = self._heap(env)
         receiver = self._expr(node.value, function, env, renames)
         if not properties:
@@ -207,6 +212,12 @@ class ObjectTranslation:
         invoke: Callable[[Method, list[str]], str],
     ) -> str:
         """CASE over the receiver's class: each class's own method, AttributeError for the rest."""
+        if candidates and all(method.node is None for method in candidates.values()):
+            owners = ", ".join(sorted(candidates))
+            self.run_time_stops.append(
+                f"the library method .{call.func.attr} of {owners} is not translated, so the call stops the check "  # type: ignore[attr-defined]
+                f"when it runs (line {call.lineno})"
+            )
         arms = []
         for owner, method in candidates.items():
             if method.node is None:

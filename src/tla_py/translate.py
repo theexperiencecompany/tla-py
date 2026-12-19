@@ -160,7 +160,8 @@ def explain(model: Model) -> dict[str, str | None]:
         except TranslationError as error:
             reasons[name] = str(error)
         else:
-            reasons[name] = None
+            # Translated, but a call it certainly makes stops at run time: not checkable end to end.
+            reasons[name] = translator.run_time_stops[0] if translator.run_time_stops else None
     return reasons
 
 
@@ -199,6 +200,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
         self.library_receivers: set[str] = set()
+        # Calls translated as a stop at run time on every path through them (a library method's code).
+        self.run_time_stops: list[str] = []
         self.classes = classes or Classes(model.module, self.tree, _model_values(model), set(self.exceptions))
         if self.classes.is_used:
             if HEAP in self.state:

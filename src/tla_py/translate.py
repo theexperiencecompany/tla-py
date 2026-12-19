@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from tla_py.domains import list_values
 from tla_py.errors import TranslationError
+from tla_py.library import float_literal, string_literal
 from tla_py.library_calls import LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Model
@@ -46,6 +47,7 @@ BINARY_OPERATORS: dict[type[ast.operator], str] = {
     ast.Sub: "Sub",
     ast.Mult: "Mul",
     ast.FloorDiv: "Div",
+    ast.Div: "TrueDiv",
     ast.Mod: "Mod",
     ast.BitOr: "BitOr",
     ast.BitAnd: "BitAnd",
@@ -123,7 +125,9 @@ def to_tla(value: object) -> str:
     if isinstance(value, int):
         return f"PyInt({value})"
     if isinstance(value, str):
-        return f"PyStr({_string_literal(value)})"
+        return f"PyStr({string_literal(value)})"
+    if isinstance(value, float):
+        return float_literal(value)
     if isinstance(value, list | tuple):
         kind = "PyList" if isinstance(value, list) else "PyTuple"
         return f"{kind}(<<{', '.join(to_tla(item) for item in value)}>>)"
@@ -152,12 +156,6 @@ def explain(model: Model) -> dict[str, str | None]:
         else:
             reasons[name] = None
     return reasons
-
-
-def _string_literal(text: str) -> str:
-    if not all(32 <= ord(char) < 127 for char in text):
-        raise TranslationError(f"tla-py translates only printable ASCII strings, not {text!r}")
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def translate(

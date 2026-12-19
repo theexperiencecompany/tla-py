@@ -31,17 +31,42 @@ SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE x.t
 IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
+FloorDiv(x, y) == IF y > 0 THEN x \div y ELSE (-x) \div (-y)
+
+(* Floats. A float is the dyadic rational n / 2^k, normalized (n odd or k = 0). Every value TLC's    *)
+(* integers can spell this way is an IEEE double exactly, and so is every sum, difference and       *)
+(* product of two of them (TLC stops on overflow), so arithmetic on them is exact. A quotient that   *)
+(* isn't dyadic would round, and -0.0 would print differently: both are gaps, never guesses.        *)
+IsReal(x) == IsNum(x) \/ x.t = "float"
+RECURSIVE P2(_)
+P2(k) == IF k = 0 THEN 1 ELSE 2 * P2(k - 1)
+RECURSIVE Norm(_, _)
+Norm(n, k) == IF k > 0 /\ n % 2 = 0 THEN Norm(n \div 2, k - 1) ELSE [t |-> "float", n |-> n, k |-> k]
+Rat(x) == IF x.t = "float" THEN [n |-> x.n, k |-> x.k] ELSE [n |-> Num(x), k |-> 0]
+(* a and b as numerators over the larger of their denominators. *)
+Common(a, b) ==
+  LET ra == Rat(a) rb == Rat(b) k == IF ra.k > rb.k THEN ra.k ELSE rb.k IN
+  [a |-> ra.n * P2(k - ra.k), b |-> rb.n * P2(k - rb.k), k |-> k]
+RealCmp(a, b) == LET c == Common(a, b) IN IF c.a < c.b THEN -1 ELSE IF c.a = c.b THEN 0 ELSE 1
+NegZero == Gap("-0.0, which prints differently from 0.0")
+(* n / d rounded: to the nearest int, halves to even. *)
+RoundHalfEven(n, d) ==
+  LET q == FloorDiv(n, d) r == n - q * d IN
+  IF 2 * r > d THEN q + 1 ELSE IF 2 * r < d THEN q ELSE q + (q % 2)
 
 ----------------------------------------------------------------------------
-(* Strings. Every str a model holds is printable ASCII: literals must be,   *)
-(* and no operation makes another character, so these tables are exact.   *)
+(* Strings. Every str a model holds is printable ASCII or one of the       *)
+(* whitespace characters below: literals must be, and no operation makes   *)
+(* another character, so these tables are exact.                           *)
 
 Ascii == " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 Ch(s, i) == SubSeq(s, i, i)
 Rest(s) == SubSeq(s, 2, Len(s))
-(* ord(c) for each printable character. *)
-OrdTab == [c \in {Ch(Ascii, i) : i \in 1..95} |-> 31 + CHOOSE i \in 1..95 : Ch(Ascii, i) = c]
-CharOf(n) == Ch(Ascii, n - 31)
+Controls == [c \in {"\t", "\n", "\f", "\r"} |-> CASE c = "\t" -> 9 [] c = "\n" -> 10 [] c = "\f" -> 12 [] OTHER -> 13]
+(* ord(c) for each character a str may hold. *)
+OrdTab == [c \in {Ch(Ascii, i) : i \in 1..95} \cup DOMAIN Controls |->
+             IF c \in DOMAIN Controls THEN Controls[c] ELSE 31 + CHOOSE i \in 1..95 : Ch(Ascii, i) = c]
+CharOf(n) == IF n < 32 THEN CHOOSE c \in DOMAIN Controls : Controls[c] = n ELSE Ch(Ascii, n - 31)
 
 RECURSIVE StrLt(_, _)
 StrLt(a, b) ==
@@ -58,13 +83,28 @@ SetMax(S) == CHOOSE i \in S : \A j \in S : i >= j
 Find(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMin(h) + 1
 RFind(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMax(h) + 1
 
+ReprEscapes == [c \in DOMAIN Controls |-> CASE c = "\t" -> "\\t" [] c = "\n" -> "\\n" [] c = "\f" -> "\\x0c" [] OTHER -> "\\r"]
 RECURSIVE EscapeStr(_, _)
-(* repr's escaping of a printable ASCII string quoted with q. *)
+(* repr's escaping of a string quoted with q. *)
 EscapeStr(s, q) ==
   IF s = "" THEN ""
-  ELSE (IF Ch(s, 1) = "\\" THEN "\\\\" ELSE IF Ch(s, 1) = q THEN "\\" \o q ELSE Ch(s, 1)) \o EscapeStr(Rest(s), q)
+  ELSE LET c == Ch(s, 1) IN
+       (CASE c = "\\" -> "\\\\" [] c = q -> "\\" \o q [] c \in DOMAIN Controls -> ReprEscapes[c] [] OTHER -> c) \o EscapeStr(Rest(s), q)
 StrRepr(s) ==
   IF Find(s, "'") > 0 /\ Find(s, "\"") = 0 THEN "\"" \o EscapeStr(s, "\"") \o "\"" ELSE "'" \o EscapeStr(s, "'") \o "'"
+
+RECURSIVE P5(_), Zeros(_)
+P5(k) == IF k = 0 THEN 1 ELSE 5 * P5(k - 1)
+Zeros(n) == IF n <= 0 THEN "" ELSE "0" \o Zeros(n - 1)
+(* Is repr(x) the exact decimal of x? When x has at most 13 binary places and its digits fit TLC's ints. *)
+FloatShowable(x) == x.k = 0 \/ (x.k <= 13 /\ (IF x.n < 0 THEN -x.n ELSE x.n) <= 2147483647 \div P5(x.k))
+(* repr of a float FloatShowable allows: every digit of n / 2^k = n * 5^k / 10^k. *)
+FloatText(x) ==
+  IF x.k = 0 THEN ToString(x.n) \o ".0"
+  ELSE LET m == IF x.n < 0 THEN -x.n ELSE x.n
+           digits == ToString(m * P5(x.k))
+           padded == Zeros(x.k + 1 - Len(digits)) \o digits
+       IN (IF x.n < 0 THEN "-" ELSE "") \o SubSeq(padded, 1, Len(padded) - x.k) \o "." \o SubSeq(padded, Len(padded) - x.k + 1, Len(padded))
 
 RECURSIVE Join(_)
 Join(s) == IF s = <<>> THEN "" ELSE IF Len(s) = 1 THEN Head(s) ELSE Head(s) \o ", " \o Join(Tail(s))
@@ -75,6 +115,7 @@ Repr(x) ==
     [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
     [] x.t = "none" -> "None"
     [] x.t = "str" -> StrRepr(x.v)
+    [] x.t = "float" -> FloatText(x)
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
@@ -88,6 +129,7 @@ Eq(a, b) ==
   IF a.t = "str" THEN b.t = "str" /\ a.v = b.v
   ELSE IF a.t = "int" /\ b.t = "int" THEN a.v = b.v
   ELSE IF IsNum(a) /\ IsNum(b) THEN Num(a) = Num(b)
+  ELSE IF IsReal(a) /\ IsReal(b) THEN RealCmp(a, b) = 0
   ELSE IF a.t \in {"set", "frozenset"} /\ b.t \in {"set", "frozenset"}
     THEN (\A x \in a.v : \E y \in b.v : Eq(x, y)) /\ (\A y \in b.v : \E x \in a.v : Eq(x, y))
   ELSE IF a.t # b.t THEN FALSE
@@ -102,7 +144,7 @@ Eq(a, b) ==
 
 RECURSIVE Hashable(_)
 Hashable(x) ==
-  \/ x.t = "str" \/ x.t = "int" \/ x.t = "bool" \/ x.t = "none" \/ x.t = "frozenset" \/ x.t = "range"
+  \/ x.t = "str" \/ x.t = "int" \/ x.t = "bool" \/ x.t = "none" \/ x.t = "frozenset" \/ x.t = "range" \/ x.t = "float"
   \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
 
 Unhashable(x) == Err("TypeError", "unhashable type: '" \o TypeName(x) \o "'")
@@ -113,8 +155,8 @@ KeyIndex(ks, key) ==
     THEN IF \E i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v
          THEN CHOOSE i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v ELSE 0
   ELSE IF key.t = "int"
-    THEN IF \E i \in 1..Len(ks) : IsNum(ks[i]) /\ Num(ks[i]) = key.v
-         THEN CHOOSE i \in 1..Len(ks) : IsNum(ks[i]) /\ Num(ks[i]) = key.v ELSE 0
+    THEN IF \E i \in 1..Len(ks) : IsReal(ks[i]) /\ Rat(ks[i]) = [n |-> key.v, k |-> 0]
+         THEN CHOOSE i \in 1..Len(ks) : IsReal(ks[i]) /\ Rat(ks[i]) = [n |-> key.v, k |-> 0] ELSE 0
   ELSE IF \E i \in 1..Len(ks) : Eq(ks[i], key) THEN CHOOSE i \in 1..Len(ks) : Eq(ks[i], key) ELSE 0
 
 SetHas(s, x) == \E y \in s : Eq(y, x)
@@ -122,6 +164,7 @@ SetHas(s, x) == \E y \in s : Eq(y, x)
 Truthy(x) ==
   CASE x.t = "bool" -> x.v
     [] x.t = "int" -> x.v # 0
+    [] x.t = "float" -> x.n # 0
     [] x.t = "none" -> FALSE
     [] x.t = "str" -> x.v # ""
     [] x.t \in SeqKinds -> x.v # <<>>
@@ -148,7 +191,6 @@ Repeat(s, n) == IF n <= 0 THEN <<>> ELSE s \o Repeat(s, n - 1)
 RECURSIVE RepeatStr(_, _)
 RepeatStr(s, n) == IF n <= 0 THEN "" ELSE s \o RepeatStr(s, n - 1)
 
-FloorDiv(x, y) == IF y > 0 THEN x \div y ELSE (-x) \div (-y)
 
 SetMinus(a, b) == {x \in a : ~SetHas(b, x)}
 SetUnion(a, b) == a \cup SetMinus(b, a)
@@ -176,22 +218,25 @@ IntXor(a, b) ==
     [] a < 0 -> -BitsXor(-a - 1, b) - 1
     [] OTHER -> -BitsXor(a, -b - 1) - 1
 
-RECURSIVE Power2(_)
-Power2(n) == IF n = 0 THEN 1 ELSE 2 * Power2(n - 1)
 
 Add(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) + Num(b))
+  ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a + c.b, c.k)
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
   ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN [a EXCEPT !.v = a.v \o b.v]
   ELSE BinTypeError("+", a, b)
 
 Sub(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) - Num(b))
+  ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a - c.b, c.k)
   ELSE IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetMinus(a.v, b.v)]
   ELSE BinTypeError("-", a, b)
 
 Mul(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) * Num(b))
+  ELSE IF IsReal(a) /\ IsReal(b)
+    THEN LET ra == Rat(a) rb == Rat(b) IN
+         IF ra.n * rb.n = 0 /\ (ra.n < 0 \/ rb.n < 0) THEN NegZero ELSE Norm(ra.n * rb.n, ra.k + rb.k)
   ELSE IF a.t \in {"list", "tuple"} /\ IsNum(b) THEN [a EXCEPT !.v = Repeat(a.v, Num(b))]
   ELSE IF IsNum(a) /\ b.t \in {"list", "tuple"} THEN [b EXCEPT !.v = Repeat(b.v, Num(a))]
   ELSE IF a.t = "str" /\ IsNum(b) THEN PyStr(RepeatStr(a.v, Num(b)))
@@ -202,12 +247,40 @@ Div(a, b) ==
   IF IsNum(a) /\ IsNum(b)
     THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
          ELSE PyInt(FloorDiv(Num(a), Num(b)))
+  ELSE IF IsReal(a) /\ IsReal(b)
+    THEN IF Rat(b).n = 0 THEN Err("ZeroDivisionError", "float floor division by zero")
+         ELSE LET c == Common(a, b) IN
+              IF FloorDiv(c.a, c.b) = 0 /\ (c.a < 0 \/ c.b < 0) /\ ~(c.a < 0 /\ c.b < 0) THEN NegZero
+              ELSE Norm(FloorDiv(c.a, c.b), 0)
   ELSE BinTypeError("//", a, b)
+
+RECURSIVE GcdOf(_, _)
+GcdOf(a, b) == IF b = 0 THEN a ELSE GcdOf(b, a % b)
+RECURSIVE Log2(_)
+(* k with 2^k = n, or -1 when n isn't a power of two. *)
+Log2(n) == IF n = 1 THEN 0 ELSE IF n % 2 = 1 THEN -1 ELSE LET l == Log2(n \div 2) IN IF l < 0 THEN -1 ELSE l + 1
+
+(* a / b: a float, exact when the quotient is dyadic. *)
+TrueDiv(a, b) ==
+  IF ~(IsReal(a) /\ IsReal(b)) THEN BinTypeError("/", a, b)
+  ELSE IF Rat(b).n = 0 THEN Err("ZeroDivisionError", IF IsNum(a) /\ IsNum(b) THEN "division by zero" ELSE "float division by zero")
+  ELSE LET c == Common(a, b)
+           p == IF c.b < 0 THEN -c.a ELSE c.a
+           q == IF c.b < 0 THEN -c.b ELSE c.b
+           g == GcdOf(IF p < 0 THEN -p ELSE p, q)
+           k == Log2(q \div g)
+       IN IF p = 0 /\ c.b < 0 THEN NegZero
+          ELSE IF k < 0 THEN Gap("a quotient that isn't exactly a float tla-py can hold")
+          ELSE Norm(p \div g, k)
 
 Mod(a, b) ==
   IF IsNum(a) /\ IsNum(b)
     THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer modulo by zero")
          ELSE PyInt(Num(a) - Num(b) * FloorDiv(Num(a), Num(b)))
+  ELSE IF IsReal(a) /\ IsReal(b)
+    THEN IF Rat(b).n = 0 THEN Err("ZeroDivisionError", "float modulo by zero")
+         ELSE LET c == Common(a, b) r == c.a - c.b * FloorDiv(c.a, c.b) IN
+              IF r = 0 /\ c.b < 0 THEN NegZero ELSE Norm(r, c.k)
   ELSE IF a.t = "str" THEN Gap("% string formatting")
   ELSE BinTypeError("%", a, b)
 
@@ -233,19 +306,19 @@ BitXor(a, b) ==
 LShift(a, b) ==
   IF ~(IsNum(a) /\ IsNum(b)) THEN BinTypeError("<<", a, b)
   ELSE IF Num(b) < 0 THEN Err("ValueError", "negative shift count")
-  ELSE PyInt(Num(a) * Power2(Num(b)))
+  ELSE PyInt(Num(a) * P2(Num(b)))
 
 RShift(a, b) ==
   IF ~(IsNum(a) /\ IsNum(b)) THEN BinTypeError(">>", a, b)
   ELSE IF Num(b) < 0 THEN Err("ValueError", "negative shift count")
-  ELSE PyInt(FloorDiv(Num(a), Power2(Num(b))))
+  ELSE PyInt(FloorDiv(Num(a), P2(Num(b))))
 
 Invert(a) == IF IsNum(a) THEN PyInt(-Num(a) - 1) ELSE Err("TypeError", "bad operand type for unary ~: '" \o TypeName(a) \o "'")
 
-Neg(a) == IF IsNum(a) THEN PyInt(-Num(a)) ELSE Err("TypeError", "bad operand type for unary -: '" \o TypeName(a) \o "'")
-Pos(a) == IF IsNum(a) THEN PyInt(Num(a)) ELSE Err("TypeError", "bad operand type for unary +: '" \o TypeName(a) \o "'")
+Neg(a) == IF IsNum(a) THEN PyInt(-Num(a)) ELSE IF a.t = "float" THEN (IF a.n = 0 THEN NegZero ELSE [a EXCEPT !.n = -a.n]) ELSE Err("TypeError", "bad operand type for unary -: '" \o TypeName(a) \o "'")
+Pos(a) == IF IsNum(a) THEN PyInt(Num(a)) ELSE IF a.t = "float" THEN a ELSE Err("TypeError", "bad operand type for unary +: '" \o TypeName(a) \o "'")
 Not(a) == PyBool(~Truthy(a))
-Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE Err("TypeError", "bad operand type for abs(): '" \o TypeName(a) \o "'")
+Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE IF a.t = "float" THEN [a EXCEPT !.n = IF a.n < 0 THEN -a.n ELSE a.n] ELSE Err("TypeError", "bad operand type for abs(): '" \o TypeName(a) \o "'")
 
 ----------------------------------------------------------------------------
 (* Comparison                                                              *)
@@ -264,6 +337,7 @@ RECURSIVE Order(_, _, _)
 (* a op b for op in <, <=, >, >=. Sequences compare at their first unequal item, with the same op. *)
 Order(op, a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyBool(CmpInt(op, Num(a), Num(b)))
+  ELSE IF IsReal(a) /\ IsReal(b) THEN PyBool(CmpInt(op, RealCmp(a, b), 0))
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyBool(CmpStr(op, a.v, b.v))
   ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"}
     THEN LET n == IF Len(a.v) < Len(b.v) THEN Len(a.v) ELSE Len(b.v)

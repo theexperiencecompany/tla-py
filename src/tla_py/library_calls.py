@@ -29,6 +29,7 @@ from tla_py.library import (
     metric_kind,
     no_effect_methods,
     signature,
+    string_literal,
 )
 
 if TYPE_CHECKING:
@@ -44,6 +45,7 @@ ISINSTANCE_KINDS: dict[object, tuple[str, ...]] = {
     builtins.dict: ("dict",),
     builtins.set: ("set",),
     builtins.frozenset: ("frozenset",),
+    builtins.float: ("float",),
     type(None): ("none",),
 }
 # Calls that make a one-pass iterator: translated only where they are consumed at once.
@@ -52,7 +54,8 @@ ITERATORS = {builtins.enumerate, builtins.zip, builtins.reversed}
 CONSUMERS = {"list", "tuple", "set", "frozenset", "sorted", "sum", "min", "max", "any", "all", "dict"}
 # Python's standard format spec; tla-py translates the parts an int or a str uses, without a precision.
 FORMAT_SPEC = re.compile(
-    r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[-+ ])?(?P<zero>0)?(?P<width>\d+)?(?P<grouping>[,_])?(?P<type>[ds]?)"
+    r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[-+ ])?(?P<zero>0)?(?P<width>\d+)?(?P<grouping>[,_])?"
+    r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%]?)"
 )
 IDENTITY = "LAMBDA x: x"
 SORTED = signature("iterable, /, *, key=, reverse=", "", functions="key")
@@ -475,7 +478,7 @@ class LibraryCalls:
             parts = []
             for literal, key, conversion, spec in plan:
                 if literal:
-                    parts.append(f"PyStr({_tla_string(literal)})")
+                    parts.append(f"PyStr({string_literal(literal)})")
                 if key is None:
                     continue
                 if isinstance(key, int):
@@ -488,7 +491,7 @@ class LibraryCalls:
                 elif key in names:
                     value = values[len(node.args) + names.index(key)]
                 else:
-                    parts.append(f'Err("KeyError", {_tla_string(repr(key))})')
+                    parts.append(f'Err("KeyError", {string_literal(repr(key))})')
                     continue
                 parts.append(self._format_field(value, conversion, spec, line))
             return self._strict(
@@ -611,12 +614,9 @@ def _spec_record(match: re.Match[str]) -> str:
     """The parsed fields of a format spec, as the record FormatValue takes."""
     fields = match.groupdict()
     return (
-        f"[fill |-> {_tla_string(fields['fill'] or '')}, align |-> {_tla_string(fields['align'] or '')}, "
-        f"sign |-> {_tla_string(fields['sign'] or '')}, zero |-> {'TRUE' if fields['zero'] else 'FALSE'}, "
-        f"width |-> {int(fields['width'] or 0)}, grouping |-> {_tla_string(fields['grouping'] or '')}, "
-        f"type |-> {_tla_string(fields['type'])}]"
+        f"[fill |-> {string_literal(fields['fill'] or '')}, align |-> {string_literal(fields['align'] or '')}, "
+        f"sign |-> {string_literal(fields['sign'] or '')}, zero |-> {'TRUE' if fields['zero'] else 'FALSE'}, "
+        f"width |-> {int(fields['width'] or 0)}, grouping |-> {string_literal(fields['grouping'] or '')}, "
+        f"precision |-> {int(fields['precision']) if fields['precision'] is not None else -1}, "
+        f"type |-> {string_literal(fields['type'])}]"
     )
-
-
-def _tla_string(text: str) -> str:
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'

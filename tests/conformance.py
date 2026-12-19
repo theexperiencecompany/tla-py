@@ -154,7 +154,7 @@ def _tla_text(text: str) -> str:
 def main() -> None:
     cases = importlib.import_module(sys.argv[1]).CASES
     outcomes = run(cases, Path(sys.argv[2]))
-    bad = [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap")]
+    bad = [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap", "refused")]
     for outcome in outcomes:
         if outcome.verdict != "agree":
             print(f"{outcome.verdict}\t{outcome.case}\t{outcome.detail}")

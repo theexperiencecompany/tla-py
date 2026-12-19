@@ -57,6 +57,27 @@ A rule that returns something other than `True`/`False` is checked differently: 
 
 A pass means nothing broke **for these values**. If your code has an important boundary (a limit of 100, a cap of 3), put it in a `Literal`: `Literal[99, 100, 101]`.
 
+## Built-in and library calls
+
+Your functions can call Python's built-ins and common library functions. tla-py translates each one to TLA+ that does exactly what CPython does, including the exception it raises for a bad argument.
+
+- **Strings:** `strip`, `split`, `join`, `replace`, `startswith`, `find`, `lower`, `format` and the other `str` methods, indexing, slices, `in`, ordering, f-strings with format specs (`f"{n:>5,}"`), `str()`, `repr()`, `int()`.
+- **Lists, dicts and sets:** their methods, slices, `sort` and `sorted` with `key=` and `reverse=`, `min` and `max` with `key=` and `default=`, `dict(...)`, starred unpacking (`first, *rest = items`), and `enumerate`, `zip` and `reversed` where a loop or a call uses them up at once.
+- **Numbers:** `divmod`, `pow`, `round`, bitwise operators, `math.floor`, `math.ceil`, `math.gcd`; `isinstance` against built-in types.
+- **`json.dumps`** of plain data, with `sort_keys` and `separators`.
+- **Logging and metrics:** `logger.info(...)` on a `logging` or `loguru` logger, and Prometheus `Counter`, `Gauge` and `Histogram` calls. They run their arguments and change nothing your checks read, so they are not state.
+
+A call tla-py can't match exactly stops the translation and names the line; one whose result depends on something Python doesn't fix, such as a set's iteration order, stops the check with the reason when it happens.
+
+If your project has its own logging helper, declare which of its methods change nothing a check reads, in `pyproject.toml`:
+
+```toml
+[tool.tla-py.no-effect]
+"myapp.logs.EventLogger" = ["info", "warning", "set"]
+```
+
+Each listed method must return `None`, never raise, and write nothing your functions read. tla-py trusts this declaration; it can't prove it.
+
 ## Tips
 
 - **Use realistic inputs.** If a failure needs an input no real caller sends, it isn't a real bug. `Literal` keeps inputs realistic.

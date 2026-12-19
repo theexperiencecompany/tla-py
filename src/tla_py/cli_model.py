@@ -1,0 +1,196 @@
+"""Check one Python model from the command line: translate it, check it with TLC, cross-check with Python."""
+
+import argparse
+import shlex
+import time
+from pathlib import Path
+
+from tla_py.checker import check, uses_real_code_features
+from tla_py.crosscheck import find_differences
+from tla_py.frame import frame
+from tla_py.model import Model, load_model
+from tla_py.realcode import EnvironmentDeclarationError
+from tla_py.release_cache import ReleaseError
+from tla_py.replay import ScheduleError, replay
+from tla_py.tasks import ReplayDivergedError, SharedStateError, UnkeyableValueError, UnschedulableAwaitError
+from tla_py.tlc import TlcError, TranslationGapError, run_tlc
+from tla_py.tlc_options import TlcOption, TlcOptionError, for_python_model
+from tla_py.translate import TranslationError, translate
+from tla_py.verdict import INITIAL_LABEL, Outcome, Result
+
+EXIT_COMMAND_LINE = 1
+EXIT_UNTRANSLATABLE = 3
+EXIT_DISAGREEMENT = 4
+EXIT_TLC_FAILED = 5
+
+EXIT_CODES = {
+    Outcome.PASSED: 0,
+    Outcome.BOUND: 2,
+    Outcome.DEADLOCK: 11,
+    Outcome.INVARIANT: 12,
+    Outcome.EXCEPTION: 12,
+}
+
+UNCHECKABLE = (
+    SharedStateError,
+    UnschedulableAwaitError,
+    UnkeyableValueError,
+    ReplayDivergedError,
+    EnvironmentDeclarationError,
+)
+
+
+class _Stop(Exception):
+    """The check of this model ends here with an exit code; a run over several files goes on to the next."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
+    """Check one Python model; return its exit code."""
+    try:
+        return _check_model(path.resolve(), options, tlc_options)
+    except _Stop as stop:
+        return stop.code
+
+
+def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
+    try:
+        tlc_settings = for_python_model(tlc_options, should_check_deadlock=options.check_deadlock)
+    except TlcOptionError as error:
+        print(f"tla-py: {error}")
+        return EXIT_COMMAND_LINE
+    model = load_model(path)
+    for name, reason in model.skipped:
+        print(f"tla-py calls no {name}: {reason}")
+    for name, reason in model.untracked:
+        print(f"tla-py tracks no {name} as state: {reason}")
+    if options.frame:
+        print(frame(model, should_check_deadlock=options.check_deadlock), end="")
+    print(
+        f"Checking {path.name}: {len(model.state_names)} state variables, "
+        f"{len(model.actions)} actions, {len(model.properties)} invariants and checks, "
+        f"{len(model.initial_states)} initial states."
+    )
+    started = time.monotonic()
+    settings = {
+        "is_strict_throws": options.strict_throws,
+        "should_check_deadlock": options.check_deadlock,
+        "max_states": options.max_states,
+        "max_tasks": options.max_tasks,
+    }
+    real_code = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
+    if options.replay is not None:
+        return _replay(model, options, real_code, started)
+    engine = options.engine
+    if engine == "tlc" and uses_real_code_features(model):
+        print(
+            "This model declares an environment or max_calls, which TLC's translation doesn't cover: "
+            "checking it by running the Python directly."
+        )
+        engine = "python"
+    if engine == "python" and tlc_options:
+        print("tla-py: TLC's options apply only when TLC checks the model; this one runs on the Python engine")
+        return EXIT_COMMAND_LINE
+    if engine == "python":
+        result = _check_directly(model, {**settings, **real_code})
+        _report(model, result, time.monotonic() - started)
+        return EXIT_CODES[result.outcome]
+    try:
+        # A simulation counts no distinct states, so TLC can't stop it at --max-states; -depth bounds it instead.
+        spec = translate(
+            model, **{**settings, "max_states": None if tlc_settings.is_simulation else options.max_states}
+        )
+        run = run_tlc(
+            model,
+            spec,
+            is_strict_throws=options.strict_throws,
+            workdir=options.emit_tla,
+            max_tasks=options.max_tasks,
+            settings=tlc_settings,
+        )
+    except (TranslationError, TranslationGapError) as error:
+        print(f"tla-py can't check {path.name} with TLC: {error}")
+        print("Run it with --engine python to check it by running the Python directly.")
+        return EXIT_UNTRANSLATABLE
+    except (TlcError, ReleaseError) as error:
+        print(f"tla-py couldn't run TLC: {error}")
+        return EXIT_TLC_FAILED
+    if options.emit_tla:
+        (options.emit_tla / "tlc-output.txt").write_text(run.output)
+    if tlc_settings.is_simulation:
+        print(
+            "Not cross-checked: a simulation samples behaviours, so it can't be compared with the exhaustive "
+            "Python search. A trace it finds is still replayed on the real Python."
+        )
+    elif not options.no_cross_check:
+        differences = find_differences(_check_directly(model, settings), run.result)
+        if differences:
+            print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
+            for difference in differences:
+                print(f"  {difference}")
+            return EXIT_DISAGREEMENT
+    _report(model, run.result, time.monotonic() - started, is_simulation=tlc_settings.is_simulation)
+    return EXIT_CODES[run.result.outcome]
+
+
+def _check_directly(model: Model, settings: dict[str, bool | int]) -> Result:
+    """Run the Python engine; async code it can't schedule or key stops the run like untranslatable code."""
+    try:
+        return check(model, **settings)
+    except UNCHECKABLE as error:
+        print(f"tla-py can't check {model.path.name}: {error}")
+        raise _Stop(EXIT_UNTRANSLATABLE) from error
+
+
+def _replay(model: Model, options: argparse.Namespace, real_code: dict[str, int], started: float) -> int:
+    try:
+        result = replay(
+            model,
+            options.replay,
+            max_tasks=options.max_tasks,
+            is_strict_throws=options.strict_throws,
+            **real_code,
+        )
+    except (*UNCHECKABLE, ScheduleError, ValueError) as error:
+        print(f"tla-py can't replay that schedule on {model.path.name}: {error}")
+        return EXIT_UNTRANSLATABLE
+    print(f"Replayed {len(result.trace) - 1} steps.")
+    _report(model, result, time.monotonic() - started)
+    return EXIT_CODES[result.outcome]
+
+
+def _report(model: Model, result: Result, seconds: float, *, is_simulation: bool = False) -> None:
+    if result.outcome is Outcome.PASSED and is_simulation:
+        print("Simulation found no error. It samples behaviours at random, so this is not a proof.")
+    elif result.outcome is Outcome.PASSED:
+        print("Model checking completed. No error has been found.")
+    else:
+        print(f"Error: {result.message}")
+    if result.trace:
+        print("Error: The behavior up to this point is:")
+        for index, step in enumerate(result.trace, start=1):
+            print(f"State {index}: <{step.label.strip('<>') if step.label == INITIAL_LABEL else step.label}>")
+            for name in model.shown_names if step.state else ():
+                print(f"  {name} = {step.state[name]!r}")
+            for name, value in step.state.items():
+                if name not in model.state_names:
+                    print(f"  {name} = {value!r}")
+            print("  (raised)" if not step.state else "")
+        if result.replay:
+            print(f"Replay it: tla-py {model.path.name} --replay {shlex.quote(result.replay)}")
+    if is_simulation:
+        print(f"{result.generated:,} states generated.")
+    else:
+        print(
+            f"{result.generated:,} states generated, {result.distinct:,} distinct states found, "
+            f"{result.queued:,} states left on queue."
+        )
+    print(f"The depth of the state graph search is {result.depth}. Finished in {seconds:.2f}s.")
+    if result.outcome is Outcome.PASSED and result.silent_actions:
+        print(
+            "These actions never changed state, so their bodies past the guard went unchecked: "
+            + ", ".join(result.silent_actions)
+        )

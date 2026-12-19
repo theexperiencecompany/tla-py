@@ -2,24 +2,25 @@
 
 import asyncio
 import itertools
-import json
 import re
-import shutil
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from importlib import resources
 from pathlib import Path
 
 from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
-from tla_py.tlc_run import PASSED_LINE, search
-from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, STATE, Spec
+from tla_py.tla_values import TlaValueError, read_state
+from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
+from tla_py.tlc_run import PASSED_LINE, TlcLaunchError, find_java, search
+from tla_py.translate import BOUND_INVARIANT, LAST, STATE, Spec
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
 
 STATE_HEADER = re.compile(r"^State (\d+): <(.*)>$")
 COUNTS = re.compile(r"^([\d,]+) states generated, ([\d,]+) distinct states found, ([\d,]+) states left on queue\.$")
 DEPTH = re.compile(r"^The depth of the complete state graph search is (\d+)\.$")
+SIMULATED = re.compile(r"^The number of states generated: ([\d,]+)$")
 INVARIANT = re.compile(r"^Error: Invariant (\S+) is violated")
 ASSERT_MESSAGE = re.compile(r'^"(tla-py-(?:exception|gap)): (.*)"$')
 
@@ -41,26 +42,36 @@ class TlcRun:
 
 
 def run_tlc(
-    model: Model, spec: Spec, *, is_strict_throws: bool, workdir: Path | None = None, max_tasks: int = 2
+    model: Model,
+    spec: Spec,
+    *,
+    is_strict_throws: bool,
+    workdir: Path | None = None,
+    max_tasks: int = 2,
+    settings: ModelTlcSettings = DEFAULT_TLC_SETTINGS,
 ) -> TlcRun:
     """Write the spec next to PyRuntime.tla, run TLC on it and parse the result."""
     directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
     directory.mkdir(parents=True, exist_ok=True)
-    runtime = resources.files("tla_py").joinpath("runtime/PyRuntime.tla")
-    (directory / "PyRuntime.tla").write_text(runtime.read_text())
-    (directory / f"{MODULE_NAME}.tla").write_text(spec.module)
-    (directory / f"{MODULE_NAME}.cfg").write_text(spec.config)
-    java = shutil.which("java")
-    if java is None:
-        raise TlcError("java is not on PATH; TLC needs Java 11 or later")
-    output, phases = search(java, directory)
+    for name, text in spec.modules.items():
+        (directory / f"{name}.tla").write_text(text)
+    (directory / f"{spec.name}.tla").write_text(spec.module)
+    (directory / f"{spec.name}.cfg").write_text(spec.config)
+    try:
+        java = find_java()
+    except TlcLaunchError as error:
+        raise TlcError(str(error)) from error
+    output, phases = search(java, directory, settings)
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
-    return TlcRun(_parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks), output, phases)
+    result = _parse(
+        model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks, is_simulation=settings.is_simulation
+    )
+    return TlcRun(result, output, phases)
 
 
-def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int) -> Result:
+def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int, is_simulation: bool) -> Result:
     lines = output.splitlines()
     generated = distinct = queued = depth = 0
     for line in lines:
@@ -68,8 +79,12 @@ def _parse(model: Model, output: str, *, is_strict_throws: bool, max_tasks: int)
             generated, distinct, queued = (int(group.replace(",", "")) for group in match.groups())
         if match := DEPTH.match(line):
             depth = int(match.group(1))
+        if is_simulation and (match := SIMULATED.match(line)):
+            generated = int(match.group(1).replace(",", ""))
     counts = {"generated": generated, "distinct": distinct, "queued": queued, "depth": depth}
     if any(line.startswith(PASSED_LINE) for line in lines):
+        return Result(Outcome.PASSED, **counts)
+    if is_simulation and not any(line.startswith("Error:") for line in lines) and generated:
         return Result(Outcome.PASSED, **counts)
     entries = _trace_states(model, lines)
     if model.is_async:
@@ -110,9 +125,9 @@ def _verdict(output: str, lines: list[str], reader: "_SyncTrace | _AsyncTrace", 
     raise TlcError("TLC ended without a verdict tla-py knows:\n" + output)
 
 
-def _trace_states(model: Model, lines: list[str]) -> list[tuple[State, dict[str, object] | None]]:
+def _trace_states(model: Model, lines: list[str]) -> list[tuple[State, Mapping[str, object] | None]]:
     """Read every state TLC printed after "The behavior up to this point is", with the call that led to it."""
-    states: list[tuple[State, dict[str, object] | None]] = []
+    states: list[tuple[State, Mapping[str, object] | None]] = []
     block: list[str] | None = None
     for line in [*lines, ""]:
         is_initial_violation = line.startswith("Error: Invariant") and "violated by the initial state" in line
@@ -126,76 +141,23 @@ def _trace_states(model: Model, lines: list[str]) -> list[tuple[State, dict[str,
     return states
 
 
-def _read_state(model: Model, text: str) -> tuple[State, dict[str, object] | None]:
-    tokens = _tokenize(text)
-    values: dict[str, object] = {}
-    position = 0
-    while position < len(tokens):
-        if tokens[position] == "/\\":
-            position += 1
-        name, equals = tokens[position], tokens[position + 1]
-        if equals != "=":
-            raise TlcError(f"can't read TLC's state: {text}")
-        value, position = _parse_value(tokens, position + 2)
-        values[name] = value
+def _read_state(model: Model, text: str) -> tuple[State, Mapping[str, object] | None]:
+    try:
+        values = read_state(text)
+    except TlaValueError as error:
+        raise TlcError(str(error)) from error
     last = values.get(LAST)
-    if last is not None and not isinstance(last, dict):
+    if last is not None and not isinstance(last, Mapping):
         raise TlcError(f"can't read TLC's {LAST}: {last!r}")
     state = values.get(STATE)
-    if not isinstance(state, dict):
+    if not isinstance(state, Mapping):
         raise TlcError(f"can't read TLC's {STATE}: {state!r}")
     return {name: decode(state[f"g_{name}"]) for name in model.state_names}, last
 
 
-TOKEN = re.compile(
-    r'\s*(?:(?P<string>"(?:[^"\\]|\\.)*")|(?P<number>-?\d+)|(?P<word>[A-Za-z_]\w*)|(?P<punct><<|>>|\|->|/\\|[\[\]{},=]))'
-)
-
-
-def _tokenize(text: str) -> list[str]:
-    tokens = []
-    position = 0
-    text = text.rstrip()
-    while position < len(text):
-        match = TOKEN.match(text, position)
-        if match is None:
-            raise TlcError(f"can't read TLC's value at: {text[position : position + 60]}")
-        tokens.append(match.group(match.lastgroup or ""))
-        position = match.end()
-    return tokens
-
-
-def _parse_value(tokens: list[str], position: int) -> tuple[object, int]:
-    lexeme = tokens[position]
-    if lexeme.startswith('"'):
-        return json.loads(lexeme), position + 1
-    if lexeme.lstrip("-").isdigit():
-        return int(lexeme), position + 1
-    if lexeme in ("TRUE", "FALSE"):
-        return lexeme == "TRUE", position + 1
-    closers = {"<<": ">>", "{": "}", "[": "]"}
-    if lexeme not in closers:
-        raise TlcError(f"can't read TLC's value starting with {lexeme}")
-    closer = closers[lexeme]
-    position += 1
-    record: dict[str, object] = {}
-    items: list[object] = []
-    while tokens[position] != closer:
-        if lexeme == "[":
-            field_name = tokens[position]
-            item, position = _parse_value(tokens, position + 2)
-            record[field_name] = item
-        else:
-            item, position = _parse_value(tokens, position)
-            items.append(item)
-        if tokens[position] == ",":
-            position += 1
-    return (record if lexeme == "[" else items), position + 1
-
-
 def decode(value: object) -> object:
     """Turn a tagged PyRuntime value from TLC's JSON back into a Python value."""
-    if not isinstance(value, dict) or "t" not in value:
+    if not isinstance(value, Mapping) or "t" not in value:
         raise TlcError(f"TLC returned a value tla-py didn't encode: {value!r}")
     kind = value["t"]
     items = value.get("v")
@@ -215,7 +177,7 @@ def decode(value: object) -> object:
         return frozenset(decode(item) for item in items)
     if kind == "lock":
         waiters = value["waiters"]
-        if not isinstance(waiters, list):
+        if not isinstance(waiters, tuple):
             raise TlcError(f"TLC returned a lock tla-py didn't encode: {value!r}")
         return LockState(bool(value["locked"]), tuple(int(slot) for slot in waiters), bool(value["woken"]))
     raise TlcError(f"TLC returned a {kind} value, which can't be state")
@@ -311,7 +273,7 @@ class _AsyncTrace:
     def __init__(
         self,
         model: Model,
-        entries: list[tuple[State, dict[str, object] | None]],
+        entries: list[tuple[State, Mapping[str, object] | None]],
         max_tasks: int,
         is_strict_throws: bool,
     ) -> None:
@@ -343,14 +305,14 @@ class _AsyncTrace:
             self.transitions.append(transition)
             self.labelled.append(Step(label, state))
 
-    def _transition(self, last: dict[str, object] | None) -> tuple[Transition, str]:
+    def _transition(self, last: Mapping[str, object] | None) -> tuple[Transition, str]:
         if last is None:
             raise TlcError("TLC printed an async model's state without the call that led to it")
         action = next((action for action in self.model.actions if action.name == last["fn"]), None)
         if action is None:
             raise TlcError(f"TLC named a call to {last['fn']!r}, which is no action")
         arguments_raw = last["args"]
-        if not isinstance(arguments_raw, list):
+        if not isinstance(arguments_raw, tuple):
             raise TlcError(f"can't read TLC's call arguments: {arguments_raw!r}")
         arguments = tuple(decode(argument) for argument in arguments_raw)
         slot = int(last["slot"])  # type: ignore[call-overload]

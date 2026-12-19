@@ -1,39 +1,53 @@
-"""Command line: tla-py model.py."""
+"""Command line: tla-py model.py, tla-py Spec.tla, tla-py tlapm Module.tla."""
 
 import argparse
+import glob
 import json
-import shlex
 import sys
-import time
 from pathlib import Path
 
-from tla_py.checker import check, uses_real_code_features
-from tla_py.crosscheck import find_differences
-from tla_py.model import Model, load_model
-from tla_py.realcode import EnvironmentDeclarationError
-from tla_py.replay import ScheduleError, replay
-from tla_py.tasks import ReplayDivergedError, SharedStateError, UnkeyableValueError, UnschedulableAwaitError
-from tla_py.tlc import TlcError, TranslationGapError, run_tlc
-from tla_py.tlc_jar import TlcJarError
-from tla_py.translate import TranslationError, explain, translate
-from tla_py.verdict import INITIAL_LABEL, Outcome, Result
+from tla_py import cli_model, tlapm
+from tla_py.model import load_model
+from tla_py.release_cache import ReleaseError
+from tla_py.spec import config_shown, resolve_spec, run_spec
+from tla_py.tlc_options import TlcOption, TlcOptionError, split_tlc_options
+from tla_py.tlc_run import TlcLaunchError
+from tla_py.translate import explain
 
-EXIT_UNTRANSLATABLE = 3
-EXIT_DISAGREEMENT = 4
-EXIT_TLC_FAILED = 5
-
-EXIT_CODES = {
-    Outcome.PASSED: 0,
-    Outcome.BOUND: 2,
-    Outcome.DEADLOCK: 11,
-    Outcome.INVARIANT: 12,
-    Outcome.EXCEPTION: 12,
-}
+PYTHON_SUFFIX = ".py"
+GLOB_CHARACTERS = frozenset("*?[")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(prog="tla-py", description="Model check a Python file.")
-    parser.add_argument("files", type=Path, nargs="+", help="a model; --explain takes several")
+def main(argv: list[str] | None = None) -> None:
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["tlapm"]:
+        sys.exit(tlapm.main(arguments[1:]))
+    parser = _parser()
+    try:
+        tlc_options, rest = split_tlc_options(arguments)
+    except TlcOptionError as error:
+        parser.error(str(error))
+    options = parser.parse_args(rest)
+    files = _expand(options.files)
+    if options.explain:
+        for file in files:
+            print(json.dumps({"file": file, **_explain_file(Path(file).resolve())}), flush=True)
+        return
+    codes = []
+    for file in files:
+        if len(files) > 1:
+            print(f"Checking {file}" if file.endswith(PYTHON_SUFFIX) else _spec_header(file, tlc_options), flush=True)
+        codes.append(_check_file(file, options, tlc_options))
+    sys.exit(next((code for code in codes if code != 0), 0))
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tla-py",
+        description="Model check Python files and TLA+ specs; tla-py tlapm Module.tla proves a module.",
+        epilog="TLC's options (-workers, -simulate, -depth, -config, ...) pass through; see the CLI reference.",
+    )
+    parser.add_argument("files", nargs="+", help="Python models (.py) and TLA+ specs (Spec, Spec.tla or Spec.cfg)")
     parser.add_argument("--strict-throws", action="store_true", help="fail on errors the model raises itself too")
     parser.add_argument("--check-deadlock", action="store_true", help="fail on a state where no action changes state")
     parser.add_argument("--max-states", type=int, default=1_000_000, help="stop after this many distinct states")
@@ -58,106 +72,35 @@ def main() -> None:
     )
     parser.add_argument("--emit-tla", type=Path, help="write the TLA+ module, its config and TLC's output here")
     parser.add_argument(
+        "--frame", action="store_true", help="print the outline of a model's TLA+ (variables, actions, rules) first"
+    )
+    parser.add_argument(
         "--explain", action="store_true", help="print, as JSON, which functions tla-py can check and why not; no check"
     )
-    options = parser.parse_args()
+    return parser
 
-    if options.explain:
-        for file in options.files:
-            print(json.dumps({"file": str(file), **_explain_file(file.resolve())}), flush=True)
-        return
-    if len(options.files) != 1:
-        parser.error("checking takes exactly one file; only --explain takes several")
-    path = options.files[0].resolve()
-    model = load_model(path)
-    for name, reason in model.skipped:
-        print(f"tla-py calls no {name}: {reason}")
-    for name, reason in model.untracked:
-        print(f"tla-py tracks no {name} as state: {reason}")
-    print(
-        f"Checking {path.name}: {len(model.state_names)} state variables, "
-        f"{len(model.actions)} actions, {len(model.properties)} invariants and checks, "
-        f"{len(model.initial_states)} initial states."
-    )
-    started = time.monotonic()
-    settings = {
-        "is_strict_throws": options.strict_throws,
-        "should_check_deadlock": options.check_deadlock,
-        "max_states": options.max_states,
-        "max_tasks": options.max_tasks,
-    }
-    real_code = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
-    if options.replay is not None:
-        _replay(model, options, real_code, started)
-    if options.engine == "tlc" and uses_real_code_features(model):
-        print(
-            "This model declares an environment or max_calls, which TLC's translation doesn't cover: "
-            "checking it by running the Python directly."
-        )
-        options.engine = "python"
-    settings = {**settings, **real_code} if options.engine == "python" else settings
-    if options.engine == "python":
-        result = _check_directly(model, settings)
-        _report(model, result, time.monotonic() - started)
-        sys.exit(EXIT_CODES[result.outcome])
+
+def _expand(patterns: list[str]) -> list[str]:
+    """Expand a quoted glob into its matches, in sorted order; a pattern that matches nothing stays as given."""
+    files = []
+    for pattern in patterns:
+        matches = sorted(glob.glob(pattern)) if GLOB_CHARACTERS & set(pattern) else []
+        files += matches or [pattern]
+    return files
+
+
+def _spec_header(file: str, tlc_options: list[TlcOption]) -> str:
+    return f"Checking {resolve_spec(file).name} with {config_shown(resolve_spec(file), tlc_options)}"
+
+
+def _check_file(file: str, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
+    if file.endswith(PYTHON_SUFFIX):
+        return cli_model.check_model(Path(file), options, tlc_options)
     try:
-        spec = translate(model, **settings)
-        run = run_tlc(
-            model, spec, is_strict_throws=options.strict_throws, workdir=options.emit_tla, max_tasks=options.max_tasks
-        )
-    except (TranslationError, TranslationGapError) as error:
-        print(f"tla-py can't check {path.name} with TLC: {error}")
-        print("Run it with --engine python to check it by running the Python directly.")
-        sys.exit(EXIT_UNTRANSLATABLE)
-    except (TlcError, TlcJarError) as error:
+        return run_spec(resolve_spec(file), tlc_options)
+    except (TlcLaunchError, ReleaseError) as error:
         print(f"tla-py couldn't run TLC: {error}")
-        sys.exit(EXIT_TLC_FAILED)
-    if options.emit_tla:
-        (options.emit_tla / "tlc-output.txt").write_text(run.output)
-    if not options.no_cross_check:
-        differences = find_differences(_check_directly(model, settings), run.result)
-        if differences:
-            print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
-            for difference in differences:
-                print(f"  {difference}")
-            sys.exit(EXIT_DISAGREEMENT)
-    _report(model, run.result, time.monotonic() - started)
-    sys.exit(EXIT_CODES[run.result.outcome])
-
-
-UNCHECKABLE = (
-    SharedStateError,
-    UnschedulableAwaitError,
-    UnkeyableValueError,
-    ReplayDivergedError,
-    EnvironmentDeclarationError,
-)
-
-
-def _check_directly(model: Model, settings: dict[str, bool | int]) -> Result:
-    """Run the Python engine; async code it can't schedule or key stops the run like untranslatable code."""
-    try:
-        return check(model, **settings)
-    except UNCHECKABLE as error:
-        print(f"tla-py can't check {model.path.name}: {error}")
-        sys.exit(EXIT_UNTRANSLATABLE)
-
-
-def _replay(model: Model, options: argparse.Namespace, real_code: dict[str, int], started: float) -> None:
-    try:
-        result = replay(
-            model,
-            options.replay,
-            max_tasks=options.max_tasks,
-            is_strict_throws=options.strict_throws,
-            **real_code,
-        )
-    except (*UNCHECKABLE, ScheduleError, ValueError) as error:
-        print(f"tla-py can't replay that schedule on {model.path.name}: {error}")
-        sys.exit(EXIT_UNTRANSLATABLE)
-    print(f"Replayed {len(result.trace) - 1} steps.")
-    _report(model, result, time.monotonic() - started)
-    sys.exit(EXIT_CODES[result.outcome])
+        return cli_model.EXIT_TLC_FAILED
 
 
 def _explain_file(path: Path) -> dict[str, object]:
@@ -167,32 +110,3 @@ def _explain_file(path: Path) -> dict[str, object]:
     except Exception as error:
         return {"load_error": f"{type(error).__name__}: {str(error)[:300]}"}
     return {"translates": explain(model), "skipped": dict(model.skipped), "untracked_state": dict(model.untracked)}
-
-
-def _report(model: Model, result: Result, seconds: float) -> None:
-    if result.outcome is Outcome.PASSED:
-        print("Model checking completed. No error has been found.")
-    else:
-        print(f"Error: {result.message}")
-    if result.trace:
-        print("Error: The behavior up to this point is:")
-        for index, step in enumerate(result.trace, start=1):
-            print(f"State {index}: <{step.label.strip('<>') if step.label == INITIAL_LABEL else step.label}>")
-            for name in model.shown_names if step.state else ():
-                print(f"  {name} = {step.state[name]!r}")
-            for name, value in step.state.items():
-                if name not in model.state_names:
-                    print(f"  {name} = {value!r}")
-            print("  (raised)" if not step.state else "")
-        if result.replay:
-            print(f"Replay it: tla-py {model.path.name} --replay {shlex.quote(result.replay)}")
-    print(
-        f"{result.generated:,} states generated, {result.distinct:,} distinct states found, "
-        f"{result.queued:,} states left on queue."
-    )
-    print(f"The depth of the state graph search is {result.depth}. Finished in {seconds:.2f}s.")
-    if result.outcome is Outcome.PASSED and result.silent_actions:
-        print(
-            "These actions never changed state, so their bodies past the guard went unchecked: "
-            + ", ".join(result.silent_actions)
-        )

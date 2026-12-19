@@ -15,6 +15,7 @@ import re
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from importlib import resources
 
 from tla_py.domains import list_values
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
@@ -110,10 +111,18 @@ class TranslationError(Exception):
 
 @dataclass(frozen=True)
 class Spec:
-    """A generated TLA+ module and the TLC configuration that checks it."""
+    """A generated TLA+ module, the TLC configuration that checks it, and the module it extends."""
 
     module: str
     config: str
+    # The model's state variables: each is a field g_<name> of the module's one variable, state.
+    state_names: tuple[str, ...] = ()
+    name: str = MODULE_NAME
+
+    @property
+    def modules(self) -> dict[str, str]:
+        """The other modules TLC needs next to this one, by name."""
+        return {"PyRuntime": resources.files("tla_py").joinpath("runtime/PyRuntime.tla").read_text()}
 
 
 @dataclass
@@ -179,9 +188,9 @@ def _string_literal(text: str) -> str:
 
 
 def translate(
-    model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int, max_tasks: int = 2
+    model: Model, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int | None, max_tasks: int = 2
 ) -> Spec:
-    """Build the TLA+ module and TLC configuration for a loaded model."""
+    """Build the TLA+ module and TLC configuration for a loaded model; max_states None sets no state bound."""
     return _Translator(model).build(
         is_strict_throws=is_strict_throws,
         should_check_deadlock=should_check_deadlock,
@@ -216,7 +225,9 @@ class _Translator:
 
     # ------------------------------------------------------------------ module
 
-    def build(self, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int, max_tasks: int) -> Spec:
+    def build(
+        self, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int | None, max_tasks: int
+    ) -> Spec:
         if self.model.untracked:
             names = ", ".join(name for name, _reason in self.model.untracked)
             raise TranslationError(f"tla-py can't translate state it can't compare: {names}")
@@ -254,7 +265,9 @@ class _Translator:
             lines[-1:] = [lines[-1], f"  /\\ {TASKS} = [s \\in 1..MaxTasks |-> Free]", f"  /\\ {LAST} = NoCall"]
         lines += self._actions(variables)
         invariants = self._invariants(variables, lines)
-        lines.append(f'{BOUND_INVARIANT} == TLCGet("distinct") < {max_states}')
+        bounds = [] if max_states is None else [BOUND_INVARIANT]
+        if max_states is not None:
+            lines.append(f'{BOUND_INVARIANT} == TLCGet("distinct") < {max_states}')
         if is_async:
             lines.append(f"View == <<{STATE}, {TASKS}>>")
         lines.append("====")
@@ -262,10 +275,10 @@ class _Translator:
             "INIT Init",
             "NEXT Next",
             *(["VIEW View"] if is_async else []),
-            *(f"INVARIANT {name}" for name in [*invariants, BOUND_INVARIANT]),
+            *(f"INVARIANT {name}" for name in [*invariants, *bounds]),
             f"CHECK_DEADLOCK {'TRUE' if should_check_deadlock else 'FALSE'}",
         ]
-        return Spec(module="\n".join(lines) + "\n", config="\n".join(config) + "\n")
+        return Spec(module="\n".join(lines) + "\n", config="\n".join(config) + "\n", state_names=tuple(self.state))
 
     def _task_machinery(self, variables: list[str], max_tasks: int) -> list[str]:
         """Frames, outcomes of a block, and the lock operations every task step uses."""

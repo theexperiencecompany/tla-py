@@ -448,7 +448,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
         """A library function tla-py can't translate stops the check when, and only when, a call reaches it:
         code that calls it on one branch translates. --explain names it, as such a stop may be reached."""
         self.run_time_stops.append(reason)
-        operator = f"F_{function.name}(e) == Raise(e, Gap({string_literal(reason)}))"
+        # The reason may quote a non-ASCII literal of the library's; the TLA+ text spells it with escapes.
+        spelled = reason.encode("ascii", "backslashreplace").decode("ascii")
+        operator = f"F_{function.name}(e) == Raise(e, Gap({string_literal(spelled)}))"
         function.code[:] = [operator]
         if f"F_{function.name}(_)" not in self.recursive:
             self.recursive.append(f"F_{function.name}(_)")

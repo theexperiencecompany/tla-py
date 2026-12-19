@@ -119,6 +119,14 @@ class Hoister:
             f"tla-py can't translate {what} (line {getattr(node, 'lineno', '?')}); call it in a statement of its own"
         )
 
+    def _arm(self, value: ast.expr, name: str) -> list[ast.stmt]:
+        """The statements that run one conditional arm and bind its value to name."""
+        statements: list[ast.stmt] = []
+        result = self._expr(value, statements, is_top=True)
+        bound = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=result)
+        statements.append(ast.fix_missing_locations(ast.copy_location(bound, value)))
+        return statements
+
     def _bind(self, value: ast.expr, prelude: list[ast.stmt]) -> ast.Name:
         name = f"{TEMP_PREFIX}{next(self.counter)}"
         line = getattr(value, "lineno", 1)
@@ -132,16 +140,28 @@ class Hoister:
         match node:
             case ast.Call():
                 return self._call(node, prelude, is_top=is_top)
-            case ast.BoolOp(values=[first, *rest]):
-                self._refuse(rest, "the right side of and/or, which runs only sometimes")
-                new = copy.copy(node)
-                new.values = [self._expr(first, prelude, is_top=False), *rest]
-                return new
+            case ast.BoolOp(op=op, values=[first, *rest]):
+                if not any(self._has_effect(value) for value in rest):
+                    new = copy.copy(node)
+                    new.values = [self._expr(first, prelude, is_top=False), *rest]
+                    return new
+                # The right side runs only when the left doesn't decide: an if statement, as Python runs it.
+                result = self._bind(self._expr(first, prelude, is_top=False), prelude)
+                tail = rest[0] if len(rest) == 1 else ast.BoolOp(op=op, values=rest, lineno=rest[0].lineno)
+                decided = result if isinstance(op, ast.And) else ast.UnaryOp(op=ast.Not(), operand=result)
+                branch = ast.If(test=decided, body=self._arm(tail, result.id), orelse=[])
+                prelude.append(ast.fix_missing_locations(ast.copy_location(branch, node)))
+                return ast.copy_location(ast.Name(id=result.id, ctx=ast.Load()), node)
             case ast.IfExp(test=test, body=body, orelse=orelse):
-                self._refuse([body, orelse], "one arm of an if-expression")
                 new = copy.copy(node)
                 new.test = self._expr(test, prelude, is_top=False)
-                return new
+                if not (self._has_effect(body) or self._has_effect(orelse)):
+                    return new
+                # Only the arm the test picks runs: an if statement that binds the arm's value.
+                name = f"{TEMP_PREFIX}{next(self.counter)}"
+                branch = ast.If(test=new.test, body=self._arm(body, name), orelse=self._arm(orelse, name))
+                prelude.append(ast.fix_missing_locations(ast.copy_location(branch, node)))
+                return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), node)
             case ast.Compare(left=left, comparators=[first, *rest]):
                 self._refuse(rest, "a chained comparison, whose later parts run only sometimes")
                 new = copy.copy(node)

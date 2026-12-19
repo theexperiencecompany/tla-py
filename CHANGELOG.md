@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/theexperiencecompany/tla-py/compare/v0.3.0...v0.3.1) (2026-12-19)
+
+
+### Documentation
+
+* finding bugs, the method for scanning a codebase alone or with agents, and its skill ([#18](https://github.com/theexperiencecompany/tla-py/issues/18)) ([1307445](https://github.com/theexperiencecompany/tla-py/commit/130744562d79037d879862c8e1abcffe2d9934ac))
+
 ## [0.3.0](https://github.com/theexperiencecompany/tla-py/compare/v0.2.0...v0.3.0) (2026-12-19)
 
 

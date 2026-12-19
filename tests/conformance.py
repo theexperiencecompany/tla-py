@@ -69,7 +69,7 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
     workdir.mkdir(parents=True, exist_ok=True)
     source = workdir / "probes.py"
     source.write_text(
-        "import json\nimport math\n\n\n"
+        PROBE_IMPORTS
         + "".join(f"def p{index}():\n    return {case}\n\n\n" for index, case in enumerate(cases))
     )
     model = load_model(source)

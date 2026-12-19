@@ -668,16 +668,22 @@ MIsoformat(x, sep, timespec) ==
        ELSE IF c.t # "str" \/ Len(c.v) # 1 THEN Gap("isoformat with this separator")
        ELSE PyStr(IsoText(x, c.v))
 
+(* seconds + us / 10^6 as a float, for us a multiple of 15625 (1/64 s); one past TLC's ints is a gap. *)
+SecondsFloat(seconds, us) ==
+  IF us = 0 THEN Norm(seconds, 0)
+  ELSE IF seconds > 33554431 \/ seconds < -33554431 THEN Gap("a float past TLC's integers")
+  ELSE Norm(seconds * 64 + us \div 15625, 6)
+
 MTotalSeconds(x) ==
   IF x.t # "timedelta" THEN NotDateTime(x, "total_seconds")
   ELSE IF x.us % 15625 # 0 THEN Gap("total_seconds() of a timedelta whose microseconds make an inexact float")
-  ELSE Norm((x.d * 86400 + x.s) * 64 + x.us \div 15625, 6)
+  ELSE SecondsFloat(x.d * 86400 + x.s, x.us)
 
 MTimestamp(x) ==
   IF x.t # "datetime" THEN NotDateTime(x, "timestamp")
   ELSE IF x.tz = "none" THEN Gap("timestamp() of a naive datetime, which depends on the local time zone")
   ELSE IF x.us % 15625 # 0 THEN Gap("timestamp() whose microseconds make an inexact float")
-  ELSE Norm(((x.o - 719163) * 86400 + x.s) * 64 + x.us \div 15625, 6)
+  ELSE SecondsFloat((x.o - 719163) * 86400 + x.s, x.us)
 
 MWeekday(x, iso) ==
   IF x.t # "datetime" THEN NotDateTime(x, IF iso THEN "isoweekday" ELSE "weekday")

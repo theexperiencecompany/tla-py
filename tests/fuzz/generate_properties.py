@@ -38,9 +38,13 @@ def generate_with_properties(seed: int, *, is_async: bool = False) -> str:
     rng = random.Random(seed * 7919 + 17)
     lines = ["import tla_py as tla", *source.split("\n")]
     marked = []
+    is_strong_used = False
     for line in lines:
         if line.startswith(("def act", "async def act")) and rng.random() < 0.7:
-            marked.append(rng.choice(["@tla.fair", "@tla.fair", "@tla.strong_fair"]))
+            # TLC's liveness check grows fast with strongly fair argument lists: one such action at most.
+            is_strong = not is_strong_used and rng.random() < 0.3
+            is_strong_used = is_strong_used or is_strong
+            marked.append("@tla.strong_fair" if is_strong else "@tla.fair")
         marked.append(line)
     lines = marked
     if rng.random() < 0.5:

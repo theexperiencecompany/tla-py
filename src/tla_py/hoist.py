@@ -162,6 +162,11 @@ class Hoister:
                 branch = ast.If(test=new.test, body=self._arm(body, name), orelse=self._arm(orelse, name))
                 prelude.append(ast.fix_missing_locations(ast.copy_location(branch, node)))
                 return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), node)
+            case ast.NamedExpr(target=target, value=value):
+                # (x := f()) binds x, then is x: the binding is a statement of its own, in Python's order.
+                bound = ast.Assign(targets=[target], value=self._expr(value, prelude, is_top=True))
+                prelude.append(ast.fix_missing_locations(ast.copy_location(bound, node)))
+                return ast.copy_location(ast.Name(id=target.id, ctx=ast.Load()), node)
             case ast.Compare(left=left, comparators=[first, *rest]):
                 self._refuse(rest, "a chained comparison, whose later parts run only sometimes")
                 new = copy.copy(node)

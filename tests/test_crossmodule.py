@@ -129,6 +129,89 @@ def test_textwrap_dedent_translates_its_module_patterns_and_the_one_it_builds(tm
     _agrees(path, tmp_path / "tlc")
 
 
+def test_a_class_from_another_module_is_translated_from_its_class_statement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression: a model calling a library class stopped as "a class from another module, not translated yet"."""
+    (tmp_path / "shapes.py").write_text(
+        textwrap.dedent(
+            """
+            SEPARATOR = ","
+
+
+            class Reader:
+                def __init__(self, text):
+                    self.text = text
+                    self.pos = 0
+
+                def at_end(self):
+                    return self.pos >= len(self.text)
+
+
+            class Fields(Reader):
+                def take(self):
+                    start = self.pos
+                    while not self.at_end() and self.text[self.pos] != SEPARATOR:
+                        self.pos += 1
+                    field = self.text[start : self.pos]
+                    self.pos += 1
+                    return field
+
+                def all(self):
+                    out = []
+                    while not self.at_end():
+                        out.append(self.take())
+                    return out
+            """
+        )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        from shapes import Fields
+
+        fields: list[str] = []
+
+
+        def read(text: Literal["a,b", "a,,b", ",", ""]) -> None:
+            global fields
+            fields = Fields(text).all()
+
+
+        def no_empty_field() -> bool:
+            return "" not in fields
+        """,
+    )
+    assert explain(load_model(path)) == {"read": None, "no_empty_field": None}
+    _agrees(path, tmp_path / "tlc")
+
+
+def test_a_library_class_that_subclasses_a_builtin_value_type_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A dict subclass's objects behave as dicts, which tla-py's objects don't: refused, never mistranslated."""
+    (tmp_path / "tables.py").write_text("class Table(dict):\n    def __missing__(self, key):\n        return 0\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from tables import Table
+
+        total = 0
+
+
+        def count() -> None:
+            global total
+            table = Table()
+            total = table["a"]
+        """,
+    )
+    assert "Table subclasses dict, which tla-py doesn't translate" in (explain(load_model(path))["count"] or "")
+
+
 @pytest.mark.parametrize(
     ("call", "reason"),
     [

@@ -781,7 +781,8 @@ MStrftime(x, f) ==
 
 PyTypeName(x) ==
   CASE x.t = "exc" -> PyStr(x.cls)
-    [] x.t \in {"ref", "enum"} ->
+    [] x.t = "ref" -> PyStr(x.cn)
+    [] x.t = "enum" ->
          (* tla-py renames a second class of one name with a trailing _, so such a name may not be Python's. *)
          IF SubSeq(x.cls, Len(x.cls), Len(x.cls)) = "_" THEN Gap("type(x).__name__ of a class named with a trailing _")
          ELSE PyStr(x.cls)

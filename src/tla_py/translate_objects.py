@@ -322,6 +322,9 @@ class ObjectTranslation:
 
     def is_isolated_effect(self: "_Translator", call: ast.Call, receiver: ast.expr) -> bool:
         """True when a call can't change which list, dict or set the receiver expression names."""
+        if isinstance(receiver, ast.Name) and receiver.id not in self.model.state_names:
+            # A call can't rebind a local, and a local changed in place is a fresh value no call can reach.
+            return True
         if isinstance(call.func, ast.Name) and call.func.id in self.function_nodes:
             # A function that writes no name the receiver reads, and changes no object, leaves the receiver be.
             writes = self.model.writes.get(call.func.id, frozenset())

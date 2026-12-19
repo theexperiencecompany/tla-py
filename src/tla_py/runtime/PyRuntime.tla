@@ -32,7 +32,7 @@ Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable refe
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) ==
   CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
-    [] x.t = "tz" -> "datetime.timezone" [] x.t \in {"ref", "enum"} -> x.cls [] OTHER -> x.t
+    [] x.t = "tz" -> "datetime.timezone" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] OTHER -> x.t
 (* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
 IsRef(x) == x.t = "ref"
 (* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
@@ -225,7 +225,7 @@ Repr(x) ==
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
     [] x.t = "enum" -> "<" \o x.cls \o "." \o x.n \o ": " \o Repr(x.v) \o ">"
-    [] x.t = "ref" -> "<" \o x.cls \o " object>"
+    [] x.t = "ref" -> "<" \o x.cn \o " object>"
     [] OTHER -> "<" \o x.t \o ">"
 
 ExcText(x) == IF x.t = "str" THEN x.v ELSE Repr(x)

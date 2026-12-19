@@ -1,5 +1,10 @@
 # Bugs
 
+- [tinycss2](tinycss2-alpha-none.md): tinycss2 rejects the valid CSS Color 4 none keyword for alpha.
+- [tinycss2](tinycss2-color-alpha-equality.md): tinycss2 Color objects compare equal while ignoring alpha, breaking hashing.
+- [pathvalidate](pathvalidate-validate-after-sanitize.md): pathvalidate.sanitize_filepath raises when validate_after_sanitize is used on a path with an empty component.
+- [pyotp](pyotp-invalid-counter.md): pyotp.parse_uri accepts negative and oversized HOTP counters.
+- [pyotp](pyotp-missing-hotp-counter.md): pyotp.parse_uri accepts an HOTP URI without the required counter parameter.
 - [cpython](robotparser-encoded-slash.md): urllib.robotparser decodes percent-encoded slashes when normalizing paths.
 - [cpython](robotparser-url-fragment.md): urllib.robotparser matches robots rules against URL fragments.
 - [python-multipart](python-multipart-strict-final-field.md): python-multipart's strict querystring parser accepts a final field with no equals sign.

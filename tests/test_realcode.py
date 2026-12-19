@@ -196,3 +196,29 @@ def test_wait_for_on_an_environment_call_is_refused(tmp_path: Path):
     )
     with pytest.raises(UnschedulableAwaitError, match="inside an asyncio task"):
         check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
+
+
+def test_opaque_inside_an_action_is_refused(tmp_path: Path):
+    """Regression: tla.opaque() in an action declared a new stand-in on every replay, so replays diverged."""
+    path = tmp_path / "opaque_in_action.py"
+    path.write_text(
+        "import fakeredis\nimport tla_py as tla\n\n"
+        "client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer())\ntla.environment(client)\n\n\n"
+        "class Helper:\n    pass\n\n\n@tla.max_calls(2)\nasync def act() -> None:\n"
+        "    helper = Helper()\n    tla.opaque(helper)\n    await client.set('k', 1)\n"
+    )
+    with pytest.raises(EnvironmentDeclarationError, match="module level"):
+        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
+
+
+def test_clock_functions_imported_by_name_read_the_logical_clock(tmp_path: Path):
+    """Regression: `from time import time` kept the real clock, so two replays stored different stamps."""
+    path = tmp_path / "stamp.py"
+    path.write_text(
+        "from time import monotonic, time\n\nimport fakeredis\nimport tla_py as tla\n\n"
+        "client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer())\ntla.environment(client)\n\n\n"
+        "@tla.max_calls(1)\nasync def stamp() -> None:\n"
+        "    await client.set('stamp', int(time() * 1000) + int(monotonic() * 1000))\n"
+    )
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
+    assert result.outcome is Outcome.PASSED

@@ -30,6 +30,8 @@ EXPECTED: dict[str, tuple[Outcome, str, list[str], int | None]] = {
     "late_trigger": (Outcome.TEMPORAL, "is_even", ["advance()", "advance()", "advance()"], None),
 }
 PASSING = {
+    # eventually P is judged from the first state: holding there, a behaviour that loses P forever still passes.
+    "done_at_start": 2,
     "job_fair": 3,
     "flaky_send_strong": 4,
     "light_repeats": 2,

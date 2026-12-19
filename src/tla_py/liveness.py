@@ -227,8 +227,8 @@ def _counterexample(
 
 
 def _reachable(graph: StateGraph, sources: Iterable[Key], allowed: Callable[[Key], bool]) -> set[Key]:
-    """The allowed states reachable from the allowed sources through allowed states."""
-    found = {key for key in sources if allowed(key)}
+    """The states reachable from the sources, which are allowed, through allowed states."""
+    found = set(sources)
     queue = deque(found)
     while queue:
         key = queue.popleft()

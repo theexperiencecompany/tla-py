@@ -100,6 +100,17 @@ class LibraryCalls:
                 return getattr(owner, node.attr)
         return UNRESOLVED
 
+    def _module_object(self, node: ast.expr) -> object:
+        """What a module-level name, or a dotted path through modules and classes, refers to; UNRESOLVED if not."""
+        if isinstance(node, ast.Name):
+            namespace = vars(self.model.module)
+            return namespace[node.id] if node.id in namespace else getattr(builtins, node.id, UNRESOLVED)
+        if isinstance(node, ast.Attribute):
+            owner = self._module_object(node.value)
+            if isinstance(owner, types.ModuleType | type) and hasattr(owner, node.attr):
+                return getattr(owner, node.attr)
+        return UNRESOLVED
+
     def _attribute_value(self, node: ast.Attribute, function: "_Function", renames: dict[str, str]) -> object:
         """A constant read through a module or class, such as math.pi or re.IGNORECASE."""
         value = self._static(node, function, renames)

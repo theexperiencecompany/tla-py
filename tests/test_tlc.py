@@ -27,6 +27,7 @@ TRANSLATABLE = [
     ROOT / "models" / "semantics" / "strings.py",
     ROOT / "models" / "semantics" / "unpacking.py",
     ROOT / "models" / "semantics" / "metrics.py",
+    ROOT / "models" / "semantics" / "exceptions.py",
 ]
 
 

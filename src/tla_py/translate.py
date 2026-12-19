@@ -34,30 +34,11 @@ LAST = "last"
 UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
 CONTROL_FIELDS = ("ctl", "ret", "exc", "cur")
 
-# Built-in exception classes and their bases, as in CPython.
+# Built-in exception classes and their bases, read from CPython itself; an exception group has two bases.
 BUILTIN_EXCEPTIONS: dict[str, str | None] = {
-    "BaseException": None,
-    "Exception": "BaseException",
-    "ArithmeticError": "Exception",
-    "ZeroDivisionError": "ArithmeticError",
-    "OverflowError": "ArithmeticError",
-    "LookupError": "Exception",
-    "KeyError": "LookupError",
-    "IndexError": "LookupError",
-    "ValueError": "Exception",
-    "TypeError": "Exception",
-    "AttributeError": "Exception",
-    "NameError": "Exception",
-    "UnboundLocalError": "NameError",
-    "RuntimeError": "Exception",
-    "NotImplementedError": "RuntimeError",
-    "RecursionError": "RuntimeError",
-    "StopIteration": "Exception",
-    "AssertionError": "Exception",
-    "OSError": "Exception",
-    "PermissionError": "OSError",
-    "ConnectionError": "OSError",
-    "TimeoutError": "OSError",
+    name: (cls.__bases__[0].__name__ if cls is not BaseException else None)
+    for name, cls in vars(builtins).items()
+    if isinstance(cls, type) and issubclass(cls, BaseException) and cls.__name__ == name and len(cls.__bases__) == 1
 }
 
 BINARY_OPERATORS: dict[type[ast.operator], str] = {
@@ -1217,10 +1198,24 @@ class _Translator(LibraryCalls):
         names = handler.elts if isinstance(handler, ast.Tuple) else [handler]
         caught: set[str] = set()
         for name in names:
-            if not isinstance(name, ast.Name) or name.id not in self.exceptions:
+            handled = self._exception_class(name)
+            if handled is None:
                 raise TranslationError(f"tla-py can't translate the except clause on line {line}")
-            caught |= {cls for cls in self.exceptions if self._is_subclass(cls, name.id)}
+            caught |= {cls for cls in self.exceptions if handled and self._is_subclass(cls, handled)}
         return caught
+
+    def _exception_class(self, node: ast.expr) -> str | None:
+        """The class an except clause names: a built-in's or the model's name, "" for a class from another
+        module (nothing translated code raises is one of those), or None when it isn't a class tla-py knows."""
+        target = self._module_object(node)
+        if not (isinstance(target, type) and issubclass(target, BaseException)):
+            return None
+        name = target.__name__
+        is_builtin = getattr(builtins, name, None) is target
+        is_model_class = target.__module__ == self.model.module.__name__ and name not in BUILTIN_EXCEPTIONS
+        if is_builtin or is_model_class:
+            return name if name in self.exceptions else None
+        return ""
 
     def _is_subclass(self, cls: str, base: str) -> bool:
         current: str | None = cls

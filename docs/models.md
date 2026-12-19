@@ -71,6 +71,8 @@ Your functions can call Python's built-ins and common library functions. tla-py 
 - **`json.dumps`** of plain data, with `sort_keys` and `separators`.
 - **Logging and metrics:** `logger.info(...)` on a `logging` or `loguru` logger, and Prometheus `Counter`, `Gauge` and `Histogram` calls. They run their arguments and change nothing your checks read, so they are not state.
 
+Functions and classes your model imports from the standard library or an installed package are translated from their own source, and so is what they call: `posixpath.normpath`, `textwrap.dedent` or a package's parser class is checked by TLC like your own code. A library function written in C is translated from the pure-Python version its module keeps as a fallback, when it has one. Strings may hold any ASCII character, control characters included, and `bytes` hold bytes below 128. A regular expression your code builds while it runs (`re.sub("^" + prefix, "", text)`) works for the common constructs; any other stops the check with the reason.
+
 A call tla-py can't match exactly stops the translation and names the line; one whose result depends on something Python doesn't fix, such as a set's iteration order, stops the check with the reason when it happens.
 
 If your project has its own logging helper, declare which of its methods change nothing a check reads, in `pyproject.toml`:

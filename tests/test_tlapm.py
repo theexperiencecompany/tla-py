@@ -12,7 +12,7 @@ from tla_py import ObligationStatus, prove, tlapm
 
 SPECS = Path(__file__).parent / "specs"
 TLA_PY = str(Path(sys.executable).parent / "tla-py")
-# TLAPM's release is about 50 MB and its provers spawn several processes, so its real runs are opt-in.
+# TLAPM is about 50 MB and its provers spawn several processes: its real runs are opt-in, and CI's tlapm job opts in.
 needs_tlapm = pytest.mark.skipif(
     not os.environ.get("TLA_PY_TEST_TLAPM"), reason="set TLA_PY_TEST_TLAPM=1 to download and run the real TLAPM"
 )

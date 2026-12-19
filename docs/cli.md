@@ -88,7 +88,7 @@ TLC's own options pass through. A TLA+ spec takes every one of them, just as TLC
 
 ## Proofs: `tla-py tlapm`
 
-`tla-py tlapm Module.tla` runs the official [TLAPM](https://proofs.tlapl.us), the TLA+ proof manager. The first run downloads a pinned TLAPM release for your platform (about 50 MB, checksum-verified) into tla-py's cache; TLAPM brings its own provers (Z3, Zenon, Isabelle, LS4). Releases exist for macOS on Apple silicon and Linux on x86-64 and ARM; elsewhere, install TLAPM yourself and point `TLA_PY_TLAPM` at it.
+`tla-py tlapm Module.tla` runs the official [TLAPM](https://proofs.tlapl.us), the TLA+ proof manager. The first run downloads a pinned TLAPM build for your platform (about 50 MB, checksum-verified) into tla-py's cache. Upstream publishes TLAPM 1.6 only as a pre-release it rebuilds in place, so tla-py downloads its own byte-for-byte copy of one build, from its [`tlapm-1.6.0-20261218`](https://github.com/theexperiencecompany/tla-py/releases/tag/tlapm-1.6.0-20261218) release; TLAPM brings its own provers (Z3, Zenon, Isabelle, LS4). Releases exist for macOS on Apple silicon and Linux on x86-64 and ARM; elsewhere, install TLAPM yourself and point `TLA_PY_TLAPM` at it.
 
 ```text
 $ tla-py tlapm --threads 1 Counter.tla

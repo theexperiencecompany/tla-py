@@ -14,11 +14,14 @@ from pathlib import Path
 
 from tla_py.release_cache import ReleaseError, cache_dir, download
 
-# Upstream publishes TLAPM 1.6 only as a rolling pre-release, rebuilt from main; this pins one build.
+# Upstream publishes TLAPM 1.6 only as a rolling pre-release, rebuilt in place from main. tla-py mirrors
+# one build (upstream commit 342a744, built 2026-12-18) as assets of its own release, byte for byte.
 TLAPM_VERSION = "1.6.0-pre"
 TLAPM_BUILD = "342a744"
+TLAPM_MIRROR_TAG = "tlapm-1.6.0-20261218"
 TLAPM_URL = (
-    f"https://github.com/tlaplus/tlapm/releases/download/{TLAPM_VERSION}/tlapm-{TLAPM_VERSION}-{{platform}}.tar.gz"
+    "https://github.com/theexperiencecompany/tla-py/releases/download/"
+    f"{TLAPM_MIRROR_TAG}/tlapm-{TLAPM_VERSION}-{{platform}}.tar.gz"
 )
 TLAPM_SHA256 = {
     "arm64-darwin": "e7d0470119585ab0733e5da73cf62cf1344ce2481181bc8b0a201bd55f56b890",
@@ -198,14 +201,7 @@ def release_platform() -> str:
 def _install(target: str, home: Path) -> None:
     archive = home.with_name(home.name + ".tar.gz")
     if not archive.is_file():
-        try:
-            download(TLAPM_URL.format(platform=target), archive, expected_sha256=TLAPM_SHA256[target])
-        except ReleaseError as error:
-            raise TlapmError(
-                f"{error}. Upstream rebuilds its {TLAPM_VERSION} release in place, so the build tla-py "
-                f"pins ({TLAPM_BUILD}) is gone; upgrade tla-py, or point {TLAPM_ENVIRONMENT_VARIABLE} "
-                "at a tlapm you installed"
-            ) from error
+        download(TLAPM_URL.format(platform=target), archive, expected_sha256=TLAPM_SHA256[target])
     unpacking = Path(tempfile.mkdtemp(dir=home.parent, prefix=home.name + ".partial-"))
     with tarfile.open(archive) as bundle:
         bundle.extractall(unpacking, filter="data")

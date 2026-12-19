@@ -97,6 +97,8 @@ READ_METHODS: dict[str, dict[int, str]] = {
 }
 # A literal never evaluates to an exception, so it needs no binding or exception check.
 LITERAL = re.compile(r'PyNone|PyBool\((?:TRUE|FALSE)\)|PyInt\(-?\d+\)|PyStr\("(?:[^"\\]|\\.)*"\)')
+# A record built with state fields, rather than an EXCEPT on one: the code may write any field.
+WHOLE_STATE_RECORD = re.compile(r"\bg_\w+ \|->")
 COLLECTORS = {"list": "PyList(acc)", "tuple": "PyTuple(acc)", "set": "ToSet(acc)", "frozenset": "ToFrozenSet(acc)"}
 
 
@@ -123,6 +125,8 @@ class _Function:
     plain_params: set[str] = field(default_factory=set)
     # A test of env e0 that is FALSE when the body's leading guards return at once (see _guard).
     guard: str = "TRUE"
+    # The TLA+ this function compiles to: its operator and its loops' and comprehensions' operators.
+    code: list[str] = field(default_factory=list)
     extra_fields: list[str] = field(default_factory=list)
 
 
@@ -419,8 +423,7 @@ class _Translator:
                     f"  LET r == F_{action.name}(e0) IN",
                     '  /\\ r.ctl = "raise" => ThrowCheck(r, "")',
                     '  /\\ r.ctl # "raise"',
-                    f"  /\\ {_record(variables, 'r.')} # {STATE}",
-                    f"  /\\ {STATE}' = {_record(variables, 'r.')}",
+                    *self._step(action.name, variables),
                 ]
                 if self.model.is_async:
                     lines += [f"  /\\ {TASKS}' = {TASKS}", f"  /\\ {LAST}' = {label.format('call', '0')}"]
@@ -438,6 +441,20 @@ class _Translator:
         lines += [f"  \\/ {disjunct}" for disjunct in disjuncts]
         return lines
 
+    def _step(self, name: str, variables: list[str]) -> list[str]:
+        """The call's new state, if it differs: comparing and copying only fields it can write is cheaper."""
+        written = self._written_state(name)
+        if written is None:
+            return [f"  /\\ {_record(variables, 'r.')} # {STATE}", f"  /\\ {STATE}' = {_record(variables, 'r.')}"]
+        if not written:
+            return ["  /\\ FALSE"]
+        fields = sorted(written)
+        changes = ", ".join(f"!.{field_name} = r.{field_name}" for field_name in fields)
+        return [
+            f"  /\\ {_record(fields, 'r.')} # {_record(fields, f'{STATE}.')}",
+            f"  /\\ {STATE}' = [{STATE} EXCEPT {changes}]",
+        ]
+
     def _invariants(self, variables: list[str], lines: list[str]) -> list[str]:
         names = []
         for prop in self.model.properties:
@@ -453,11 +470,17 @@ class _Translator:
                 ]
                 continue
             call = f"F_{prop.name}(Env_{prop.name}({', '.join(self._state_args())}))"
+            # Code that writes no state field can't change state, so the check would always hold.
+            unchanged = (
+                []
+                if self._written_state(prop.name) == set()
+                else [f'  /\\ Assert({_record(variables, "r.")} = {STATE}, "tla-py-gap: {prop.name} changed state")']
+            )
             lines += [
                 f"Inv_{prop.name} ==",
                 f"  LET r == {call} IN",
                 f'  /\\ r.ctl = "raise" => ThrowCheck(r, "{prop.name}")',
-                f'  /\\ Assert({_record(variables, "r.")} = {STATE}, "tla-py-gap: {prop.name} changed state")',
+                *unchanged,
                 '  /\\ ~(r.ctl # "raise" /\\ r.ret.t = "bool" /\\ ~r.ret.v)',
             ]
         return names
@@ -565,13 +588,37 @@ class _Translator:
         if any(action.name == function.name and not action.is_async for action in self.model.actions):
             function.guard = self._guard(function)
         body = self._block(function.node.body, function, "e", {})
-        return (
+        operator = (
             f"F_{function.name}(e) ==\n"
             f"  LET r == {body} IN\n"
             '  IF r.ctl = "return" THEN [r EXCEPT !.ctl = "normal"]\n'
             '  ELSE IF r.ctl = "normal" THEN [r EXCEPT !.ret = PyNone]\n'
             "  ELSE r"
         )
+        function.code.append(operator)
+        return operator
+
+    def _define(self, function: _Function, operator: str) -> None:
+        """Add a loop's or comprehension's operator, one the function's code calls."""
+        self.definitions.append(operator)
+        function.code.append(operator)
+
+    def _written_state(self, name: str, seen: frozenset[str] = frozenset()) -> set[str] | None:
+        """The state fields a function's TLA+ can change, through the functions it calls too.
+
+        Read off the generated code: every write of state is an EXCEPT on a g_ field, and a call
+        copies the callee's state back. None when the code writes fields some other way.
+        """
+        code = "\n".join(self.functions[name].code)
+        if "![" in code or WHOLE_STATE_RECORD.search(code):
+            return None
+        written = set(re.findall(r"!\.(g_\w+) = (?!r\d+\.\1\b)", code))
+        for callee in set(re.findall(r"\bF_(\w+)\(Env_", code)) - seen - {name}:
+            reached = self._written_state(callee, seen | {name})
+            if reached is None:
+                return None
+            written |= reached
+        return written
 
     def _guard(self, function: _Function) -> str:
         """Test a body's leading if ...: return statements on env e0, before the body runs.
@@ -1010,7 +1057,8 @@ class _Translator:
         body = self._block(node.body, function, "b", renames)
         orelse = self._block(node.orelse, function, "e", renames)
         bind = self._assign_in(node.target, "items[i]", function, "e", renames)
-        self.definitions.append(
+        self._define(
+            function,
             f"{operator}(e, items, i) ==\n"
             f"  IF i > Len(items) THEN {orelse}\n"
             f"  ELSE LET b0 == {bind} IN\n"
@@ -1019,7 +1067,7 @@ class _Translator:
             f'            IF a.ctl = "break" THEN [a EXCEPT !.ctl = "normal"]\n'
             f'            ELSE IF a.ctl = "continue" THEN {operator}([a EXCEPT !.ctl = "normal"], items, i + 1)\n'
             f'            ELSE IF a.ctl # "normal" THEN a\n'
-            f"            ELSE {operator}(a, items, i + 1)"
+            f"            ELSE {operator}(a, items, i + 1)",
         )
         return self._with_value(
             self._iterate(self._expr(node.iter, function, env, renames)),
@@ -1037,7 +1085,8 @@ class _Translator:
         test = self._expr(node.test, function, "e", renames)
         body = self._block(node.body, function, "e", renames)
         orelse = self._block(node.orelse, function, "e", renames)
-        self.definitions.append(
+        self._define(
+            function,
             f"{operator}(e) ==\n"
             f"  LET c == {test} IN\n"
             "  IF IsExc(c) THEN Raise(e, c)\n"
@@ -1046,7 +1095,7 @@ class _Translator:
             '       IF a.ctl = "break" THEN [a EXCEPT !.ctl = "normal"]\n'
             f'       ELSE IF a.ctl = "continue" THEN {operator}([a EXCEPT !.ctl = "normal"])\n'
             '       ELSE IF a.ctl # "normal" THEN a\n'
-            f"       ELSE {operator}(a)"
+            f"       ELSE {operator}(a)",
         )
         return f"{operator}({env})"
 
@@ -1521,12 +1570,13 @@ class _Translator:
             f"IF IsExc(k{index}) THEN k{index} ELSE IF ~Truthy(k{index}) THEN {skip} ELSE "
             for index, condition in enumerate(generator.ifs)
         )
-        self.definitions.append(
+        self._define(
+            function,
             f"{operator}(e, items, i, acc) ==\n"
             f"  IF i > Len(items) THEN {finish}\n"
             f"  ELSE LET b == {bind} IN\n"
             '       IF b.ctl = "raise" THEN b.exc\n'
-            f"       ELSE {conditions}{step}"
+            f"       ELSE {conditions}{step}",
         )
         # Python builds the generator (evaluating its first iterable) before next()'s default.
         expressions = [self._iterate(self._expr(generator.iter, function, env, renames))]

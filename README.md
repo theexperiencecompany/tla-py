@@ -178,15 +178,15 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 
 **TLC and TLA+ specs**
 
-- [ ] Check a plain `Spec.tla` with its `Spec.cfg`
-- [ ] TLC's options: `-workers`, `-simulate`, `-depth`, `-dfid`, `-dump`, `-dumpTrace`, `-continue`, `-difftrace`, `-inv`, `-seed`, `-maxSetSize`, `-lncheck`, `-postCondition` and the rest
-- [ ] `--frame`: print the outline of the generated TLA+ (variables, actions, invariants)
-- [ ] Check several files in one run
+- [x] Check a plain `Spec.tla` with its `Spec.cfg`
+- [x] TLC's options: `-workers`, `-simulate`, `-depth`, `-dfid`, `-dump`, `-dumpTrace`, `-continue`, `-difftrace`, `-inv`, `-seed`, `-maxSetSize`, `-lncheck`, `-postCondition` and the rest
+- [x] `--frame`: print the outline of the generated TLA+ (variables, actions, invariants)
+- [x] Check several files in one run
 
 **Proofs and API**
 
-- [ ] Prove TLA+ modules with TLAPM (`tla-py tlapm Module.tla`)
-- [ ] Python API: `compile`, `check`, `prove`, `parse_module`, `parse_config`, `format_value`
+- [x] Prove TLA+ modules with TLAPM (`tla-py tlapm Module.tla`)
+- [x] Python API: `compile`, `check`, `prove`, `parse_module`, `parse_config`, `format_value`
 
 **Python semantics** (TLA-ts models all of ECMAScript; the Python equivalent)
 
@@ -258,13 +258,20 @@ Python that tla-py can't translate stops the run with the construct and line, ne
 pip install tla-python          # or: uv add --dev tla-python; needs Java 11+; the command is tla-py
 tla-py model.py                 # first run downloads the pinned TLC (v1.8.0), checksum verified, into ~/.cache/tla-py
 tla-py model.py --emit-tla out/          # keep the generated TLA+ and TLC's output
+tla-py model.py --frame                  # print the outline of the generated TLA+ first
+tla-py model.py -workers 4 -simulate num=100   # TLC's options pass through where they keep the cross-check
+tla-py Spec.tla                          # check a plain TLA+ spec with Spec.cfg, as TLC would
+tla-py a.py b.py 'specs/*.tla'           # several files; exits with the first failing code
+tla-py tlapm Module.tla                  # prove a module with TLAPM (pinned release, downloaded on first use)
 ```
+
+From Python: `from tla_py import compile, check, prove, parse_module, parse_config, format_value`. See the [CLI reference](https://theexperiencecompany.github.io/tla-py/cli/) and the [Python API](https://theexperiencecompany.github.io/tla-py/api/).
 
 Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--max-tasks N` (async calls in flight at once, default 2), `--max-faults N`, `--max-clock-steps N`, `--replay SCHEDULE`, `--engine python`, `--no-cross-check`. fakeredis support is the `fakeredis` extra: `pip install 'tla-py[fakeredis]'`.
 
 TLC runs with one worker, which searches breadth-first, so a trace it prints is a shortest one. A model that takes more than two seconds also gets a second TLC with a worker per idle core (up to 8; set `TLA_PY_WORKERS` to choose the count, `1` to turn it off): its pass ends the run sooner, and anything else is left to the single worker, so the verdict, state count and trace are the same either way.
 
-Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant or check failed.
+Exit codes: 0 pass, 1 bad command line, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant or check failed. A TLA+ spec exits with TLC's own codes (10 assumption, 13 liveness, 14 assert, 150 parse error, 151 config error, ...).
 
 ## Not supported yet
 

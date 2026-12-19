@@ -837,6 +837,11 @@ SubFrom(p, s, i, pieces, n) ==
   LET m == IF n = 0 THEN PyNone ELSE SearchFrom(p, s, i) IN
   IF m.t # "match" THEN SubSeq(s, i, Len(s))
   ELSE SubSeq(s, i, m.b - 1) \o Expand(m, pieces) \o SubFrom(p, s, m.e, pieces, n - 1)
+(* A replacement str computed at run time, as template pieces; one with a backslash is a gap. *)
+ReplOf(r) ==
+  IF r.t # "str" THEN Gap("re.sub with a replacement that isn't a str")
+  ELSE IF Find(r.v, "\\") > 0 THEN Gap("re.sub with a computed replacement holding a backslash")
+  ELSE [t |-> "repl", pieces |-> <<[k |-> "lit", lit |-> r.v, g |-> 0]>>]
 ReSub(p, pieces, x, count) ==
   IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)
   ELSE IF ~IsNum(count) THEN NotInteger(count)

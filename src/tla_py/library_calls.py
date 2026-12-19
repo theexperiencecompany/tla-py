@@ -457,18 +457,26 @@ class LibraryCalls:
                 f"tla-py doesn't translate .{method} with a pattern that can match nothing, line {node.lineno}"
             )
         pieces = ""
+        dynamic = False
         if method == "sub":
             repl = self._static_text(arguments[0], function, renames)
-            if not isinstance(repl, str):
-                raise TranslationError(
-                    f"tla-py translates re.sub with a replacement str fixed in the code (line {node.lineno})"
-                )
-            pieces = template(repl, pattern, node.lineno)
-            arguments = arguments[1:]
+            if isinstance(repl, str):
+                pieces = template(repl, pattern, node.lineno)
+                arguments = arguments[1:]
+            else:
+                # A replacement the code computes: exact while it holds no backslash (no group references).
+                dynamic = True
         values = [self._expr(argument, function, env, renames) for argument in arguments]
         record = compiled.tla
 
         def build(evaluated: list[str]) -> str:
+            if dynamic:
+                repl = self._fresh("rp")
+                rest = build_from(evaluated[1:], f"{repl}.pieces")
+                return f"(LET {repl} == ReplOf({evaluated[0]}) IN IF IsExc({repl}) THEN {repl} ELSE {rest})"
+            return build_from(evaluated, pieces)
+
+        def build_from(evaluated: list[str], pieces: str) -> str:
             text = evaluated[0]
             extra = evaluated[1] if len(evaluated) > 1 else "PyInt(0)"
             return {

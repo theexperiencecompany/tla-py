@@ -203,4 +203,9 @@ CASES += [
     f"type({value}).__name__" for value in ("1", "True", "'a'", "None", "[1]", "(1,)", "{1: 2}", "{1}", "range(2)")
 ]
 CASES += ["type(ValueError('x')).__qualname__", "type({}.keys()).__name__", "type(frozenset()).__name__"]
+CASES += [
+    "re.sub('a+', 'b' if len('x') else '', 'caab')",
+    "re.sub('a', ''.join(['<', '>']), 'aa', 1)",
+    "re.sub('a', 3 * 'z', 'xa')",
+]
 CASES = list(dict.fromkeys(CASES))

@@ -148,6 +148,10 @@ class LibraryCalls:
         metric = self._metric_target(func.value, function, renames)
         if metric is not None:
             return self._metric_call(node, metric, function, env, renames)
+        pattern = owner if owner is not UNRESOLVED else self._unchanged_state(func.value, function, renames)
+        if isinstance(pattern, re.Pattern):
+            self._note_receiver(func.value)
+            return self._regex_call(func.attr, pattern, node, node.args, function, env, renames)
         if isinstance(owner, types.ModuleType | type):
             return self._function_call(getattr(owner, func.attr, UNRESOLVED), node, function, env, renames)
         if owner is not UNRESOLVED and not _is_data(owner):
@@ -156,10 +160,6 @@ class LibraryCalls:
                 self._note_receiver(func.value)
                 return self._log_call(node, kind, function, env, renames)
             raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
-        pattern = owner if owner is not UNRESOLVED else self._unchanged_state(func.value, function, renames)
-        if isinstance(pattern, re.Pattern):
-            self._note_receiver(func.value)
-            return self._regex_call(func.attr, pattern, node, node.args, function, env, renames)
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
             return self._str_format(func.value.value, node, function, env, renames)
         if func.attr == "group":

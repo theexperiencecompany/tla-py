@@ -1,6 +1,7 @@
 """Run the official TLC model checker on a translated model and read its verdict."""
 
 import asyncio
+import datetime
 import itertools
 import json
 import re
@@ -240,6 +241,17 @@ def decode(value: object, resolve: Callable[[dict[str, object]], object] | None 
         return frozenset(decode(item, resolve) for item in items)
     if kind in ("ref", "enum") and resolve is not None:
         return resolve(value)
+    if kind == "float":
+        return value["n"] / 2 ** value["k"]
+    if kind == "timedelta":
+        return datetime.timedelta(days=value["d"], seconds=value["s"], microseconds=value["us"])
+    if kind == "datetime":
+        moment = datetime.datetime.fromordinal(value["o"]) + datetime.timedelta(
+            seconds=value["s"], microseconds=value["us"]
+        )
+        return moment.replace(tzinfo=datetime.UTC) if value["tz"] == "utc" else moment
+    if kind == "tz":
+        return datetime.UTC
     if kind == "lock":
         waiters = value["waiters"]
         if not isinstance(waiters, list):

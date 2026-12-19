@@ -28,6 +28,14 @@ jobs:
         run: |
           uv run python -m tests.fuzz.run 200000 40 fuzz-async async
           ! grep -vP '\t(agree|refused)\t' fuzz-async/results.tsv
+      - name: Fuzz 100 random models with properties, fairness and constraints
+        run: |
+          uv run python -m tests.fuzz.run 300000 100 fuzz-props props
+          ! grep -vP '\tagree\t' fuzz-props/results.tsv
+      - name: Fuzz 20 random async models with properties and fairness
+        run: |
+          uv run python -m tests.fuzz.run 400000 20 fuzz-props-async props-async
+          ! grep -vP '\t(agree|refused)\t' fuzz-props-async/results.tsv
 
   fakeredis-range:
     # The fakeredis extra declares fakeredis>=2.34: run the stand-in tests on the oldest supported release

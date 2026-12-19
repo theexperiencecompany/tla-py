@@ -104,3 +104,26 @@ def test_explain_names_where_library_code_stops(tmp_path: Path, call: str, reaso
         """,
     )
     assert reason in (explain(load_model(path))["act"] or "")
+
+
+def test_a_str_holding_control_characters_round_trips_through_tlc(tmp_path: Path):
+    """TLC prints \\x00 and \\x1c raw in a trace: the trace must still read back as the state Python reached."""
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        CONTROLS = "\\x00\\x1c\\x7f"
+        shown = ""
+
+
+        def add(index: Literal[0, 1, 2]) -> None:
+            global shown
+            shown += CONTROLS[index]
+
+
+        def short() -> bool:
+            return len(shown) < 2 or shown.isspace()
+        """,
+    )
+    _agrees(path, tmp_path / "tlc")

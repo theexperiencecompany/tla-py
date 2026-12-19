@@ -23,9 +23,13 @@ IsUpperC(c) == OrdTab[c] \in 65..90
 IsLowerC(c) == OrdTab[c] \in 97..122
 IsAlphaC(c) == IsUpperC(c) \/ IsLowerC(c)
 IsDigitC(c) == OrdTab[c] \in 48..57
-(* What str.isspace and str.split count as whitespace, of the characters a str may hold. *)
-Whitespace == {" ", "\t", "\n", "\f", "\r"}
+(* What str.isspace, str.split and str.strip count as whitespace, of the characters a str may hold. *)
+Whitespace == {CharOf(n) : n \in {9, 10, 11, 12, 13, 28, 29, 30, 31, 32}}
+(* What str.splitlines breaks at, of the characters a str may hold; \r\n is one break. *)
+LineBreaks == {CharOf(n) : n \in {10, 11, 12, 13, 28, 29, 30}}
 IsSpaceC(c) == c \in Whitespace
+(* What int() strips: C's isspace, without the separators \x1c-\x1f str.isspace counts too. *)
+CSpace == {CharOf(n) : n \in {9, 10, 11, 12, 13, 32}}
 LowerTab == [c \in Chars |-> IF IsUpperC(c) THEN CharOf(OrdTab[c] + 32) ELSE c]
 UpperTab == [c \in Chars |-> IF IsLowerC(c) THEN CharOf(OrdTab[c] - 32) ELSE c]
 SwapTab == [c \in Chars |-> IF IsUpperC(c) THEN LowerTab[c] ELSE UpperTab[c]]
@@ -139,7 +143,7 @@ RECURSIVE Unscore(_)
 Unscore(s) == IF s = "" THEN "" ELSE (IF Ch(s, 1) = "_" THEN "" ELSE Ch(s, 1)) \o Unscore(Rest(s))
 
 ParseInt(text) ==
-  LET t == StripChars(text, Whitespace)
+  LET t == StripChars(text, CSpace)
       sign == IF t # "" /\ Ch(t, 1) \in {"+", "-"} THEN Ch(t, 1) ELSE ""
       body == IF sign = "" THEN t ELSE Rest(t)
   IN IF ~IsDigitRun(body) THEN Err("ValueError", "invalid literal for int() with base 10: " \o StrRepr(text))
@@ -307,10 +311,10 @@ RSplitSep(s, sep, m, acc) ==
   ELSE RSplitSep(SubSeq(s, 1, p - 1), sep, m - 1, <<SubSeq(s, p + Len(sep), Len(s))>> \o acc)
 
 RECURSIVE Lines(_, _, _)
-(* str.splitlines over the line breaks a str may hold: \n, \r, \r\n and \f. *)
+(* str.splitlines over LineBreaks. *)
 Lines(s, keep, acc) ==
   IF s = "" THEN acc
-  ELSE LET breaks == {i \in 1..Len(s) : Ch(s, i) \in {"\n", "\r", "\f"}} IN
+  ELSE LET breaks == {i \in 1..Len(s) : Ch(s, i) \in LineBreaks} IN
        IF breaks = {} THEN Append(acc, s)
        ELSE LET i == SetMin(breaks)
                 width == IF Ch(s, i) = "\r" /\ i < Len(s) /\ Ch(s, i + 1) = "\n" THEN 2 ELSE 1
@@ -866,20 +870,21 @@ ReSplit(p, x, maxsplit) ==
   ELSE IF ~IsNum(maxsplit) THEN NotInteger(maxsplit)
   ELSE PyList(SplitFrom(p, x.v, 1, IF Num(maxsplit) <= 0 THEN -1 ELSE Num(maxsplit)))
 
-ReSpecial == {"(", ")", "[", "]", "{", "}", "?", "*", "+", "-", "|", "^", "$", "\\", ".", "&", "~", "#", " ", "\t", "\n", "\r", "\f"}
+ReSpecial == {"(", ")", "[", "]", "{", "}", "?", "*", "+", "-", "|", "^", "$", "\\", ".", "&", "~", "#", " ", "\t", "\n", "\r", "\f", CharOf(11)}
 ReEscapeTab == [c \in Chars |-> IF c \in ReSpecial THEN "\\" \o c ELSE c]
 ReEscape(x) == IF x.t # "str" THEN Gap("re.escape of " \o TypeName(x)) ELSE PyStr(MapStr(x.v, ReEscapeTab))
 
 ----------------------------------------------------------------------------
-(* json.dumps, for the values a model holds: every str is printable ASCII, *)
-(* so ensure_ascii escapes only the quote and the backslash.               *)
+(* json.dumps, for the values a model holds: every str is ASCII, so      *)
+(* ensure_ascii escapes only the quote, the backslash and the controls.  *)
 
 RECURSIVE JsonEscape(_)
 JsonEscape(s) ==
   IF s = "" THEN ""
   ELSE LET c == Ch(s, 1) IN
        (CASE c = "\"" -> "\\\"" [] c = "\\" -> "\\\\" [] c = "\t" -> "\\t" [] c = "\n" -> "\\n"
-          [] c = "\f" -> "\\f" [] c = "\r" -> "\\r" [] OTHER -> c) \o JsonEscape(Rest(s))
+          [] c = "\f" -> "\\f" [] c = "\r" -> "\\r" [] OrdTab[c] = 8 -> "\\b"
+          [] IsControl(c) -> "\\u00" \o Hex2(OrdTab[c]) [] OTHER -> c) \o JsonEscape(Rest(s))
 
 JsonKey(k) ==
   CASE k.t = "str" -> [e |-> PyNone, s |-> "\"" \o JsonEscape(k.v) \o "\""]

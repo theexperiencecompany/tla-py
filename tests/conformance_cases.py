@@ -135,10 +135,21 @@ CASES += [
 ]
 
 LINES = ["'a\\nb'", "'a\\r\\nb\\r'", "'\\n\\nx\\f'", "' \\t a\\tb \\n'", "'x\\ry\\n'", "''"]
-for text in LINES:
-    CASES += [f"{text}.splitlines()", f"{text}.splitlines(True)", f"{text}.split()", f"{text}.strip()"]
-    CASES += [f"repr({text})", f"json.dumps({text})", f"{text}.isspace()", f"int({text} + '1')", f"ord({text}[:1])"]
-    CASES += [f"'\\n'.join([{text}, 'z'])", f"{text}.rsplit(None, 1)", f"{text}.title()", f"chr(10) + {text}"]
+# Every ASCII control character is a str a model may hold: \x0b and \x1c-\x1f are whitespace and line breaks too.
+CONTROLS = ["'a\\x0bb\\x1c'", "'\\x1f x\\x00'", "'\\x07\\x7f\\x08'", "'\\x1d\\x1e\\x1e'"]
+
+
+def _line_cases(text: str) -> list[str]:
+    return [
+        *(f"{text}.splitlines()", f"{text}.splitlines(True)", f"{text}.split()", f"{text}.strip()"),
+        *(f"repr({text})", f"json.dumps({text})", f"{text}.isspace()", f"int({text} + '1')", f"ord({text}[:1])"),
+        *(f"'\\n'.join([{text}, 'z'])", f"{text}.rsplit(None, 1)", f"{text}.title()", f"chr(10) + {text}"),
+    ]
+
+
+CONTROL_CASES = ["chr(0)", "chr(11)", "chr(127)", "'\\x00' < 'a'", "re.escape('\\x0b\\x00')", "'\\x00a'.find('a')"]
+CONTROL_CASES += [case for text in CONTROLS for case in _line_cases(text)]
+CASES += [case for text in LINES for case in _line_cases(text)] + CONTROL_CASES
 
 FLOATS = ["0.5", "-2.25", "3.0", "1e3", "0.125", "-7.5", "1/4", "5/2", "0.0", "0.375"]
 NUMBERS = [*FLOATS, "2", "-3", "True", "0"]

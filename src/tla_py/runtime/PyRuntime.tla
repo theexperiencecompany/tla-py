@@ -3,7 +3,7 @@
 (* tagged with its type in field t, so TLC never compares values of        *)
 (* different kinds. An operation returns a value or an exception record;  *)
 (* generated code checks IsExc after each one, in Python's eval order.    *)
-EXTENDS Integers, Sequences, FiniteSets, TLC
+EXTENDS Integers, Sequences, FiniteSets, TLC, PyChars
 
 PyInt(n) == [t |-> "int", v |-> n]
 PyBool(b) == [t |-> "bool", v |-> b]
@@ -61,18 +61,18 @@ RoundHalfEven(n, d) ==
   IF 2 * r > d THEN q + 1 ELSE IF 2 * r < d THEN q ELSE q + (q % 2)
 
 ----------------------------------------------------------------------------
-(* Strings. Every str a model holds is printable ASCII or one of the       *)
-(* whitespace characters below: literals must be, and no operation makes   *)
-(* another character, so these tables are exact.                           *)
+(* Strings. Every str a model holds is ASCII: PyChars' Alphabet holds    *)
+(* each character in code point order, literals must be, and no          *)
+(* operation makes another character, so these tables are exact.         *)
 
-Ascii == " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 Ch(s, i) == SubSeq(s, i, i)
 Rest(s) == SubSeq(s, 2, Len(s))
-Controls == [c \in {"\t", "\n", "\f", "\r"} |-> CASE c = "\t" -> 9 [] c = "\n" -> 10 [] c = "\f" -> 12 [] OTHER -> 13]
 (* ord(c) for each character a str may hold. *)
-OrdTab == [c \in {Ch(Ascii, i) : i \in 1..95} \cup DOMAIN Controls |->
-             IF c \in DOMAIN Controls THEN Controls[c] ELSE 31 + CHOOSE i \in 1..95 : Ch(Ascii, i) = c]
-CharOf(n) == IF n < 32 THEN CHOOSE c \in DOMAIN Controls : Controls[c] = n ELSE Ch(Ascii, n - 31)
+OrdTab == [c \in {Ch(Alphabet, i) : i \in 1..Len(Alphabet)} |-> CHOOSE n \in 0..(Len(Alphabet) - 1) : Ch(Alphabet, n + 1) = c]
+CharOf(n) == Ch(Alphabet, n + 1)
+HexDigits == "0123456789abcdef"
+(* n in 0..255 as two lowercase hex digits. *)
+Hex2(n) == Ch(HexDigits, (n \div 16) + 1) \o Ch(HexDigits, (n % 16) + 1)
 
 RECURSIVE StrLt(_, _)
 StrLt(a, b) ==
@@ -89,13 +89,15 @@ SetMax(S) == CHOOSE i \in S : \A j \in S : i >= j
 Find(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMin(h) + 1
 RFind(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMax(h) + 1
 
-ReprEscapes == [c \in DOMAIN Controls |-> CASE c = "\t" -> "\\t" [] c = "\n" -> "\\n" [] c = "\f" -> "\\x0c" [] OTHER -> "\\r"]
+(* repr's escaping of a control character: \t, \n and \r by name, the rest by hex code. *)
+ReprEscape(c) == CASE c = "\t" -> "\\t" [] c = "\n" -> "\\n" [] c = "\r" -> "\\r" [] OTHER -> "\\x" \o Hex2(OrdTab[c])
+IsControl(c) == OrdTab[c] < 32 \/ OrdTab[c] = 127
 RECURSIVE EscapeStr(_, _)
 (* repr's escaping of a string quoted with q. *)
 EscapeStr(s, q) ==
   IF s = "" THEN ""
   ELSE LET c == Ch(s, 1) IN
-       (CASE c = "\\" -> "\\\\" [] c = q -> "\\" \o q [] c \in DOMAIN Controls -> ReprEscapes[c] [] OTHER -> c) \o EscapeStr(Rest(s), q)
+       (CASE c = "\\" -> "\\\\" [] c = q -> "\\" \o q [] IsControl(c) -> ReprEscape(c) [] OTHER -> c) \o EscapeStr(Rest(s), q)
 StrRepr(s) ==
   IF Find(s, "'") > 0 /\ Find(s, "\"") = 0 THEN "\"" \o EscapeStr(s, "\"") \o "\"" ELSE "'" \o EscapeStr(s, "'") \o "'"
 

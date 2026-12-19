@@ -96,7 +96,8 @@ def _parse(
     is_simulation: bool,
     decoder: Decoder | None = None,
 ) -> Result:
-    lines = output.splitlines()
+    # Only a newline ends a line: a string TLC prints may hold other line breaks (\x0b, \x1c) raw.
+    lines = output.split("\n")
     generated = distinct = queued = depth = 0
     for line in lines:
         if match := COUNTS.match(line):

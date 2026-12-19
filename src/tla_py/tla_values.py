@@ -16,6 +16,8 @@ TOKEN = re.compile(
     r"|(?P<punct><<|>>|\|->|/\\|:>|@@|\.\.|[\[\](){},=]))"
 )
 CLOSERS = {"<<": ">>", "{": "}", "[": "]", "(": ")"}
+# How a TLA+ string literal spells these characters; it holds every other one raw.
+STRING_ESCAPES = str.maketrans({"\\": "\\\\", '"': '\\"', "\t": "\\t", "\n": "\\n", "\x0c": "\\f", "\r": "\\r"})
 
 
 class TlaValueError(ValueError):
@@ -84,7 +86,7 @@ def format_value(value: object) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
-        return json.dumps(value)
+        return f'"{value.translate(STRING_ESCAPES)}"'
     if isinstance(value, ModelValue):
         return value.name
     if isinstance(value, enum.Enum):
@@ -138,7 +140,7 @@ def _token(tokens: list[str], position: int) -> str:
 def _parse_atom(tokens: list[str], position: int) -> tuple[object, int]:
     lexeme = tokens[position]
     if lexeme.startswith('"'):
-        return json.loads(lexeme), position + 1
+        return json.loads(lexeme, strict=False), position + 1
     if lexeme.lstrip("-").isdigit():
         return int(lexeme), position + 1
     if lexeme in ("TRUE", "FALSE"):

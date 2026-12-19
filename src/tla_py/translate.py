@@ -29,7 +29,7 @@ from tla_py.errors import TranslationError
 from tla_py.fingerprint import is_instance
 from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
-from tla_py.library import READ_METHODS, string_literal
+from tla_py.library import READ_METHODS, chars_module, string_literal
 from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
@@ -110,8 +110,9 @@ COLLECTORS = {"list": "PyList(acc)", "tuple": "PyTuple(acc)", "set": "ToSet(acc)
 
 
 def runtime_modules() -> dict[str, str]:
-    """The TLA+ modules every translation extends, by name: values and operators, then the built-in calls."""
-    return {name: resources.files("tla_py").joinpath(f"runtime/{name}.tla").read_text() for name in RUNTIME_MODULES}
+    """The TLA+ modules every translation extends, by name: the alphabet, values and operators, the built-in calls."""
+    files = {name: resources.files("tla_py").joinpath(f"runtime/{name}.tla").read_text() for name in RUNTIME_MODULES}
+    return {"PyChars": chars_module(), **files}
 
 
 @dataclass(frozen=True)

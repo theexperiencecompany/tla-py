@@ -1,9 +1,10 @@
 """Check random models with TLC and with Python; every disagreement is a tla-py bug.
 
-Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env]
+Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|objects]
 With async, the models' actions are async functions and up to two tasks are in flight.
 With env, each model does I/O through a declared stand-in with faults on; the direct engine's verdict on
 it must match its desugared twin's, and the twin is cross-checked against TLC as an async model is.
+With objects, the models hold class instances, dataclasses and Enums, and use keywords and decorators.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -13,10 +14,11 @@ import time
 import traceback
 from pathlib import Path
 
-from tests.fuzz.generate import generate, generate_async
+from tests.fuzz.generate import generate, generate_async, generate_objects
 from tests.fuzz.generate_env import generate_env
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
+from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import run_tlc
@@ -29,7 +31,7 @@ SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_stat
 def main() -> None:
     start, count, output = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
     mode = sys.argv[4] if len(sys.argv) > 4 else ""
-    make = generate_async if mode == "async" else generate
+    make = {"async": generate_async, "objects": generate_objects}.get(mode, generate)
     output.mkdir(parents=True, exist_ok=True)
     with (output / "results.tsv").open("a") as results:
         for seed in range(start, start + count):
@@ -64,7 +66,7 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
     """Run both engines; code both refuse is "refused", code only one refuses is a finding."""
     try:
         direct = check(model, **SETTINGS)
-    except (SharedStateError, UnschedulableAwaitError) as error:
+    except (SharedStateError, UnschedulableAwaitError, UnsupportedValueError) as error:
         direct = error
     try:
         spec = translate(model, **SETTINGS)

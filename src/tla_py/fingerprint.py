@@ -1,4 +1,11 @@
-"""Turn a state into a hashable key, so two equal states are searched once."""
+"""Turn a state into a hashable key, so two equal states are searched once.
+
+Objects (class instances) are keyed by where they sit in the state, not by address: each
+gets the number of the order a fixed walk first reaches it, so two names holding one object
+and two names holding equal copies key differently, and renumbering doesn't. The walk visits
+values left to right, a dict's keys and values item by item, and an object's attributes in
+name order; objects.Canon walks the TLA+ heap in the same order.
+"""
 
 import dataclasses
 import datetime
@@ -12,6 +19,7 @@ from collections.abc import Callable
 
 PLAIN_TYPES = (bool, int, float, complex, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.timedelta, uuid.UUID, pathlib.PurePath)
+PYDANTIC_EXTRAS = ("__pydantic_extra__", "__pydantic_private__")
 
 
 class UnsupportedValueError(Exception):
@@ -26,31 +34,68 @@ def fingerprint(value: object, hook: Hook | None = None) -> object:
 
     hook, when given, is asked first at every level and keys any value it returns a key for.
     """
-    if hook is not None and (hooked := hook(value)) is not None:
-        return hooked
-    if value is None or (isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum)):
-        return (type(value).__name__, value)
-    if isinstance(value, re.Pattern):
-        return ("Pattern", value.pattern, value.flags)
-    if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
-        return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
-    if isinstance(value, VALUE_TYPES):
-        return (type(value).__name__, repr(value))
-    if isinstance(value, enum.Enum):
-        return ("enum", type(value).__qualname__, value.name)
-    if isinstance(value, list | tuple | deque):
-        return (type(value).__name__, tuple(fingerprint(item, hook) for item in value))
-    if isinstance(value, dict):
-        # Dict order is observable in Python, so it is part of the state.
-        return ("dict", tuple((fingerprint(key, hook), fingerprint(item, hook)) for key, item in value.items()))
-    if isinstance(value, set | frozenset):
-        return (type(value).__name__, frozenset(fingerprint(item, hook) for item in value))
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        fields = dataclasses.fields(value)
-        return (
-            type(value).__qualname__,
-            tuple((field.name, fingerprint(getattr(value, field.name), hook)) for field in fields),
-        )
-    if hasattr(value, "__dict__") and not callable(value):
-        return (type(value).__qualname__, fingerprint(vars(value), hook))
-    raise UnsupportedValueError(f"tla-py can't compare values of type {type(value).__qualname__}")
+    return _Walk(hook).key(value)
+
+
+def is_instance(value: object) -> bool:
+    """True for a class instance whose attributes are its state (not a function, class or module)."""
+    if isinstance(value, BaseException | type | types.ModuleType | enum.Enum) or callable(value):
+        return False
+    return hasattr(value, "__dict__") or (dataclasses.is_dataclass(value) and not isinstance(value, type))
+
+
+def instance_fields(value: object) -> dict[str, object]:
+    """An object's attributes; a Pydantic model's private and extra attributes too, when it has any."""
+    fields = dict(vars(value)) if hasattr(value, "__dict__") else {}
+    if not hasattr(value, "__dict__"):
+        fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}  # type: ignore[arg-type]
+    for name in PYDANTIC_EXTRAS:
+        extra = getattr(value, name, None)
+        if extra:
+            fields[name] = extra
+    return fields
+
+
+class _Walk:
+    def __init__(self, hook: Hook | None) -> None:
+        self.hook = hook
+        self.numbers: dict[int, int] = {}
+        # Keep each numbered object alive so its id can't be reused within one walk.
+        self.held: list[object] = []
+
+    def key(self, value: object) -> object:
+        if self.hook is not None and (hooked := self.hook(value)) is not None:
+            return hooked
+        if value is None or (isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum)):
+            return (type(value).__name__, value)
+        if isinstance(value, re.Pattern):
+            return ("Pattern", value.pattern, value.flags)
+        if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
+            return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
+        if isinstance(value, VALUE_TYPES):
+            return (type(value).__name__, repr(value))
+        if isinstance(value, enum.Enum):
+            return ("enum", type(value).__qualname__, value.name)
+        if isinstance(value, list | tuple | deque):
+            return (type(value).__name__, tuple(self.key(item) for item in value))
+        if isinstance(value, dict):
+            # Dict order is observable in Python, so it is part of the state.
+            return ("dict", tuple((self.key(key), self.key(item)) for key, item in value.items()))
+        if isinstance(value, set | frozenset):
+            if any(is_instance(item) for item in value):
+                raise UnsupportedValueError("tla-py can't compare a set of objects, whose order is hash order")
+            return (type(value).__name__, frozenset(self.key(item) for item in value))
+        if is_instance(value):
+            number = self.numbers.get(id(value))
+            if number is not None:
+                return ("ref", number)
+            number = len(self.numbers) + 1
+            self.numbers[id(value)] = number
+            self.held.append(value)
+            fields = instance_fields(value)
+            return (
+                type(value).__qualname__,
+                number,
+                tuple((name, self.key(fields[name])) for name in sorted(fields)),
+            )
+        raise UnsupportedValueError(f"tla-py can't compare values of type {type(value).__qualname__}")

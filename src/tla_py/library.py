@@ -188,15 +188,21 @@ def no_effect_methods(model_path: Path, value: object) -> frozenset[str]:
     return _declarations(model_path.parent).get(f"{cls.__module__}.{cls.__qualname__}", frozenset())
 
 
-@functools.cache
 def _declarations(directory: Path) -> dict[str, frozenset[str]]:
     for folder in [directory, *directory.parents]:
         pyproject = folder / "pyproject.toml"
         if pyproject.is_file():
-            table = tomllib.loads(pyproject.read_text()).get("tool", {}).get("tla-py", {}).get("no-effect")
+            table = _no_effect_table(pyproject, pyproject.stat().st_mtime_ns)
             if table is not None:
-                return {name: frozenset(methods) for name, methods in table.items()}
+                return table
     return {}
+
+
+@functools.cache
+def _no_effect_table(pyproject: Path, _modified: int) -> dict[str, frozenset[str]] | None:
+    """A pyproject's [tool.tla-py.no-effect] table, read once per version of the file."""
+    table = tomllib.loads(pyproject.read_text()).get("tool", {}).get("tla-py", {}).get("no-effect")
+    return None if table is None else {name: frozenset(methods) for name, methods in table.items()}
 
 
 def metric_kind(value: object) -> str | None:

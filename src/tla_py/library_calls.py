@@ -34,18 +34,6 @@ from tla_py.library import (
 if TYPE_CHECKING:
     from tla_py.translate import _Function
 
-# The PyRuntime kinds an isinstance test against a built-in type accepts.
-ISINSTANCE_KINDS: dict[object, tuple[str, ...]] = {
-    builtins.int: ("int", "bool"),
-    builtins.bool: ("bool",),
-    builtins.str: ("str",),
-    builtins.list: ("list",),
-    builtins.tuple: ("tuple",),
-    builtins.dict: ("dict",),
-    builtins.set: ("set",),
-    builtins.frozenset: ("frozenset",),
-    type(None): ("none",),
-}
 # Calls that make a one-pass iterator: translated only where they are consumed at once.
 ITERATORS = {builtins.enumerate, builtins.zip, builtins.reversed}
 # Builtins that consume their iterable argument whole, so an iterator made in place is never seen twice.
@@ -112,9 +100,15 @@ class LibraryCalls:
         return UNRESOLVED
 
     def _attribute_value(self, node: ast.Attribute, function: "_Function", renames: dict[str, str]) -> object:
-        """A constant read through a module or class, such as math.pi or re.IGNORECASE."""
+        """A constant read through modules, such as math.pi, re.IGNORECASE or datetime.timezone.utc; UNRESOLVED
+        for anything else, which the object translation reads."""
+        root: ast.expr = node
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(self._static(root, function, renames), types.ModuleType):
+            return UNRESOLVED
         value = self._static(node, function, renames)
-        if value is UNRESOLVED or callable(value) or isinstance(value, types.ModuleType):
+        if callable(value) or isinstance(value, types.ModuleType):
             raise TranslationError(f"tla-py can't translate the attribute .{node.attr} (line {node.lineno})")
         return value
 
@@ -139,9 +133,6 @@ class LibraryCalls:
             if kind is not None:
                 self._note_receiver(func.value)
                 return self._log_call(node, kind, function, env, renames)
-            if func.attr in no_effect_methods(self.model.path, owner):
-                self._note_receiver(func.value)
-                return self._no_effect_call(node, function, env, renames)
             raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
             return self._str_format(func.value.value, node, function, env, renames)
@@ -160,7 +151,7 @@ class LibraryCalls:
                 f"or list(), dict(), sorted() and the like (line {node.lineno})"
             )
         if target is builtins.isinstance:
-            return self._isinstance(node, function, env, renames)
+            return self._isinstance(node, function, env, renames)  # type: ignore[attr-defined]
         if target is builtins.sorted:
             return self._sorted(node, function, env, renames)
         if target in (builtins.min, builtins.max):
@@ -227,6 +218,20 @@ class LibraryCalls:
             # loguru formats the message with str.format when given arguments, which can raise.
             raise TranslationError(f"tla-py translates a loguru call with only its message (line {node.lineno})")
         return self._no_effect_call(node, function, env, renames)
+
+    def _declared_no_effect(self, node: ast.Call, function: "_Function", renames: dict[str, str]) -> bool:
+        """Is this a call of a method the project declares free of effects, on a module-level object?"""
+        func = node.func
+        if not isinstance(func, ast.Attribute):
+            return False
+        owner = self._static(func.value, function, renames)
+        name = func.value.id if isinstance(func.value, ast.Name) else ""
+        if owner is UNRESOLVED and name in self.state and name not in function.locals and name not in renames:
+            owner = self.model.initial_states[0].get(name, UNRESOLVED)
+        if owner is UNRESOLVED or func.attr not in no_effect_methods(self.model.path, owner):
+            return False
+        self._note_receiver(func.value)
+        return True
 
     def _note_receiver(self, receiver: ast.expr) -> None:
         if isinstance(receiver, ast.Name):
@@ -306,40 +311,6 @@ class LibraryCalls:
         return self._strict(values, lambda _evaluated: "PyNone")
 
     # ------------------------------------------------------ special builtins
-
-    def _isinstance(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
-        if len(node.args) != 2 or node.keywords:
-            raise TranslationError(f"tla-py translates isinstance(value, types) only (line {node.lineno})")
-        classes = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
-        kinds: set[str] = set()
-        for cls in classes:
-            target = type(None) if self._is_none_type(cls, function, renames) else self._static(cls, function, renames)
-            if target is builtins.object:
-                kinds.add("*")
-                continue
-            found = _lookup(ISINSTANCE_KINDS, target)
-            if found is None:
-                raise TranslationError(
-                    f"tla-py translates isinstance against built-in types only, not {ast.unparse(cls)} "
-                    f"(line {node.lineno})"
-                )
-            kinds |= set(found)
-        test = "TRUE" if "*" in kinds else "{value}.t \\in {{" + ", ".join(f'"{k}"' for k in sorted(kinds)) + "}}"
-        return self._strict(
-            [self._expr(node.args[0], function, env, renames)],
-            lambda values: f"PyBool({test.format(value=values[0])})",
-        )
-
-    def _is_none_type(self, node: ast.expr, function: "_Function", renames: dict[str, str]) -> bool:
-        """type(None), the usual spelling of NoneType in an isinstance test."""
-        return (
-            isinstance(node, ast.Call)
-            and self._static(node.func, function, renames) is builtins.type
-            and len(node.args) == 1
-            and isinstance(node.args[0], ast.Constant)
-            and node.args[0].value is None
-            and not node.keywords
-        )
 
     def _sorted(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         bound = self._named(SORTED, node)

@@ -1,6 +1,7 @@
 """Command line: tla-py model.py."""
 
 import argparse
+import contextlib
 import json
 import shlex
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
+from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.replay import ScheduleError, replay
@@ -74,6 +76,9 @@ def main() -> None:
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:
         print(f"tla-py tracks no {name} as state: {reason}")
+    for name, found in model.notes.items():
+        for note in found:
+            print(f"tla-py calls {name}: {note}")
     print(
         f"Checking {path.name}: {len(model.state_names)} state variables, "
         f"{len(model.actions)} actions, {len(model.properties)} invariants and checks, "
@@ -131,6 +136,7 @@ UNCHECKABLE = (
     UnkeyableValueError,
     ReplayDivergedError,
     EnvironmentDeclarationError,
+    UnsupportedValueError,
 )
 
 
@@ -161,12 +167,23 @@ def _replay(model: Model, options: argparse.Namespace, real_code: dict[str, int]
 
 
 def _explain_file(path: Path) -> dict[str, object]:
-    """Report one file for --explain; a file that fails to load is reported, not fatal, so a batch goes on."""
-    try:
-        model = load_model(path)
-    except Exception as error:
-        return {"load_error": f"{type(error).__name__}: {str(error)[:300]}"}
-    return {"translates": explain(model), "skipped": dict(model.skipped), "untracked_state": dict(model.untracked)}
+    """Report one file for --explain; a file that fails to load is reported, not fatal, so a batch goes on.
+
+    Whatever the module prints while it loads goes to stderr, so stdout stays one JSON line per file.
+    """
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            model = load_model(path)
+        except Exception as error:
+            return {"load_error": f"{type(error).__name__}: {str(error)[:300]}"}
+        translates = explain(model)
+    return {
+        "translates": translates,
+        "skipped": dict(model.skipped),
+        "not_functions": dict(model.not_functions),
+        "notes": {name: list(found) for name, found in model.notes.items()},
+        "untracked_state": dict(model.untracked),
+    }
 
 
 def _report(model: Model, result: Result, seconds: float) -> None:

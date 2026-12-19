@@ -10,6 +10,7 @@ PLAIN = Counter("plain", "plain", registry=registry)
 LEVEL = Gauge("level", "level", registry=registry)
 count = 0
 
+
 def call(outcome: Literal["ok", "failed"], amount: Literal[-1, 0, 2]) -> None:
     global count
     CALLS.labels(outcome).inc()
@@ -17,6 +18,7 @@ def call(outcome: Literal["ok", "failed"], amount: Literal[-1, 0, 2]) -> None:
     PLAIN.inc()
     LEVEL.set(amount)
     count = (count + 1) % 3
+
 
 def invariant() -> bool:
     return count < 3

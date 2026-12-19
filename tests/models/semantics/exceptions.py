@@ -1,6 +1,6 @@
 """Except clauses naming built-in classes by any spelling, or a library's class, which nothing here raises."""
 
-import asyncio
+import builtins
 import json
 from typing import Literal
 
@@ -15,7 +15,7 @@ def step(key: Literal["x", "y"]) -> None:
             raise FileNotFoundError("gone")
     except json.JSONDecodeError:
         count = -1
-    except (asyncio.TimeoutError, LookupError):
+    except (builtins.TimeoutError, LookupError):
         count = 3
     except OSError:
         count = 0

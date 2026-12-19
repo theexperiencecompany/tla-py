@@ -1,0 +1,553 @@
+"""Class instances in TLA+: a heap of objects that values refer to, as Python's names refer to objects.
+
+An object is a heap entry [cls, f]: its class and a function from attribute name to value.
+A value that is an object is [t |-> "ref", id, cls, eq, hash]; eq and hash say whether the
+class compares and hashes by identity or by value. Two names holding one object hold one id,
+so a change through either is seen through both, as in Python.
+
+The heap is one more state variable. After every step its objects are renumbered in the
+order a fixed walk of the state first reaches them, and objects nothing reaches are dropped,
+so two states that differ only in heap numbering or garbage are one state. The Python
+fingerprint walks a state in the same order (fingerprint.py), so both engines count the
+same states.
+"""
+
+import ast
+import asyncio
+import dataclasses
+import enum
+import inspect
+import types
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+
+from tla_py.encode import _string_literal, to_tla
+from tla_py.errors import TranslationError
+from tla_py.fingerprint import instance_fields, is_instance
+
+HEAP = "tlapy_heap"
+HEAP_FIELD = f"g_{HEAP}"
+# Library hooks that would change what an attribute access, truth test or iteration does.
+CUSTOM_HOOKS = ("__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__bool__", "__len__", "__iter__")
+COMPARISON_HOOKS = ("__eq__", "__ne__", "__hash__")
+INIT_METHODS = ("__init__", "__post_init__")
+
+
+class MethodKind(enum.StrEnum):
+    METHOD = "method"
+    STATIC = "static"
+    PROPERTY = "property"
+
+
+@dataclass(frozen=True)
+class Method:
+    """Where a name on a class resolves: a def in this module, or code tla-py doesn't translate."""
+
+    owner: str
+    node: ast.FunctionDef | None
+    kind: MethodKind
+
+    @property
+    def operator(self) -> str:
+        return method_operator(self.owner, self.node.name if self.node else "")
+
+
+@dataclass
+class ClassInfo:
+    """What the translation needs to know about one class whose instances may appear."""
+
+    name: str
+    cls: type
+    node: ast.ClassDef | None
+    eq: str
+    hash: str
+    refusal: str = ""
+    frozen: bool = False
+    pydantic_fields: frozenset[str] | None = None
+    compared: tuple[str, ...] = ()
+    data: dict[str, object] = field(default_factory=dict)
+    methods: dict[str, Method] = field(default_factory=dict)
+    library_names: frozenset[str] = frozenset()
+    bases: tuple[str, ...] = ()
+
+    def ref(self, index: str) -> str:
+        return f'[t |-> "ref", id |-> {index}, cls |-> "{self.name}", eq |-> "{self.eq}", hash |-> "{self.hash}"]'
+
+
+def method_operator(owner: str, method: str) -> str:
+    return f"{owner}__{method}"
+
+
+class Classes:
+    """Every class the model's objects may have, read from the module and from its values."""
+
+    def __init__(self, module: types.ModuleType, tree: ast.Module, values: Iterable[object], exceptions: set[str]):
+        self.module = module
+        self.by_name: dict[str, ClassInfo] = {}
+        self.by_class: dict[type, ClassInfo] = {}
+        self.enums: dict[str, type] = {}
+        nodes = {
+            node.name: node for node in tree.body if isinstance(node, ast.ClassDef) and node.name not in exceptions
+        }
+        for name, node in nodes.items():
+            cls = getattr(module, name, None)
+            if isinstance(cls, type) and issubclass(cls, enum.Enum):
+                self.enums[cls.__name__] = cls
+            elif isinstance(cls, type):
+                self._add(cls, node)
+        for value in values:
+            for found in instances(value):
+                if isinstance(found, enum.Enum):
+                    self.enums[type(found).__name__] = type(found)
+                elif type(found) not in self.by_class:
+                    self._add(type(found), None)
+        self.field_names = self._field_names(tree)
+
+    @property
+    def is_used(self) -> bool:
+        return bool(self.by_name)
+
+    def _add(self, cls: type, node: ast.ClassDef | None) -> None:
+        name = cls.__name__
+        while name in self.by_name:
+            name += "_"
+        info = ClassInfo(name, cls, node, eq="id", hash="id")
+        self.by_name[name] = info
+        self.by_class[cls] = info
+        self._describe(info)
+
+    def _describe(self, info: ClassInfo) -> None:
+        cls = info.cls
+        is_pydantic = hasattr(cls, "model_fields") and hasattr(cls, "model_validate")
+        for hook in CUSTOM_HOOKS + COMPARISON_HOOKS:
+            owner = _owner(cls, hook)
+            if owner is None or owner is object or _is_generated(vars(owner)[hook]):
+                continue
+            info.refusal = f"{cls.__qualname__} defines {hook}, which tla-py doesn't translate"
+        if hasattr(cls, "__slots__") and not is_pydantic and "__dict__" not in getattr(cls, "__slots__", ()):
+            info.refusal = f"{cls.__qualname__} has __slots__, which tla-py doesn't translate"
+        info.eq = "id" if cls.__eq__ is object.__eq__ else "value"
+        info.hash = "none" if cls.__hash__ is None else "id" if cls.__hash__ is object.__hash__ else "value"
+        if dataclasses.is_dataclass(cls):
+            parameters = cls.__dataclass_params__  # type: ignore[attr-defined]
+            info.frozen = parameters.frozen
+            info.compared = tuple(item.name for item in dataclasses.fields(cls) if item.compare)
+        if is_pydantic:
+            config = getattr(cls, "model_config", {})
+            info.pydantic_fields = frozenset(cls.model_fields)  # type: ignore[attr-defined]
+            info.compared = tuple(cls.model_fields)  # type: ignore[attr-defined]
+            if config.get("frozen") or config.get("validate_assignment") or config.get("extra") == "allow":
+                info.frozen = True
+        module_bases = []
+        library_names: set[str] = set()
+        for base in cls.__mro__:
+            if base is object:
+                continue
+            base_node = self._node_of(base)
+            if base_node is None:
+                library_names |= {name for name in vars(base) if not _is_dunder(name)}
+            else:
+                module_bases.append(base.__name__)
+            for name, value in vars(base).items():
+                if (_is_dunder(name) and name not in INIT_METHODS) or name in info.methods or name in info.data:
+                    continue
+                if base_node is None:
+                    if name in INIT_METHODS:
+                        continue
+                    if callable(value) or isinstance(value, property | staticmethod | classmethod):
+                        info.methods[name] = Method(base.__qualname__, None, MethodKind.METHOD)
+                    continue
+                method = _method(base.__name__, base_node, name, value)
+                if method is not None:
+                    info.methods[name] = method
+                elif not callable(value):
+                    info.data[name] = value
+        info.bases = tuple(module_bases)
+        info.library_names = frozenset(library_names)
+
+    def _node_of(self, cls: type) -> ast.ClassDef | None:
+        if getattr(self.module, cls.__name__, None) is not cls:
+            return None
+        info = self.by_class.get(cls)
+        if info is not None:
+            return info.node
+        try:
+            tree = ast.parse(inspect.getsource(self.module))
+        except (OSError, TypeError):
+            return None
+        return next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls.__name__), None)
+
+    def _field_names(self, tree: ast.Module) -> tuple[str, ...]:
+        names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del):
+                names.add(node.attr)
+        for info in self.by_name.values():
+            if dataclasses.is_dataclass(info.cls):
+                names |= {item.name for item in dataclasses.fields(info.cls)}
+            names |= set(info.pydantic_fields or ())
+            for statement in info.node.body if info.node else []:
+                if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+                    names.add(statement.target.id)
+        return tuple(sorted(names))
+
+    def info(self, value: object) -> ClassInfo:
+        info = self.by_class.get(type(value))
+        if info is None:
+            raise TranslationError(f"tla-py can't translate an object of class {type(value).__qualname__}")
+        if info.refusal:
+            raise TranslationError(info.refusal)
+        return info
+
+    def check(self, name: str) -> ClassInfo:
+        """Return the class tla-py may construct or dispatch to by this name, or say why not."""
+        info = self.by_name[name]
+        if info.refusal:
+            raise TranslationError(info.refusal)
+        return info
+
+    def methods_named(self, name: str) -> dict[str, Method]:
+        """Every class's resolution of a method name; a class without it raises AttributeError."""
+        return {info.name: info.methods[name] for info in self.by_name.values() if name in info.methods}
+
+    # ------------------------------------------------------------------ values
+
+    def layout(self, values: list[object]) -> tuple[list[str], list[str]]:
+        """Encode values and the objects they reach, numbered in the walk order Canon uses."""
+        order: list[object] = []
+        index: dict[int, int] = {}
+
+        def visit(value: object) -> None:
+            if is_instance(value):
+                if id(value) in index:
+                    return
+                index[id(value)] = len(order) + 1
+                order.append(value)
+                fields = instance_fields(value)
+                for name in sorted(fields):
+                    if name not in self.field_names:
+                        raise TranslationError(
+                            f"an object of class {type(value).__qualname__} has attribute {name}, "
+                            "which no code in the module sets"
+                        )
+                    visit(fields[name])
+            elif isinstance(value, list | tuple):
+                for item in value:
+                    visit(item)
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    if is_instance(key) and self.info(key).hash == "value":
+                        raise TranslationError("tla-py can't translate a dict keyed by objects hashed by value")
+                    visit(key)
+                    visit(item)
+            elif isinstance(value, set | frozenset) and any(
+                is_instance(found) for item in value for found in instances(item)
+            ):
+                raise TranslationError("tla-py can't translate a set of objects, whose order is hash order")
+
+        for value in values:
+            visit(value)
+        _check_unshared_containers(values)
+
+        def refer(value: object) -> str:
+            return self.info(value).ref(str(index[id(value)]))
+
+        heap = []
+        for value in order:
+            fields = instance_fields(value)
+            entries = ", ".join(f"{name} |-> {to_tla(fields[name], refer)}" for name in sorted(fields))
+            heap.append(f'[cls |-> "{self.info(value).name}", f |-> {f"[{entries}]" if entries else "<<>>"}]')
+        return [to_tla(value, refer) for value in values], heap
+
+    def grafted(self, value: object) -> str:
+        """An argument value with the objects it reaches, to be appended to the heap when a call starts."""
+        values, heap = self.layout([value])
+        return f"[v |-> {values[0]}, h |-> <<{', '.join(heap)}>>]"
+
+    # --------------------------------------------------------------- operators
+
+    def definitions(self) -> list[str]:
+        """The heap operators for this model's classes and attribute names."""
+        field_order = ", ".join(_string_literal(name) for name in self.field_names)
+        lines = [
+            f"FieldOrder == <<{field_order}>>",
+            *_walk_operators(),
+            self._class_attribute(),
+            "EnumAttr(x, name) ==",
+            '  CASE name = "value" -> x.v [] name = "name" -> PyStr(x.n)',
+            '    [] OTHER -> Gap("attribute ." \\o name \\o " of an Enum member")',
+            "(* Reading x.name: the object's own attribute first, then its class's. *)",
+            "GetAttr(h, x, name) ==",
+            '  CASE x.t = "ref" -> IF name \\in DOMAIN h[x.id].f THEN h[x.id].f[name] ELSE ClassAttr(x.cls, name)',
+            '    [] x.t = "enum" -> EnumAttr(x, name)',
+            "    [] OTHER -> GetField(x, name)",
+            "(* The heap after x.name = v, or the exception the assignment raises. *)",
+            "WriteAttr(h, x, name, v) ==",
+            "  LET o == h[x.id] IN",
+            '  [t |-> "heap", h |-> [h EXCEPT ![x.id] = [o EXCEPT !.f = IF name \\in DOMAIN o.f',
+            "                        THEN [o.f EXCEPT ![name] = v] ELSE o.f @@ (name :> v)]]]",
+            self._set_attribute(),
+            "(* Write back a value changed in place, such as x.items after x.items.append(v). *)",
+            "SetField(h, x, name, v) ==",
+            "  IF name \\in DOMAIN h[x.id].f THEN WriteAttr(h, x, name, v)",
+            '  ELSE Gap("changing the class attribute ." \\o name \\o " in place")',
+            "(* A new, empty object of a class: the heap with it, and a reference to it. *)",
+            "NewObject(h, ref) == [h |-> Append(h, [cls |-> ref.cls, f |-> <<>>]), r |-> ref]",
+            self._compared_names(),
+            *_equality_operators(),
+        ]
+        return lines
+
+    def _class_attribute(self) -> str:
+        arms = []
+        for info in self.by_name.values():
+            for name, value in info.data.items():
+                try:
+                    literal = to_tla(value)
+                except TranslationError:
+                    literal = f'Gap("the class attribute {info.name}.{name}")'
+                arms.append(f'c = "{info.name}" /\\ name = "{name}" -> {literal}')
+            for name in [*info.methods, *(info.library_names - set(info.data) - set(info.methods))]:
+                arms.append(f'c = "{info.name}" /\\ name = "{name}" -> Gap("the method {info.name}.{name} as a value")')
+        missing = 'Err("AttributeError", "\'" \\o c \\o "\' object has no attribute \'" \\o name \\o "\'")'
+        return "ClassAttr(c, name) ==\n  " + _case([*arms, f"OTHER -> {missing}"])
+
+    def _set_attribute(self) -> str:
+        arms = []
+        for info in self.by_name.values():
+            properties = {name for name, method in info.methods.items() if method.kind is MethodKind.PROPERTY}
+            if info.frozen and info.pydantic_fields is not None:
+                arms.append(f'x.cls = "{info.name}" -> Gap("setting an attribute of a frozen or validating model")')
+            elif info.frozen:
+                arms.append(
+                    f'x.cls = "{info.name}" -> '
+                    'Err("FrozenInstanceError", "cannot assign to field \'" \\o name \\o "\'")'
+                )
+            elif info.pydantic_fields is not None:
+                fields = ", ".join(f'"{name}"' for name in sorted(info.pydantic_fields))
+                arms.append(
+                    f'x.cls = "{info.name}" -> IF name \\in {{{fields}}} THEN WriteAttr(h, x, name, v) '
+                    f'ELSE Err("ValueError", "\\"{info.cls.__name__}\\" object has no field \\"" \\o name \\o "\\"")'
+                )
+            elif properties:
+                names = ", ".join(f'"{name}"' for name in sorted(properties))
+                arms.append(
+                    f'x.cls = "{info.name}" -> IF name \\in {{{names}}} THEN Gap("setting the property ." \\o name) '
+                    "ELSE WriteAttr(h, x, name, v)"
+                )
+        arms.append("OTHER -> WriteAttr(h, x, name, v)")
+        return (
+            "SetAttr(h, x, name, v) ==\n"
+            '  IF x.t # "ref" THEN Gap("setting attribute ." \\o name \\o " of a " \\o TypeName(x))\n'
+            "  ELSE " + _case(arms)
+        )
+
+    def _compared_names(self) -> str:
+        arms = [
+            f'c = "{info.name}" -> {{{", ".join(_string_literal(name) for name in info.compared)}}}'
+            for info in self.by_name.values()
+        ]
+        return "ComparedNames(c) == " + _case([*arms, "OTHER -> {}"])
+
+    def decoder(self) -> "Decoder":
+        return Decoder({info.name: info.cls for info in self.by_name.values()}, dict(self.enums))
+
+
+class Decoder:
+    """Rebuild Python objects from the heap TLC prints, one object per heap entry."""
+
+    def __init__(self, classes: dict[str, type], enums: dict[str, type]) -> None:
+        self.classes = classes
+        self.enums = enums
+
+    def resolver(
+        self, heap: list[object], decode: Callable[[object, Callable[[dict[str, object]], object]], object]
+    ) -> Callable[[dict[str, object]], object]:
+        """Return how to turn a ref or Enum value into its Python object, building each heap entry once."""
+        built: list[object] = []
+        for entry in heap:
+            cls = self.classes[str(entry["cls"])]  # type: ignore[index]
+            built.append(cls.model_construct() if hasattr(cls, "model_construct") else object.__new__(cls))
+
+        def resolve(value: dict[str, object]) -> object:
+            if value["t"] == "enum":
+                return self.enum(value)
+            return built[int(value["id"]) - 1]  # type: ignore[call-overload]
+
+        for instance, entry in zip(built, heap, strict=True):
+            fields = entry["f"] if isinstance(entry["f"], dict) else {}  # type: ignore[index]
+            attributes = vars(instance)
+            attributes.clear()
+            for name, value in fields.items():
+                attributes[name] = decode(value, resolve)
+        return resolve
+
+    def enum(self, value: dict[str, object]) -> object:
+        return self.enums[str(value["cls"])][str(value["n"])]
+
+
+def _case(arms: list[str]) -> str:
+    """A TLA+ CASE over arms whose last is OTHER; with only OTHER, just its value."""
+    if len(arms) == 1:
+        return arms[0].removeprefix("OTHER -> ")
+    return "CASE " + "\n    [] ".join(arms)
+
+
+def _walk_operators() -> list[str]:
+    """Walk a state to number its objects, then renumber every reference and drop unreached objects."""
+    return [
+        "RECURSIVE HasRef(_)",
+        "HasRef(v) ==",
+        '  CASE v.t = "ref" -> TRUE',
+        "    [] v.t \\in SeqKinds -> \\E i \\in 1..Len(v.v) : HasRef(v.v[i])",
+        '    [] v.t \\in {"set", "frozenset"} -> \\E x \\in v.v : HasRef(x)',
+        "    [] OTHER -> FALSE",
+        "RECURSIVE Visit(_, _, _), VisitSeq(_, _, _), VisitFields(_, _, _, _)",
+        "Visit(h, v, seen) ==",
+        '  CASE v.t = "ref" ->',
+        "         IF \\E i \\in 1..Len(seen) : seen[i] = v.id THEN seen",
+        "         ELSE VisitFields(h, h[v.id].f, 1, Append(seen, v.id))",
+        "    [] v.t \\in SeqKinds -> VisitSeq(h, v.v, seen)",
+        '    [] v.t = "dict" -> VisitSeq(h, [i \\in 1..(2 * Len(v.k)) |->',
+        "                          IF i % 2 = 1 THEN v.k[(i + 1) \\div 2] ELSE v.v[i \\div 2]], seen)",
+        '    [] v.t \\in {"set", "frozenset"} ->',
+        '         IF \\E x \\in v.v : HasRef(x) THEN Assert(FALSE, "tla-py-gap: a set of objects") ELSE seen',
+        "    [] OTHER -> seen",
+        "VisitSeq(h, s, seen) == IF s = <<>> THEN seen ELSE VisitSeq(h, Tail(s), Visit(h, Head(s), seen))",
+        "VisitFields(h, f, i, seen) ==",
+        "  IF i > Len(FieldOrder) THEN seen",
+        "  ELSE VisitFields(h, f, i + 1,",
+        "                   IF FieldOrder[i] \\in DOMAIN f THEN Visit(h, f[FieldOrder[i]], seen) ELSE seen)",
+        "HeapPosition(seen, id) == CHOOSE i \\in 1..Len(seen) : seen[i] = id",
+        "RECURSIVE Renumber(_, _)",
+        "Renumber(v, seen) ==",
+        '  CASE v.t = "ref" -> [v EXCEPT !.id = HeapPosition(seen, @)]',
+        "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
+        '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Renumber(@[i], seen)],',
+        "                               !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
+        "    [] OTHER -> v",
+        "(* The values and heap renumbered in walk order, without the objects no value reaches. *)",
+        "Canon(values, h) ==",
+        "  LET seen == VisitSeq(h, values, <<>>) IN",
+        "  <<[i \\in 1..Len(values) |-> Renumber(values[i], seen)],",
+        "    [j \\in 1..Len(seen) |-> [h[seen[j]] EXCEPT !.f = [n \\in DOMAIN @ |-> Renumber(@[n], seen)]]]>>",
+        "RECURSIVE Shift(_, _)",
+        "Shift(v, k) ==",
+        '  CASE v.t = "ref" -> [v EXCEPT !.id = @ + k]',
+        "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",
+        '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Shift(@[i], k)],',
+        "                               !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",
+        "    [] OTHER -> v",
+        "(* Append an argument's own objects to the heap: the heap after, and the argument. *)",
+        "Graft(h, a) ==",
+        "  [h |-> h \\o [j \\in 1..Len(a.h) |-> [a.h[j] EXCEPT !.f = [n \\in DOMAIN @ |-> Shift(@[n], Len(h))]]],",
+        "   r |-> Shift(a.v, Len(h))]",
+    ]
+
+
+def _equality_operators() -> list[str]:
+    """== with the heap: objects of a class that compares by value compare their compared fields."""
+    return [
+        "RECURSIVE DeepEq(_, _, _)",
+        "DeepEq(h, a, b) ==",
+        '  IF a.t = "ref" /\\ b.t = "ref" THEN',
+        "    a.id = b.id",
+        '    \\/ (a.cls = b.cls /\\ a.eq = "value"',
+        "        /\\ \\A n \\in ComparedNames(a.cls) :",
+        "             /\\ (n \\in DOMAIN h[a.id].f) = (n \\in DOMAIN h[b.id].f)",
+        "             /\\ n \\in DOMAIN h[a.id].f => DeepEq(h, h[a.id].f[n], h[b.id].f[n]))",
+        '  ELSE IF a.t = b.t /\\ a.t \\in {"list", "tuple"}',
+        "    THEN Len(a.v) = Len(b.v) /\\ \\A i \\in 1..Len(a.v) : DeepEq(h, a.v[i], b.v[i])",
+        '  ELSE IF a.t = "dict" /\\ b.t = "dict"',
+        "    THEN Len(a.k) = Len(b.k)",
+        "         /\\ \\A i \\in 1..Len(a.k) : \\E j \\in 1..Len(b.k) :",
+        "              Eq(a.k[i], b.k[j]) /\\ DeepEq(h, a.v[i], b.v[j])",
+        "  ELSE Eq(a, b)",
+        "PyEqH(h, a, b) == PyBool(DeepEq(h, a, b))",
+        "PyNeH(h, a, b) == PyBool(~DeepEq(h, a, b))",
+    ]
+
+
+def instances(value: object) -> Iterator[object]:
+    """Yield every object and Enum member a value reaches."""
+    stack = [value]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if id(current) in seen or isinstance(current, asyncio.Lock):
+            continue
+        seen.add(id(current))
+        if isinstance(current, enum.Enum):
+            yield current
+        elif isinstance(current, list | tuple | set | frozenset):
+            stack.extend(current)
+        elif isinstance(current, dict):
+            stack.extend(current.keys())
+            stack.extend(current.values())
+        elif is_instance(current):
+            yield current
+            stack.extend(instance_fields(current).values())
+
+
+def _check_unshared_containers(values: list[object]) -> None:
+    """Refuse a list, dict or set reachable twice: TLA+ copies containers, so sharing one would be lost."""
+    seen: set[int] = set()
+    visited: set[int] = set()
+
+    def walk(value: object) -> None:
+        if isinstance(value, list | dict | set):
+            if id(value) in seen:
+                raise TranslationError(
+                    "two places in the state hold one list, dict or set, which tla-py's TLA+ copies; "
+                    "give each its own copy"
+                )
+            seen.add(id(value))
+        if id(value) in visited:
+            return
+        visited.add(id(value))
+        if isinstance(value, list | tuple | set | frozenset):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                walk(key)
+                walk(item)
+        elif is_instance(value):
+            for item in instance_fields(value).values():
+                walk(item)
+
+    for value in values:
+        walk(value)
+
+
+def _owner(cls: type, name: str) -> type | None:
+    return next((base for base in cls.__mro__ if name in vars(base)), None)
+
+
+def _is_generated(method: object) -> bool:
+    """True when dataclasses or Pydantic wrote this method, so tla-py knows what it does."""
+    if method is None:
+        return True
+    code = getattr(method, "__code__", None)
+    module = getattr(method, "__module__", "") or ""
+    return (code is not None and code.co_filename == "<string>") or module.startswith("pydantic")
+
+
+def _is_dunder(name: str) -> bool:
+    return name.startswith("__") and name.endswith("__")
+
+
+def _method(owner: str, node: ast.ClassDef, name: str, value: object) -> Method | None:
+    definition = next(
+        (item for item in node.body if isinstance(item, ast.FunctionDef) and item.name == name),
+        None,
+    )
+    if definition is None:
+        return None
+    if isinstance(value, staticmethod):
+        return Method(owner, definition, MethodKind.STATIC)
+    if isinstance(value, property):
+        return Method(owner, definition, MethodKind.PROPERTY)
+    if isinstance(value, types.FunctionType) and not definition.decorator_list:
+        return Method(owner, definition, MethodKind.METHOD)
+    return Method(owner, None, MethodKind.METHOD)

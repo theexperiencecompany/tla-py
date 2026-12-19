@@ -94,7 +94,7 @@ def _classify(value: object, definition: types.FunctionType) -> Target:
             # Calling it is calling what it wraps: run the real wrapper, translate what it wraps.
             inner = _classify(wrapped, definition)
             return Target(
-                value,
+                inner.call if inner.kind is CallKind.CACHE else value,
                 definition,
                 inner.note,
                 inner.runs_definition_only,
@@ -168,7 +168,7 @@ def _is_identity_wrapper(value: object) -> bool:
     return (
         isinstance(call, ast.Call)
         and isinstance(call.func, ast.Name)
-        and call.func.id in getattr(value, "__code__", types.CodeType).co_freevars
+        and _closure_value(value, call.func.id) is getattr(value, "__wrapped__", None)
         and len(call.args) == 1
         and isinstance(call.args[0], ast.Starred)
         and isinstance(call.args[0].value, ast.Name)
@@ -178,6 +178,15 @@ def _is_identity_wrapper(value: object) -> bool:
         and isinstance(call.keywords[0].value, ast.Name)
         and call.keywords[0].value.id == arguments.kwarg.arg
     )
+
+
+def _closure_value(function: object, name: str) -> object:
+    """The value a function's closure holds for a free variable, or None."""
+    code = getattr(function, "__code__", None)
+    closure = getattr(function, "__closure__", None) or ()
+    if code is None or name not in code.co_freevars:
+        return None
+    return closure[code.co_freevars.index(name)].cell_contents
 
 
 def is_docstring(statement: ast.stmt) -> bool:

@@ -187,7 +187,7 @@ class _Translator(ObjectTranslation):
             if method.node is not None and method.owner == info.name
         }
         self.raw_store_functions: set[str] = set()
-        self.mutated_attributes, self.safe_attributes = attribute_safety(self.tree)
+        self.attributes = attribute_safety(self.tree)
         self.constant_objects = _constant_objects(self.tree, model)
         methods_by_name: dict[str, list[ast.FunctionDef]] = {}
         for node in self.method_nodes.values():
@@ -202,6 +202,8 @@ class _Translator(ObjectTranslation):
             self.effects.must_be_statement,
             lambda call: isinstance(call.func, ast.Attribute) and call.func.attr in MUTATING_METHODS,
             self.is_isolated_effect,
+            self.attributes.in_place,
+            self.attributes.names_in_place,
         )
 
     # ------------------------------------------------------------------ module
@@ -974,7 +976,7 @@ class _Translator(ObjectTranslation):
         operator = _binary_operator(op, target.lineno)
         if isinstance(target, ast.Attribute):
             # += on a list changes it in place; another holder of that list would see it, which TLA+ values can't.
-            shared = target.attr not in self.safe_attributes
+            shared = target.attr not in self.attributes.safe
 
             def combine(old: str, right: str) -> str:
                 result = f"{operator}({old}, {right})"

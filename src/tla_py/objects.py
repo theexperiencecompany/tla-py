@@ -29,7 +29,7 @@ HEAP = "tlapy_heap"
 HEAP_FIELD = f"g_{HEAP}"
 # Library hooks that would change what an attribute access, truth test or iteration does.
 CUSTOM_HOOKS = ("__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__bool__", "__len__", "__iter__")
-COMPARISON_HOOKS = ("__eq__", "__hash__")
+COMPARISON_HOOKS = ("__eq__", "__ne__", "__hash__")
 INIT_METHODS = ("__init__", "__post_init__")
 
 
@@ -236,9 +236,13 @@ class Classes:
                     visit(item)
             elif isinstance(value, dict):
                 for key, item in value.items():
+                    if is_instance(key) and self.info(key).hash == "value":
+                        raise TranslationError("tla-py can't translate a dict keyed by objects hashed by value")
                     visit(key)
                     visit(item)
-            elif isinstance(value, set | frozenset) and any(is_instance(item) for item in value):
+            elif isinstance(value, set | frozenset) and any(
+                is_instance(found) for item in value for found in instances(item)
+            ):
                 raise TranslationError("tla-py can't translate a set of objects, whose order is hash order")
 
         for value in values:
@@ -392,6 +396,12 @@ def _case(arms: list[str]) -> str:
 def _walk_operators() -> list[str]:
     """Walk a state to number its objects, then renumber every reference and drop unreached objects."""
     return [
+        "RECURSIVE HasRef(_)",
+        "HasRef(v) ==",
+        '  CASE v.t = "ref" -> TRUE',
+        "    [] v.t \\in SeqKinds -> \\E i \\in 1..Len(v.v) : HasRef(v.v[i])",
+        '    [] v.t \\in {"set", "frozenset"} -> \\E x \\in v.v : HasRef(x)',
+        "    [] OTHER -> FALSE",
         "RECURSIVE Visit(_, _, _), VisitSeq(_, _, _), VisitFields(_, _, _, _)",
         "Visit(h, v, seen) ==",
         '  CASE v.t = "ref" ->',
@@ -401,7 +411,7 @@ def _walk_operators() -> list[str]:
         '    [] v.t = "dict" -> VisitSeq(h, [i \\in 1..(2 * Len(v.k)) |->',
         "                          IF i % 2 = 1 THEN v.k[(i + 1) \\div 2] ELSE v.v[i \\div 2]], seen)",
         '    [] v.t \\in {"set", "frozenset"} ->',
-        '         IF \\E x \\in v.v : x.t = "ref" THEN Assert(FALSE, "tla-py-gap: a set of objects") ELSE seen',
+        '         IF \\E x \\in v.v : HasRef(x) THEN Assert(FALSE, "tla-py-gap: a set of objects") ELSE seen',
         "    [] OTHER -> seen",
         "VisitSeq(h, s, seen) == IF s = <<>> THEN seen ELSE VisitSeq(h, Tail(s), Visit(h, Head(s), seen))",
         "VisitFields(h, f, i, seen) ==",

@@ -52,10 +52,13 @@ def bind(call: ast.Call, name: str, signature: inspect.Signature, *, skip: int =
             f"tla-py translates *x and **x in a call only in a def's parameters ({name}, line {call.lineno})"
         )
     parameters = list(signature.parameters.values())[skip:]
-    ordered = sorted(
-        [*((argument, None) for argument in call.args), *((keyword.value, keyword.arg) for keyword in call.keywords)],
-        key=lambda pair: (pair[0].lineno, pair[0].col_offset),
-    )
+    written = [
+        *((argument, None) for argument in call.args),
+        *((keyword.value, keyword.arg) for keyword in call.keywords),
+    ]
+    # Source order; a generated argument (a lowering's temporary) has no column, and keeps written order.
+    has_columns = all(hasattr(expression, "col_offset") for expression, _keyword in written)
+    ordered = sorted(written, key=lambda pair: (pair[0].lineno, pair[0].col_offset)) if has_columns else written
     index_of = {id(expression): index for index, (expression, _keyword) in enumerate(ordered)}
     positional = [index_of[id(argument)] for argument in call.args]
     keywords = {keyword.arg: index_of[id(keyword.value)] for keyword in call.keywords if keyword.arg is not None}

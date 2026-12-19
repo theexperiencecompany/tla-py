@@ -8,6 +8,7 @@ min_length/max_length, pattern) narrow a field's list and add its boundary value
 """
 
 import collections.abc
+import copy
 import dataclasses
 import datetime
 import enum
@@ -187,6 +188,8 @@ class _Lister:
         scalar = _scalar(hint)
         if scalar is not None:
             return scalar
+        if hint is typing.Never or hint is typing.NoReturn:
+            return []
         if callable(hint) and hasattr(hint, "__supertype__"):
             return self.values(hint.__supertype__, Constraints(), expanding)
         if isinstance(hint, TypeVar):
@@ -270,7 +273,8 @@ class _Lister:
                 field.name: value for field, value in zip(fields, combination, strict=True) if value is not OMITTED
             }
             try:
-                built.append(build(arguments))
+                # A validator may change an argument in place; the next combination must see the original.
+                built.append(build(copy.deepcopy(arguments)))
             except (ValueError, TypeError) as error:
                 # The class's own validation rejects this combination, so no caller can pass it.
                 rejected = error

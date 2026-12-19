@@ -25,6 +25,8 @@ class Hoister:
         is_effect: Callable[[ast.Call], bool],
         is_container_method: Callable[[ast.Call], bool],
         is_isolated: Callable[[ast.Call, ast.expr], bool],
+        changed_in_place: frozenset[str] = frozenset(),
+        changed_names: frozenset[str] = frozenset(),
     ) -> None:
         """is_container_method: a call that may change a list, dict or set receiver in place, which has no
         object identity to bind; is_isolated: an effect that can't change what such a receiver (the second
@@ -32,11 +34,15 @@ class Hoister:
         self.is_effect = is_effect
         self.is_container_method = is_container_method
         self.is_isolated = is_isolated
+        self.changed_in_place = changed_in_place
+        self.changed_names = changed_names
+        self.globals: set[str] = set()
         self.counter = itertools.count(1)
 
     def function(self, node: ast.FunctionDef) -> ast.FunctionDef:
         if not any(isinstance(sub, ast.Call) and self.is_effect(sub) for sub in ast.walk(node)):
             return node
+        self.globals = {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
         rewritten = copy.copy(node)
         rewritten.body = self._block(node.body)
         return ast.fix_missing_locations(rewritten)
@@ -64,7 +70,8 @@ class Hoister:
                 new.value = self._expr(value, prelude, is_top=True)  # type: ignore[attr-defined]
             case ast.AugAssign(target=target, value=value):
                 self._refuse([target], "the target of an assignment")
-                if self._has_effect(value) and not isinstance(target, ast.Name):
+                # Python reads the target before the value; only a local can't change in between.
+                if self._has_effect(value) and (not isinstance(target, ast.Name) or target.id in self.globals):
                     raise self._error(
                         "an augmented assignment to an attribute or item whose value changes state", value
                     )
@@ -202,13 +209,30 @@ class Hoister:
             return self._bind(new, prelude)
         return new
 
+    def _check_held(self, operand: ast.expr, effects: list[ast.Call]) -> None:
+        """An operand read before a state change holds a copy in TLA+; refuse when the change could alter it."""
+        reads_container = any(
+            (isinstance(sub, ast.Attribute) and sub.attr in self.changed_in_place)
+            or (isinstance(sub, ast.Name) and sub.id in self.changed_names)
+            for sub in ast.walk(operand)
+        )
+        if reads_container and not all(self.is_isolated(effect, operand) for effect in effects):
+            raise self._error("a call that changes state after reading a container it may change", operand)
+
     def _operands(self, children: list[ast.expr], prelude: list[ast.stmt]) -> list[ast.expr]:
         """Rewrite children evaluated left to right; bind each one evaluated before a later state change."""
         last = max((index for index, child in enumerate(children) if self._has_effect(child)), default=-1)
+        later_effects = [
+            sub
+            for child in children[1:]
+            for sub in ast.walk(child)
+            if isinstance(sub, ast.Call) and self.is_effect(sub)
+        ]
         result = []
         for index, child in enumerate(children):
             rewritten = self._expr(child, prelude, is_top=False)
             if index < last and not isinstance(rewritten, ast.Constant):
+                self._check_held(child, later_effects)
                 rewritten = self._bind(rewritten, prelude)
             result.append(rewritten)
         return result

@@ -361,7 +361,10 @@ def _parameter_domains(
         if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
             hint: object = tuple[hints[name], ...] if name in hints else None  # type: ignore[valid-type]
         elif parameter.kind is inspect.Parameter.VAR_KEYWORD:
-            keys = typing.Literal[KEYWORD_NAMES]  # type: ignore[valid-type]
+            # A key that names another parameter would bind it twice, which no caller can do.
+            named = {other.name for other in parameters.values() if other.kind is not inspect.Parameter.POSITIONAL_ONLY}
+            free = tuple(key for key in KEYWORD_NAMES if key not in named)
+            keys = typing.Literal[free] if free else typing.Never  # type: ignore[valid-type]
             hint = dict[keys, hints[name]] if name in hints else None  # type: ignore[valid-type]
         else:
             hint = hints.get(name)

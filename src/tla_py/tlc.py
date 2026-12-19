@@ -171,6 +171,9 @@ def _read_state(model: Model, text: str, decoder: Decoder | None = None) -> tupl
     if decoder is not None:
         heap = values.get(HEAP_FIELD, [])
         resolve = decoder.resolver(heap if isinstance(heap, list) else [], decode)
+    if last is not None and isinstance(last.get("args"), list):
+        # Decoded here, with the state's resolver, so an Enum or object argument reads like the state does.
+        last = {**last, "args": [decode(argument, resolve) for argument in last["args"]]}  # type: ignore[union-attr]
     return {name: decode(values[f"g_{name}"], resolve) for name in model.state_names}, last
 
 
@@ -381,7 +384,7 @@ class _AsyncTrace:
         arguments_raw = last["args"]
         if not isinstance(arguments_raw, list):
             raise TlcError(f"can't read TLC's call arguments: {arguments_raw!r}")
-        arguments = tuple(decode(argument) for argument in arguments_raw)
+        arguments = tuple(arguments_raw)
         slot = int(last["slot"])  # type: ignore[call-overload]
         if last["act"] == "start":
             return Start(action, arguments), task_label(action.label(arguments), slot, is_resume=False)

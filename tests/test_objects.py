@@ -246,3 +246,133 @@ def test_attributes_of_an_imported_object_nothing_changes_are_constants(tmp_path
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert find_differences(direct, tlc) == []
     assert direct.distinct == 3
+
+
+def _write(tmp_path: Path, name: str, source: str) -> Path:
+    path = tmp_path / f"{name}.py"
+    path.write_text(source)
+    return path
+
+
+def test_kwargs_never_repeat_a_named_parameter(tmp_path: Path):
+    """Review: **extra once listed the key a, so step(a, a=...) raised TypeError before the body ran."""
+    model = load_model(_write(tmp_path, "kw", "def step(a: bool, **extra: bool) -> None:\n    pass\n"))
+    assert all("a" not in arguments[1] for arguments in model.actions[0].argument_lists)
+    assert check(model, **SETTINGS).outcome is Outcome.PASSED
+
+
+def test_a_wrapper_that_calls_another_function_is_not_a_pass_through(tmp_path: Path, monkeypatch):
+    (tmp_path / "swap_decorators.py").write_text(
+        "import functools\n\n\ndef _other(*args, **kwargs):\n    return False\n\n\n"
+        "def swap(func):\n    other = _other\n\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n"
+        "        return other(*args, **kwargs)\n\n    return wrapper\n"
+    )
+    source = _write(
+        tmp_path, "swapped", "from swap_decorators import swap\n\n\n@swap\ndef rule() -> bool:\n    return True\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    model = load_model(source)
+    assert model.targets["rule"].kind is CallKind.WRAPPER
+
+
+def test_a_cache_inside_a_pass_through_wrapper_is_still_bypassed(tmp_path: Path, monkeypatch):
+    (tmp_path / "same_decorators.py").write_text(
+        "import functools\n\n\ndef same(func):\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n"
+        "        return func(*args, **kwargs)\n\n    return wrapper\n"
+    )
+    source = _write(
+        tmp_path,
+        "cached_rule",
+        "import functools\n\nfrom same_decorators import same\n\nn = 0\n\n\n@same\n@functools.cache\n"
+        "def read() -> int:\n    return n\n",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    model = load_model(source)
+    target = model.targets["read"]
+    assert target.kind is CallKind.CACHE
+    assert target.call is target.definition
+
+
+def test_a_validator_that_changes_an_argument_does_not_change_the_next_combination():
+    class Tagged(BaseModel):
+        tags: list[bool]
+        flag: bool
+
+        @model_validator(mode="before")
+        @classmethod
+        def add_tag(cls, data: dict) -> dict:
+            data["tags"].append(True)
+            return data
+
+    values = list_values(Tagged)
+    assert Tagged.model_construct(tags=[True], flag=True) in values
+
+
+def test_a_class_with_its_own_ne_is_refused(tmp_path: Path):
+    model = load_model(
+        _write(
+            tmp_path,
+            "ne",
+            "class Box:\n    def __ne__(self, other: object) -> bool:\n        return True\n\n\nbox = Box()\n"
+            "n = 0\n\n\ndef step() -> None:\n    global n\n    if n < 1 and not (box != box):\n        n += 1\n",
+        )
+    )
+    with pytest.raises(TranslationError, match="defines __ne__"):
+        translate(model, **SETTINGS)
+
+
+def test_changing_an_attribute_whose_container_escaped_is_refused(tmp_path: Path):
+    model = load_model(
+        _write(
+            tmp_path,
+            "escaped",
+            "class Box:\n    def __init__(self) -> None:\n        self.items = []\n\n\nbox = Box()\nseen = 0\n\n\n"
+            "def step() -> None:\n    global seen\n    alias = box.items\n    if len(alias) < 2:\n"
+            "        box.items.append(1)\n        seen = len(alias)\n",
+        )
+    )
+    with pytest.raises(TranslationError, match=r"code changes \.items in place"):
+        translate(model, **SETTINGS)
+
+
+def test_a_shared_list_inside_a_fresh_one_is_refused_when_changed_in_place(tmp_path: Path):
+    model = load_model(
+        _write(
+            tmp_path,
+            "nested",
+            "class Box:\n    def __init__(self) -> None:\n        self.rows = [[]]\n\n\n"
+            "box = Box()\nshared: list[int] = []\n\n\n"
+            "def share() -> None:\n    if not box.rows[0]:\n        box.rows = [shared]\n\n\n"
+            "def grow() -> None:\n    if len(box.rows[0]) < 1:\n        box.rows[0].append(1)\n",
+        )
+    )
+    with pytest.raises(TranslationError, match=r"inside \.rows in place"):
+        translate(model, **SETTINGS)
+
+
+def test_an_augmented_global_whose_value_changes_it_is_refused(tmp_path: Path):
+    """Review: n += bump() read n after bump() ran; Python reads it before."""
+    model = load_model(
+        _write(
+            tmp_path,
+            "aug",
+            "n = 0\n\n\ndef _bump() -> int:\n    global n\n    n = 2\n    return 1\n\n\n"
+            "def step() -> None:\n    global n\n    if n == 0:\n        n += _bump()\n",
+        )
+    )
+    with pytest.raises(TranslationError, match="augmented assignment"):
+        translate(model, **SETTINGS)
+
+
+def test_a_container_method_whose_argument_changes_the_receiver_path_is_refused(tmp_path: Path):
+    """Review: rows[i].append(bump()) with bump changing i appended to the wrong row."""
+    model = load_model(
+        _write(
+            tmp_path,
+            "rows",
+            "i = 0\nrows = [[], []]\n\n\ndef _bump() -> int:\n    global i\n    i = 1\n    return 7\n\n\n"
+            "def step() -> None:\n    if not rows[0]:\n        rows[i].append(_bump())\n",
+        )
+    )
+    with pytest.raises(TranslationError, match=r"arguments of \.append"):
+        translate(model, **SETTINGS)

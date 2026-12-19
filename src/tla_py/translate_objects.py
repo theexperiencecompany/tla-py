@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from tla_py.binding import Binding, BindingError, bind
+from tla_py.effects import BUILTIN_MUTATORS
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.objects import HEAP_FIELD, ClassInfo, Method, MethodKind, method_operator
@@ -297,13 +298,11 @@ class ObjectTranslation:
 
     def is_isolated_effect(self: "_Translator", call: ast.Call, receiver: ast.expr) -> bool:
         """True when a call can't change which list, dict or set the receiver expression names."""
-        root, keys = receiver, 0
-        while isinstance(root, ast.Subscript):
-            root, keys = root.value, keys + 1
-        if isinstance(call.func, ast.Name) and call.func.id in self.function_nodes and isinstance(root, ast.Name):
-            # A function that writes only other module names, and changes no object, leaves the receiver be.
+        if isinstance(call.func, ast.Name) and call.func.id in self.function_nodes:
+            # A function that writes no name the receiver reads, and changes no object, leaves the receiver be.
             writes = self.model.writes.get(call.func.id, frozenset())
-            return root.id not in writes and call.func.id not in self._heap_changers()
+            names = {node.id for node in ast.walk(receiver) if isinstance(node, ast.Name)}
+            return not (names & writes) and call.func.id not in self._heap_changers()
         return self.is_isolated_construction(call)
 
     def _heap_changers(self: "_Translator") -> frozenset[str]:
@@ -483,7 +482,7 @@ class ObjectTranslation:
         if not dataclasses.is_dataclass(info.cls):
             return
         for slot in binding.slots:
-            if slot.parameter in self.mutated_attributes:
+            if slot.parameter in self.attributes.mutated:
                 for index in slot.arguments:
                     if not _is_fresh_value(binding.arguments[index]):
                         raise TranslationError(
@@ -528,7 +527,12 @@ class ObjectTranslation:
         then: Callable[[str, str], str],
     ) -> str:
         """Change base.attr[k1]...[kn] in place and write the container back into the object."""
-        if root.attr not in self.safe_attributes:
+        if keys and root.attr not in self.attributes.deep:
+            raise TranslationError(
+                f"code changes a container inside .{root.attr} in place, and some assignment stores into "
+                f".{root.attr} a container holding a list, dict or set another name may hold"
+            )
+        if root.attr not in self.attributes.safe:
             raise TranslationError(
                 f"code changes .{root.attr} in place, and some assignment stores into .{root.attr} a list, dict or "
                 "set another name may hold; assign it a fresh copy (list(...), dict(...), .copy()) wherever it is set"
@@ -572,21 +576,103 @@ class ObjectTranslation:
         return self._with_value(self._expr(root.base, function, env, renames), env, with_object)
 
 
-def attribute_safety(tree: ast.Module) -> tuple[frozenset[str], frozenset[str]]:
-    """Attributes changed in place, and those every assignment gives a value no other name holds."""
+# Builtins that read a container and keep no reference to it, so passing x.items to them shares nothing.
+NON_RETAINING = frozenset(
+    {"len", "sum", "min", "max", "sorted", "list", "tuple", "set", "frozenset", "dict", "any", "all", "bool",
+     "str", "repr", "isinstance", "print", "enumerate", "zip", "reversed", "iter"}
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class AttributeSafety:
+    """Which attributes in-place changes may go through, given that TLA+ copies containers.
+
+    safe: every assignment stores a fresh container and the value never escapes into another name,
+    a return, an argument or a container, so the object is the only holder. deep: also every container
+    inside it is fresh, so changing one nested level down is safe too.
+    """
+
+    mutated: frozenset[str]
+    in_place: frozenset[str]
+    names_in_place: frozenset[str]
+    safe: frozenset[str]
+    deep: frozenset[str]
+
+
+def attribute_safety(tree: ast.Module) -> AttributeSafety:
     mutated: set[str] = set()
+    in_place: set[str] = set()
+    names_in_place: set[str] = set()
     unsafe: set[str] = set()
+    shallow: set[str] = set()
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if isinstance(target, ast.Attribute) and not _is_fresh_value(node.value):
                     unsafe.add(target.attr)
+                elif isinstance(target, ast.Attribute) and not _is_deeply_fresh(node.value):
+                    shallow.add(target.attr)
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):
+            mutated.add(node.target.attr)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            depth = _escape_depth(node, parents)
+            if depth == 0:
+                unsafe.add(node.attr)
+            elif depth is not None:
+                shallow.add(node.attr)
         root = _changed_attribute(node)
         if root is not None:
-            mutated.add(root)
+            in_place.add(root)
+        name = _changed_name(node)
+        if name is not None:
+            names_in_place.add(name)
     everything = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    return frozenset(mutated), frozenset(everything - unsafe)
+    safe = everything - unsafe
+    return AttributeSafety(
+        frozenset(mutated | in_place),
+        frozenset(in_place),
+        frozenset(names_in_place),
+        frozenset(safe),
+        frozenset(safe - shallow),
+    )
+
+
+def _escape_depth(node: ast.Attribute, parents: dict[int, ast.AST]) -> int | None:
+    """How many item lookups below x.attr a value escapes (0: the container itself), or None if none does."""
+    current: ast.expr = node
+    depth = 0
+    while isinstance(parent := parents.get(id(current)), ast.Subscript) and parent.value is current:
+        current, depth = parent, depth + 1
+    return depth if _escapes(current, parents) else None
+
+
+def _escapes(node: ast.expr, parents: dict[int, ast.AST]) -> bool:
+    """True when the value read by node may be held after the expression: bound, returned, passed or stored."""
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Assign | ast.AnnAssign | ast.NamedExpr | ast.Return | ast.Yield | ast.Starred):
+        return getattr(parent, "value", None) is node
+    if isinstance(parent, ast.List | ast.Tuple | ast.Set | ast.Dict):
+        return True
+    if isinstance(parent, ast.keyword):
+        parent = parents.get(id(parent))
+    if isinstance(parent, ast.Call) and parent.func is not node:
+        return not (isinstance(parent.func, ast.Name) and parent.func.id in NON_RETAINING)
+    return False
+
+
+def _changed_name(node: ast.AST) -> str | None:
+    """The variable a container change starts from: items in items.append(x) or items[k] = v."""
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
+        target: ast.expr = node.value
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in BUILTIN_MUTATORS:
+        target = node.func.value
+    else:
+        return None
+    while isinstance(target, ast.Subscript):
+        target = target.value
+    return target.id if isinstance(target, ast.Name) else None
 
 
 def _changed_attribute(node: ast.AST) -> str | None:
@@ -599,6 +685,24 @@ def _changed_attribute(node: ast.AST) -> str | None:
     while isinstance(target, ast.Subscript):
         target = target.value
     return target.attr if isinstance(target, ast.Attribute) else None
+
+
+def _is_deeply_fresh(value: ast.expr) -> bool:
+    """A fresh container whose every element is a literal scalar or itself deeply fresh."""
+    if isinstance(value, ast.List | ast.Tuple | ast.Set):
+        return all(_is_deeply_fresh(element) or isinstance(element, ast.Constant) for element in value.elts)
+    if isinstance(value, ast.Dict):
+        return all(
+            item is not None and (isinstance(item, ast.Constant) or _is_deeply_fresh(item))
+            for item in [*value.keys, *value.values]
+        )
+    return isinstance(value, ast.Constant) or (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in ("dict", "list", "set")
+        and not value.args
+        and not value.keywords
+    )
 
 
 def _is_fresh_value(value: ast.expr) -> bool:

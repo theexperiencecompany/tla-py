@@ -927,7 +927,7 @@ def _liveness(search: _Search) -> Result:
         result.graph = tracker.graph
         return result
     temporal, path, back_to = found
-    trace = tracker.lasso_steps(path, back_to, lambda key: search.seen[key].state)
+    trace = tracker.lasso_steps(path, lambda key: search.seen[key].state)
     result = search.finish(Outcome.TEMPORAL, f"Temporal property {temporal.name} was violated.", trace)
     result.lasso = tracker.lasso(path, back_to)
     result.property_name = temporal.name

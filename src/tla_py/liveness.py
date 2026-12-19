@@ -46,7 +46,7 @@ class Edge:
 
     label: str
     transition: object = None
-    units: dict[Unit, tuple[str, object]] = field(default_factory=dict)
+    units: set[Unit] = field(default_factory=set)
 
 
 @dataclass
@@ -136,8 +136,8 @@ class Tracker:
         edge = self.graph.edges[key].get(after)
         if edge is None:
             edge = self.graph.edges[key][after] = Edge(label, transition)
-        if unit is not None and unit not in edge.units:
-            edge.units[unit] = (label, transition)
+        if unit is not None:
+            edge.units.add(unit)
 
     def find_violation(self) -> tuple[Temporal, list[Key], int | None] | None:
         """The first liveness property, in declaration order, some fair behaviour violates, with its lasso."""
@@ -149,7 +149,7 @@ class Tracker:
                 return temporal, *lasso
         return None
 
-    def lasso_steps(self, path: list[Key], back_to: int | None, state_of: Callable[[Key], State]) -> list[Step]:
+    def lasso_steps(self, path: list[Key], state_of: Callable[[Key], State]) -> list[Step]:
         """Label a lasso's states with the calls between them."""
         graph = self.graph
         if graph is None:
@@ -440,11 +440,7 @@ def _loop(
 
     def unmet_edge_from(key: Key) -> Key | None:
         return next(
-            (
-                after
-                for after, edge in graph.edges[key].items()
-                if after in component and edge_needs & edge.units.keys()
-            ),
+            (after for after, edge in graph.edges[key].items() if after in component and edge_needs & edge.units),
             None,
         )
 
@@ -456,7 +452,7 @@ def _loop(
         here = walk[-1]
         state_needs = [need for need in state_needs if not need(here)]
         if (after := unmet_edge_from(here)) is not None:
-            edge_needs -= graph.edges[here][after].units.keys()
+            edge_needs -= graph.edges[here][after].units
             walk.append(after)
             state_needs = [need for need in state_needs if not need(after)]
     back = _path_within(graph, walk[-1], component, lambda key: key == entry)

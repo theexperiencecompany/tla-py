@@ -158,7 +158,7 @@ def check(
         result = finish(
             Outcome.TEMPORAL,
             f"Temporal property {temporal.name} was violated.",
-            tracker.lasso_steps(path, back_to, lambda found_key: seen[found_key].state),
+            tracker.lasso_steps(path, lambda found_key: seen[found_key].state),
         )
         result.lasso = tracker.lasso(path, back_to)
         result.property_name = temporal.name

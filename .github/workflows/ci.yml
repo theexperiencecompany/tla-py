@@ -28,6 +28,10 @@ jobs:
         run: |
           uv run python -m tests.fuzz.run 200000 40 fuzz-async async
           ! grep -vP '\t(agree|refused)\t' fuzz-async/results.tsv
+      - name: Fuzz 40 random object models (classes, dataclasses, Enums, keywords, decorators)
+        run: |
+          uv run python -m tests.fuzz.run 300000 40 fuzz-objects objects
+          ! grep -vP '\tagree\t' fuzz-objects/results.tsv
 
   fakeredis-range:
     # The fakeredis extra declares fakeredis>=2.34: run the stand-in tests on the oldest supported release

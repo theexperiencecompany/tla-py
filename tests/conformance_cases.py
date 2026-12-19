@@ -182,3 +182,7 @@ CASES += ["datetime.datetime(2026, 2, 29)", "datetime.datetime(0, 1, 1)", "datet
 CASES += ["datetime.datetime(2026, 1, 1, 24)", "datetime.datetime('2026', 1, 1)", "timedelta(days='1')"]
 CASES += ["timedelta(days=1) // 0", "timedelta(days=10**9)", "datetime.datetime(9999, 12, 31) + timedelta(days=1)"]
 CASES += ["datetime.datetime(2026, 1, 1, tzinfo=1)", "str(timezone.utc)", "repr(UTC)", "timedelta(days=1) * 1.5"]
+CASES += [
+    f"type({value}).__name__" for value in ("1", "True", "'a'", "None", "[1]", "(1,)", "{1: 2}", "{1}", "range(2)")
+]
+CASES += ["type(ValueError('x')).__qualname__", "type({}.keys()).__name__", "type(frozenset()).__name__"]

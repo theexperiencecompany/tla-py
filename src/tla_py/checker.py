@@ -3,7 +3,7 @@
 from collections import deque
 from dataclasses import dataclass
 
-from tla_py.fingerprint import fingerprint
+from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.model import Model, State
 from tla_py.realcode import MAX_CALLS_ATTRIBUTE, environment_of
 from tla_py.tasks import check_async
@@ -106,7 +106,11 @@ def check(
                         )
                     continue
                 after = model.snapshot()
-                after_key = fingerprint(after)
+                try:
+                    after_key = fingerprint(after)
+                except UnsupportedValueError as error:
+                    # A state tla-py can't key: a limit of the check, reported, not a crash or a finding.
+                    raise UnsupportedValueError(f"{error}, in the state {label} reaches") from error
                 generated += 1
                 if after_key == key:
                     continue

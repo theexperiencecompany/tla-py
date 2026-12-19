@@ -213,9 +213,38 @@ Out of scope: a browser playground (TLA-ts runs in the browser; tla-py needs a J
 | `Literal[...]` | each literal |
 | `list[T]`, `tuple[T, ...]` | every sequence of `T` up to 3 long |
 | `set[T]`, `dict[K, V]` | every subset or mapping with up to 3 keys |
-| `tuple[A, B]`, `TypedDict`, dataclass, `Enum`, `X \| None` | every combination |
+| `float`, `bytes`, `UUID`, `datetime`, `date`, `PurePath` | a few values each (`src/tla_py/domains.py`) |
+| `tuple[A, B]`, `Enum`, `X \| None`, a bound or constrained `TypeVar` | every combination |
+| dataclass, Pydantic v2 model, attrs class, `TypedDict`, `NamedTuple` | every combination of field values the class itself accepts |
+| `*args: T`, `**kwargs: T` | every tuple of `T` up to 3 long; every dict of `T` under the keys `a`, `b` |
+
+A record is built through its own class, so a Pydantic validator that rejects a combination removes it. A field with a default may also be left out; a `NotRequired` TypedDict key may be absent. Constraints on a field (`Field(ge=1, le=10)`, `Annotated[int, Ge(0)]`, `min_length`, `max_length`, `pattern`, `multiple_of`) narrow its values and add the values at each edge of a numeric range: `Field(ge=0, le=10)` gives 0, 1, 2, 3, 9 and 10. A field or parameter whose type can't be listed but has a default takes only its default, and tla-py says so. A record whose combinations pass 10,000 is refused with its widest field named, and so is a function whose argument lists pass 10,000, with its widest parameter named; a record that contains itself is refused.
 
 A pass means no rule broke within these values. Put boundary values into the types as literals.
+
+## Decorated functions
+
+tla-py calls a decorated function through what the decorator exposes, never by its name:
+
+| The decorator leaves | tla-py calls | Translated to TLA+ |
+| --- | --- | --- |
+| the function itself, or a `functools.wraps` wrapper whose body is only `return f(*args, **kwargs)` | the decorated function | yes |
+| a cache (`functools.cache`, `lru_cache`, anything with `cache_clear` and `__wrapped__`) | the function it caches: the cache is state tla-py doesn't track, so a stale cached result is not modelled | yes |
+| a wrapper with code of its own (`__wrapped__` and more) | the wrapper, since its code is real behaviour | no: check it with `--engine python` |
+| an object holding the function (`.func`, `.coroutine`, `.fn`, `.function`, `.callback`, such as an agent framework's tool) | the function it holds; the object's own way of calling it (`.invoke`) is not checked | yes |
+
+`--explain` and a run print which of these applies to each function. A class, a constant or an imported function in `__all__` is listed under `not_functions` instead of as a function tla-py can't check.
+
+## Objects
+
+Classes, dataclasses, Pydantic models and Enum members work in both engines. An object is state: two names holding one object see each other's changes, as in Python. In TLA+ objects live in a heap that values refer to by id; after every step the heap is renumbered in the order a fixed walk of the state reaches its objects, and objects nothing reaches are dropped, so the state count matches the Python engine's, which numbers objects by the same walk.
+
+- Attribute reads and writes, `+=` on attributes, `x.items.append(...)` and `x.table[k] = v` through attributes, class attributes, methods (dispatched on the receiver's class at run time, inheritance included), `@property` getters, `@staticmethod`, `isinstance`, `is` between objects, and `==` by identity or, for dataclasses and Pydantic models, by field.
+- Constructing a class in the module runs its `__init__`, or the one `@dataclass` writes (defaults and `default_factory=list/dict/set/tuple` included). Setting a field of a frozen dataclass raises `FrozenInstanceError`. A Pydantic model is passed in as a parameter or held as state; constructing one in the code under check isn't translated, since its validation isn't modelled.
+- A call that changes state (a function that writes module state, a method that sets attributes, a constructor) may sit inside an expression: tla-py moves it into a statement of its own after the operands Python evaluates first, so evaluation order is unchanged. Inside `and`/`or`, an if-expression arm, a comprehension or a while test it is refused, since Python runs it only sometimes.
+- Keyword arguments in any order, defaults, keyword-only parameters, `*args` and `**kwargs` in a def, in both engines.
+
+Lists, dicts and sets are still values in TLA+, not objects: code that changes a container in place through an attribute is translated only when every assignment to that attribute gives it a fresh container (a literal, `list(...)`, `.copy()`, a `default_factory`), and two places in the initial state holding one list are refused. A set of objects, a class with its own `__eq__`, `__hash__`, `__getattr__`, `__setattr__`, `__bool__`, `__len__`, `__iter__` or `__slots__`, `super()`, and objects in a model with async actions are not translated yet.
 
 ## Trusting the translation
 
@@ -239,7 +268,7 @@ Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation 
 
 ## Not supported yet
 
-Temporal properties (`eventually`, fairness), task cancellation and timeouts, classes and attribute access, slices, string indexing and ordering, iterating sets, and objects shared between two names (tla-py refuses to translate code that changes a shared object in place).
+Temporal properties (`eventually`, fairness), task cancellation and timeouts, slices, string indexing and ordering, iterating sets, `*x` and `**x` in a call, objects in async models, and lists, dicts or sets shared between two names (tla-py refuses to translate code that changes a shared container in place).
 
 ## Development
 
@@ -248,6 +277,7 @@ uv run --group dev pytest -q
 uv run python -m tests.fuzz.run 0 500 fuzz-out   # every non-"agree" line in fuzz-out/results.tsv is a bug
 uv run python -m tests.fuzz.run 0 100 fuzz-async async   # async models; "refused" means both engines refused
 uv run python -m tests.fuzz.run 0 100 fuzz-env env       # stand-in models with faults, against desugared twins that TLC checks
+uv run python -m tests.fuzz.run 0 100 fuzz-objects objects   # classes, dataclasses, Enums, keywords, decorators
 uv run python -m benchmarks.bench out.json [models...] --pause 3   # TLC's time per phase, checked against Python
 uv run python -m benchmarks.bench --compare before.json out.json   # before/after table
 ```

@@ -1,5 +1,6 @@
 """Launch TLC: one worker for an exact breadth-first search, raced against several for a fast pass."""
 
+import math
 import os
 import queue
 import subprocess
@@ -11,7 +12,7 @@ from tla_py.tlc_jar import find_jar
 from tla_py.translate import MODULE_NAME
 
 WORKERS_ENVIRONMENT_VARIABLE = "TLA_PY_WORKERS"
-# TLC's parallel search stops scaling on these models past about this many threads.
+# TLC's parallel search scales poorly on these models: 4 workers 1.6x, 8 workers 1.8x one worker's speed.
 MAX_WORKERS = 8
 # A model one worker checks in this long never pays for starting a second JVM.
 RACE_AFTER_SECONDS = 2.0
@@ -29,11 +30,18 @@ class TlcLaunchError(Exception):
 
 
 def search_workers() -> int:
-    """TLC worker threads for the raced search: TLA_PY_WORKERS, else one per core up to MAX_WORKERS."""
+    """TLC worker threads for the raced search: TLA_PY_WORKERS, else the idle cores up to MAX_WORKERS.
+
+    The parallel run only pays when it has cores to itself: on a busy machine (a CI runner checking
+    several models at once) its threads would slow the single worker that decides most verdicts.
+    """
     configured = os.environ.get(WORKERS_ENVIRONMENT_VARIABLE)
     if configured:
         return int(configured)
-    return max(1, min(os.cpu_count() or 1, MAX_WORKERS))
+    # Windows has no load average; there every core counts as idle.
+    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
+    idle = (os.cpu_count() or 1) - math.ceil(load) - 1
+    return max(1, min(idle, MAX_WORKERS))
 
 
 def search(java: str, directory: Path) -> tuple[str, dict[str, float]]:

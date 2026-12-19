@@ -126,7 +126,7 @@ tla-py model.py --emit-tla out/          # keep the generated TLA+ and TLC's out
 
 Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--max-tasks N` (async calls in flight at once, default 2), `--engine python`, `--no-cross-check`.
 
-TLC runs with one worker, which searches breadth-first, so a trace it prints is a shortest one. A model that takes more than two seconds also gets a second TLC with one worker per core (up to 8; set `TLA_PY_WORKERS` to change it, `1` to turn it off): its pass ends the run sooner, and anything else is left to the single worker, so the verdict, state count and trace are the same either way.
+TLC runs with one worker, which searches breadth-first, so a trace it prints is a shortest one. A model that takes more than two seconds also gets a second TLC with a worker per idle core (up to 8; set `TLA_PY_WORKERS` to choose the count, `1` to turn it off): its pass ends the run sooner, and anything else is left to the single worker, so the verdict, state count and trace are the same either way.
 
 Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant or check failed.
 

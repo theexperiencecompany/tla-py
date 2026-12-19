@@ -1,4 +1,6 @@
-# Bugs
+# Bugs found
+
+tla-py found these 24 bugs in Python libraries. Each page has the model, tla-py's output and a fix of a few lines. A second, independent pass re-ran each model on the library's latest release, checked the documented promise and searched for earlier reports. See [Finding bugs](../finding-bugs.md) for the method.
 
 - [tinycss2](tinycss2-unclosed-string-block.md): tinycss2 serializes a closing bracket inside an unclosed string in a block.
 - [tinycss2](tinycss2-bad-string-newline.md): tinycss2's bad-string placeholder gains a newline on every serialize/parse pass.

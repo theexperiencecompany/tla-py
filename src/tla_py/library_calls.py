@@ -338,6 +338,22 @@ class LibraryCalls:
 
     # ------------------------------------------------------ special builtins
 
+    def _cast(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
+        """typing.cast(T, value) is value: T is a type, or a string naming one, which evaluates without effect."""
+        if len(node.args) != 2 or node.keywords:
+            raise TranslationError(f"tla-py translates cast(type, value) only (line {node.lineno})")
+        kind = node.args[0]
+        root = kind.value if isinstance(kind, ast.Subscript) else kind
+        is_type = isinstance(kind, ast.Constant) and isinstance(kind.value, str)
+        named = self._static(root, function, renames)
+        if not (
+            is_type or isinstance(named, type) or getattr(named, "__module__", "") in ("typing", "typing_extensions")
+        ):
+            raise TranslationError(f"tla-py translates cast with a type it can name, line {node.lineno}")
+        return self._expr(node.args[1], function, env, renames)
+
+    # --------------------------------------------------------- regular expressions
+
     def _sorted(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         bound = self._named(SORTED, node)
         keyed = self._key_function(bound["key"], function, env, renames)

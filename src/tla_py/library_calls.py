@@ -150,6 +150,9 @@ class LibraryCalls:
                 raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
             return self._function_call(target, node, function, env, renames)
         owner = self._static(func.value, function, renames)
+        held = self._state_value(func.value, function, renames)
+        if held is not UNRESOLVED and func.attr in no_effect_methods(self.model.path, held):
+            return self._no_effect_call(node, function, env, renames)
         metric = self._metric_target(func.value, function, renames)
         if metric is not None:
             return self._metric_call(node, metric, function, env, renames)
@@ -268,6 +271,12 @@ class LibraryCalls:
             # loguru formats the message with str.format when given arguments, which can raise.
             raise TranslationError(f"tla-py translates a loguru call with only its message (line {node.lineno})")
         return self._no_effect_call(node, function, env, renames)
+
+    def _state_value(self, node: ast.expr, function: "_Function", renames: dict[str, str]) -> object:
+        """The initial value of a module variable the model tracks as state; UNRESOLVED for anything else."""
+        if isinstance(node, ast.Name) and node.id in self.state and node.id not in function.locals | set(renames):
+            return self.model.initial_states[0].get(node.id, UNRESOLVED)
+        return UNRESOLVED
 
     def _note_receiver(self, receiver: ast.expr) -> None:
         if isinstance(receiver, ast.Name):

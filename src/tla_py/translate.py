@@ -11,6 +11,7 @@ import ast
 import asyncio
 import inspect
 import itertools
+import re
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,6 +22,9 @@ from tla_py.model import Model
 
 MODULE_NAME = "TlaPyModel"
 BOUND_INVARIANT = "TlaPyBound"
+# Every module-level variable is a field of this one TLA+ variable: TLC checks the variables of a
+# state at every lazily evaluated name, so one variable is cheaper than one per Python global.
+STATE = "state"
 TASKS = "tasks"
 LAST = "last"
 UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
@@ -93,6 +97,10 @@ READ_METHODS: dict[str, dict[int, str]] = {
     "index": {1: "MIndex"},
     "count": {1: "MCount"},
 }
+# A literal never evaluates to an exception, so it needs no binding or exception check.
+LITERAL = re.compile(r'PyNone|PyBool\((?:TRUE|FALSE)\)|PyInt\(-?\d+\)|PyStr\("(?:[^"\\]|\\.)*"\)')
+# A record built with state fields, rather than an EXCEPT on one: the code may write any field.
+WHOLE_STATE_RECORD = re.compile(r"\bg_\w+ \|->")
 COLLECTORS = {"list": "PyList(acc)", "tuple": "PyTuple(acc)", "set": "ToSet(acc)", "frozenset": "ToFrozenSet(acc)"}
 
 
@@ -115,6 +123,12 @@ class _Function:
     params: list[str]
     declared_global: set[str]
     locals: set[str]
+    # Parameters no except clause rebinds: they never hold an exception.
+    plain_params: set[str] = field(default_factory=set)
+    # A test of env e0 that is FALSE when the body's leading guards return at once (see _guard).
+    guard: str = "TRUE"
+    # The TLA+ this function compiles to: its operator and its loops' and comprehensions' operators.
+    code: list[str] = field(default_factory=list)
     extra_fields: list[str] = field(default_factory=list)
 
 
@@ -197,6 +211,8 @@ class _Translator:
         )
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
+        # Reads of a field that can't hold an exception: state, and parameters no except clause rebinds.
+        self.plain_reads: set[str] = set()
 
     # ------------------------------------------------------------------ module
 
@@ -211,8 +227,7 @@ class _Translator:
         is_async = self.model.is_async
 
         variables = [f"g_{name}" for name in self.state] or ["g_unit"]
-        state_tuple = f"<<{', '.join(variables)}>>"
-        all_variables = [*variables, TASKS, LAST] if is_async else variables
+        all_variables = [STATE, TASKS, LAST] if is_async else [STATE]
         lines = [
             f"---- MODULE {MODULE_NAME} ----",
             "EXTENDS PyRuntime",
@@ -237,11 +252,11 @@ class _Translator:
         lines += self._init(variables)
         if is_async:
             lines[-1:] = [lines[-1], f"  /\\ {TASKS} = [s \\in 1..MaxTasks |-> Free]", f"  /\\ {LAST} = NoCall"]
-        lines += self._actions(variables, state_tuple)
-        invariants = self._invariants(variables, state_tuple, lines)
+        lines += self._actions(variables)
+        invariants = self._invariants(variables, lines)
         lines.append(f'{BOUND_INVARIANT} == TLCGet("distinct") < {max_states}')
         if is_async:
-            lines.append(f"View == <<{', '.join([*variables, TASKS])}>>")
+            lines.append(f"View == <<{STATE}, {TASKS}>>")
         lines.append("====")
         config = [
             "INIT Init",
@@ -313,17 +328,16 @@ class _Translator:
                 if runnable
                 else "Runnable(fs, slot, G) == TRUE"
             ),
-            f"Globals == [{', '.join(f'{variable} |-> {variable}' for variable in variables)}]",
+            f"Globals == {STATE}",
             "FreeSlots == {s \\in 1..MaxTasks : tasks[s] = Free}",
             "FirstFree == CHOOSE s \\in FreeSlots : \\A j \\in FreeSlots : s <= j",
             "(* Take a task's run: its error check, the new state, and the task left in its slot. *)",
             "Finish(r, slot, task, label) ==",
             '  LET after == IF r.k = "done" THEN [tasks EXCEPT ![slot] = Free]',
             "               ELSE [tasks EXCEPT ![slot] = [task EXCEPT !.fs = r.fs]]",
-            '  IN /\\ IF r.k = "done" THEN ThrowCheck(r.e, "") ELSE TRUE',
-            f"     /\\ <<{', '.join(f'r.e.{variable}' for variable in variables)}, after>>",
-            f"        # <<{', '.join(variables)}, tasks>>",
-            *(f"     /\\ {variable}' = r.e.{variable}" for variable in variables),
+            '  IN /\\ IF r.k = "done" /\\ r.e.ctl = "raise" THEN ThrowCheck(r.e, "") ELSE TRUE',
+            f"     /\\ <<{_record(variables, 'r.e.')}, after>> # <<{STATE}, tasks>>",
+            f"     /\\ {STATE}' = {_record(variables, 'r.e.')}",
             "     /\\ tasks' = after",
             "     /\\ last' = label",
             "Resume(s) ==",
@@ -363,17 +377,14 @@ class _Translator:
 
     def _init(self, variables: list[str]) -> list[str]:
         if not self.state:
-            return ["Init == g_unit = 0"]
+            return ["Init ==", f"  /\\ {STATE} = [g_unit |-> 0]"]
         unset = self._unset_hints()
-        conjuncts = []
+        domains = []
         for name in self.state:
-            if name in unset:
-                domain = ", ".join(to_tla(value) for value in list_values(unset[name]))
-                conjuncts.append(f"g_{name} \\in {{{domain}}}")
-            else:
-                # The first initial state holds the module's own value; the module itself may have moved on.
-                conjuncts.append(f"g_{name} = {to_tla(self.model.initial_states[0][name])}")
-        return ["Init ==", *(f"  /\\ {conjunct}" for conjunct in conjuncts)]
+            # The first initial state holds the module's own value; the module itself may have moved on.
+            values = list_values(unset[name]) if name in unset else [self.model.initial_states[0][name]]
+            domains.append(f"g_{name} : {{{', '.join(to_tla(value) for value in values)}}}")
+        return ["Init ==", f"  /\\ {STATE} \\in [{', '.join(domains)}]"]
 
     def _unset_hints(self) -> dict[str, object]:
         names = {
@@ -388,14 +399,14 @@ class _Translator:
         hints = typing.get_type_hints(self.model.module)
         return {name: hints[name] for name in names}
 
-    def _actions(self, variables: list[str], state_tuple: str) -> list[str]:
+    def _actions(self, variables: list[str]) -> list[str]:
         lines = []
         disjuncts = []
         for action in self.model.actions:
             function = self.functions[action.name]
             hints = typing.get_type_hints(action.function)
             params = [f"a_{param}" for param in function.params]
-            environment = f"Env_{action.name}({', '.join([*self._state_args(variables), *params])})"
+            environment = f"Env_{action.name}({', '.join([*self._state_args(), *params])})"
             label = f'[act |-> "{{}}", fn |-> "{action.name}", args |-> <<{", ".join(params)}>>, slot |-> {{}}]'
             if action.is_async:
                 lines += [
@@ -407,14 +418,14 @@ class _Translator:
                     f"            {label.format('start', 'FirstFree')})",
                 ]
             else:
-                after = [f"r.g_{name}" for name in self.state] or ["r.g_unit"]
                 lines += [
                     f"Act_{action.name}{_params(params)} ==",
-                    f"  LET r == F_{action.name}({environment}) IN",
-                    '  /\\ ThrowCheck(r, "")',
+                    f"  LET e0 == {environment} IN",
+                    f"  {function.guard} /\\",
+                    f"  LET r == F_{action.name}(e0) IN",
+                    '  /\\ r.ctl = "raise" => ThrowCheck(r, "")',
                     '  /\\ r.ctl # "raise"',
-                    f"  /\\ <<{', '.join(after)}>> # {state_tuple}",
-                    *(f"  /\\ {variable}' = r.{variable}" for variable in variables),
+                    *self._step(action.name, variables),
                 ]
                 if self.model.is_async:
                     lines += [f"  /\\ {TASKS}' = {TASKS}", f"  /\\ {LAST}' = {label.format('call', '0')}"]
@@ -432,23 +443,73 @@ class _Translator:
         lines += [f"  \\/ {disjunct}" for disjunct in disjuncts]
         return lines
 
-    def _invariants(self, variables: list[str], state_tuple: str, lines: list[str]) -> list[str]:
+    def _step(self, name: str, variables: list[str]) -> list[str]:
+        """The call's new state, if it differs: comparing and copying only fields it can write is cheaper."""
+        written = self._written_state(name)
+        if written is None:
+            return [f"  /\\ {_record(variables, 'r.')} # {STATE}", f"  /\\ {STATE}' = {_record(variables, 'r.')}"]
+        if not written:
+            return ["  /\\ FALSE"]
+        fields = sorted(written)
+        changes = ", ".join(f"!.{field_name} = r.{field_name}" for field_name in fields)
+        return [
+            f"  /\\ {_record(fields, 'r.')} # {_record(fields, f'{STATE}.')}",
+            f"  /\\ {STATE}' = [{STATE} EXCEPT {changes}]",
+        ]
+
+    def _invariants(self, variables: list[str], lines: list[str]) -> list[str]:
         names = []
         for prop in self.model.properties:
-            after = [f"r.g_{name}" for name in self.state] or ["r.g_unit"]
-            call = f"F_{prop.name}(Env_{prop.name}({', '.join(self._state_args(variables))}))"
+            names.append(f"Inv_{prop.name}")
+            returned = self._returned_expression(self.functions[prop.name])
+            if returned is not None:
+                value = self._fresh("v")
+                lines += [
+                    f"Inv_{prop.name} ==",
+                    f"  LET {value} == {returned} IN",
+                    f'  /\\ IsExc({value}) => ThrowCheck([ctl |-> "raise", exc |-> {value}], "{prop.name}")',
+                    f'  /\\ ~(~IsExc({value}) /\\ {value}.t = "bool" /\\ ~{value}.v)',
+                ]
+                continue
+            call = f"F_{prop.name}(Env_{prop.name}({', '.join(self._state_args())}))"
+            # Code that writes no state field can't change state, so the check would always hold.
+            unchanged = (
+                []
+                if self._written_state(prop.name) == set()
+                else [f'  /\\ Assert({_record(variables, "r.")} = {STATE}, "tla-py-gap: {prop.name} changed state")']
+            )
             lines += [
                 f"Inv_{prop.name} ==",
                 f"  LET r == {call} IN",
-                f'  /\\ ThrowCheck(r, "{prop.name}")',
-                f'  /\\ Assert(<<{", ".join(after)}>> = {state_tuple}, "tla-py-gap: {prop.name} changed state")',
+                f'  /\\ r.ctl = "raise" => ThrowCheck(r, "{prop.name}")',
+                *unchanged,
                 '  /\\ ~(r.ctl # "raise" /\\ r.ret.t = "bool" /\\ ~r.ret.v)',
             ]
-            names.append(f"Inv_{prop.name}")
         return names
 
-    def _state_args(self, variables: list[str]) -> list[str]:
-        return variables if self.state else []
+    def _returned_expression(self, function: _Function) -> str | None:
+        """The TLA+ of a body that is one return of an expression over state, evaluated on the state itself.
+
+        Such a property needs no env: it binds no local, so it can't change state or read an unbound
+        name. None for any other body, and for comprehensions, whose operators extend an env.
+        """
+        statements = [
+            statement
+            for statement in function.node.body
+            if not (isinstance(statement, ast.Global | ast.Pass) or _is_docstring(statement))
+        ]
+        if len(statements) != 1 or not isinstance(statements[0], ast.Return) or statements[0].value is None:
+            return None
+        value = statements[0].value
+        for sub in ast.walk(value):
+            if isinstance(sub, ast.comprehension | ast.Lambda | ast.NamedExpr):
+                return None
+            if isinstance(sub, ast.Name) and sub.id in function.locals:
+                return None
+        return self._expr(value, function, STATE, {})
+
+    def _state_args(self) -> list[str]:
+        return [STATE] if self.state else []
 
     # --------------------------------------------------------------- functions
 
@@ -488,6 +549,7 @@ class _Translator:
             params=params,
             declared_global=declared_global,
             locals=(set(params) | assigned | handler_names) - declared_global,
+            plain_params=set(params) - handler_names,
         )
         self._check_aliasing(function)
         return function
@@ -525,25 +587,70 @@ class _Translator:
 
     def _function_operator(self, function: _Function) -> str:
         self.recursive.append(f"F_{function.name}(_)")
+        if any(action.name == function.name and not action.is_async for action in self.model.actions):
+            function.guard = self._guard(function)
         body = self._block(function.node.body, function, "e", {})
-        return (
+        operator = (
             f"F_{function.name}(e) ==\n"
             f"  LET r == {body} IN\n"
             '  IF r.ctl = "return" THEN [r EXCEPT !.ctl = "normal"]\n'
             '  ELSE IF r.ctl = "normal" THEN [r EXCEPT !.ret = PyNone]\n'
             "  ELSE r"
         )
+        function.code.append(operator)
+        return operator
+
+    def _define(self, function: _Function, operator: str) -> None:
+        """Add a loop's or comprehension's operator, one the function's code calls."""
+        self.definitions.append(operator)
+        function.code.append(operator)
+
+    def _written_state(self, name: str, seen: frozenset[str] = frozenset()) -> set[str] | None:
+        """The state fields a function's TLA+ can change, through the functions it calls too.
+
+        Read off the generated code: every write of state is an EXCEPT on a g_ field, and a call
+        copies the callee's state back. None when the code writes fields some other way.
+        """
+        code = "\n".join(self.functions[name].code)
+        if "![" in code or WHOLE_STATE_RECORD.search(code):
+            return None
+        written = set(re.findall(r"!\.(g_\w+) = (?!r\d+\.\1\b)", code))
+        for callee in set(re.findall(r"\bF_(\w+)\(Env_", code)) - seen - {name}:
+            reached = self._written_state(callee, seen | {name})
+            if reached is None:
+                return None
+            written |= reached
+        return written
+
+    def _guard(self, function: _Function) -> str:
+        """Test a body's leading if ...: return statements on env e0, before the body runs.
+
+        A call that returns at its first guard changes nothing, so it is no step; most calls in a
+        state do. FALSE means some guard holds; TRUE means none does or one raised, and the body
+        runs to find out what happens.
+        """
+        tests = []
+        for statement in function.node.body:
+            if isinstance(statement, ast.Global | ast.Pass) or _is_docstring(statement):
+                continue
+            if not (isinstance(statement, ast.If) and _is_bare_guard(statement)):
+                break
+            tests.append(statement.test)
+        guard = "TRUE"
+        for test in reversed(tests):
+            condition = self._fresh("c")
+            expression = self._expr(test, function, "e0", {})
+            guard = f"(LET {condition} == {expression} IN IsExc({condition}) \\/ (~Truthy({condition}) /\\ {guard}))"
+        return guard
 
     def _env_operator(self, function: _Function) -> str:
-        state_params = [f"s_{name}" for name in self.state] if self.state else []
-        params = [*state_params, *(f"p_{param}" for param in function.params)]
+        # src is the state record, or the caller's env: both hold the state in their g_ fields.
+        params = [*(["src"] if self.state else []), *(f"p_{param}" for param in function.params)]
         fields = ['ctl |-> "normal"', "ret |-> PyNone", "exc |-> PyNone", "cur |-> PyNone"]
-        fields += [f"g_{name} |-> s_{name}" for name in self.state] or ["g_unit |-> 0"]
+        fields += [f"g_{name} |-> src.g_{name}" for name in self.state] or ["g_unit |-> 0"]
         fields += [f"l_{param} |-> p_{param}" for param in function.params]
         fields += [f"l_{name} |-> Unbound" for name in sorted(function.locals - set(function.params))]
         fields += [f"{name} |-> Unbound" for name in function.extra_fields]
-        if not self.state:
-            params = [f"p_{param}" for param in function.params]
         return f"Env_{function.name}{_params(params)} == [{', '.join(fields)}]"
 
     def _fresh(self, prefix: str) -> str:
@@ -557,6 +664,9 @@ class _Translator:
         first = self._statement(statements[0], function, env, renames)
         if len(statements) == 1:
             return first
+        if first == env:
+            # A statement that does nothing (pass, global, a docstring) needs no binding: a block starts normal.
+            return self._block(statements[1:], function, env, renames)
         after = self._fresh("e")
         rest = self._block(statements[1:], function, after, renames)
         return f'(LET {after} == {first} IN IF {after}.ctl # "normal" THEN {after} ELSE {rest})'
@@ -644,7 +754,13 @@ class _Translator:
             return self._mutating_method(value, function, env, renames, then)
         return self._with_value(self._expr(value, function, env, renames), env, lambda result: then(env, result))
 
+    def _is_plain(self, expression: str) -> bool:
+        """True when evaluating the expression can't raise: a literal, or a read of state or a parameter."""
+        return expression in self.plain_reads or LITERAL.fullmatch(expression) is not None
+
     def _with_value(self, expression: str, env: str, then: Callable[[str], str]) -> str:
+        if self._is_plain(expression):
+            return then(expression)
         name = self._fresh("v")
         return f"(LET {name} == {expression} IN IF IsExc({name}) THEN Raise({env}, {name}) ELSE {then(name)})"
 
@@ -669,7 +785,7 @@ class _Translator:
         arguments = self._call_arguments(call, name, function, env, renames)
 
         def run(values: list[str]) -> str:
-            state = [f"{env}.g_{state_name}" for state_name in self.state]
+            state = [env] if self.state else []
             result = self._fresh("r")
             back = self._fresh("e")
             copy_back = ", ".join(f"!.g_{state_name} = {result}.g_{state_name}" for state_name in self.state)
@@ -770,6 +886,8 @@ class _Translator:
         """Read root[k1]...[kn], let change() replace it, and write each level back."""
         field_name = self._field(root, function, renames, line=None)
         root_value = f"{env}.{field_name}"
+        if field_name.startswith("g_"):
+            self.plain_reads.add(root_value)
         key_expressions = [self._expr(key, function, env, renames) for key in keys]
 
         def descend(container: str, remaining: list[str], containers: list[str], key_values: list[str]) -> str:
@@ -941,7 +1059,8 @@ class _Translator:
         body = self._block(node.body, function, "b", renames)
         orelse = self._block(node.orelse, function, "e", renames)
         bind = self._assign_in(node.target, "items[i]", function, "e", renames)
-        self.definitions.append(
+        self._define(
+            function,
             f"{operator}(e, items, i) ==\n"
             f"  IF i > Len(items) THEN {orelse}\n"
             f"  ELSE LET b0 == {bind} IN\n"
@@ -950,7 +1069,7 @@ class _Translator:
             f'            IF a.ctl = "break" THEN [a EXCEPT !.ctl = "normal"]\n'
             f'            ELSE IF a.ctl = "continue" THEN {operator}([a EXCEPT !.ctl = "normal"], items, i + 1)\n'
             f'            ELSE IF a.ctl # "normal" THEN a\n'
-            f"            ELSE {operator}(a, items, i + 1)"
+            f"            ELSE {operator}(a, items, i + 1)",
         )
         return self._with_value(
             self._iterate(self._expr(node.iter, function, env, renames)),
@@ -968,7 +1087,8 @@ class _Translator:
         test = self._expr(node.test, function, "e", renames)
         body = self._block(node.body, function, "e", renames)
         orelse = self._block(node.orelse, function, "e", renames)
-        self.definitions.append(
+        self._define(
+            function,
             f"{operator}(e) ==\n"
             f"  LET c == {test} IN\n"
             "  IF IsExc(c) THEN Raise(e, c)\n"
@@ -977,7 +1097,7 @@ class _Translator:
             '       IF a.ctl = "break" THEN [a EXCEPT !.ctl = "normal"]\n'
             f'       ELSE IF a.ctl = "continue" THEN {operator}([a EXCEPT !.ctl = "normal"])\n'
             '       ELSE IF a.ctl # "normal" THEN a\n'
-            f"       ELSE {operator}(a)"
+            f"       ELSE {operator}(a)",
         )
         return f"{operator}({env})"
 
@@ -1181,10 +1301,11 @@ class _Translator:
         """Evaluate expressions left to right; the first exception is the result."""
         if not expressions:
             return combine([])
-        names = [self._fresh("x") for _ in expressions]
+        names = [expression if self._is_plain(expression) else self._fresh("x") for expression in expressions]
         result = combine(names)
         for name, expression in reversed(list(zip(names, expressions, strict=True))):
-            result = f"(LET {name} == {expression} IN IF IsExc({name}) THEN {name} ELSE {result})"
+            if name != expression:
+                result = f"(LET {name} == {expression} IN IF IsExc({name}) THEN {name} ELSE {result})"
         return result
 
     def _name(self, name: str, function: _Function, env: str, renames: dict[str, str], line: int) -> str:
@@ -1196,10 +1317,15 @@ class _Translator:
             return f"{env}.{renames[name]}"
         if name in function.locals:
             if name in function.params:
-                return f"{env}.l_{name}"
+                read = f"{env}.l_{name}"
+                if name in function.plain_params:
+                    self.plain_reads.add(read)
+                return read
             return f"Read({env}.l_{name})"
         if name in self.state:
-            return f"{env}.g_{name}"
+            read = f"{env}.g_{name}"
+            self.plain_reads.add(read)
+            return read
         if hasattr(self.model.module, name):
             value = getattr(self.model.module, name)
             if not callable(value) and not isinstance(value, type) and typing.get_origin(value) is None:
@@ -1212,9 +1338,11 @@ class _Translator:
         first = self._expr(values[0], function, env, renames)
         if len(values) == 1:
             return first
+        rest = self._bool_op(is_and, values[1:], function, env, renames)
+        if self._is_plain(first):
+            return f"(IF {'~' if is_and else ''}Truthy({first}) THEN {first} ELSE {rest})"
         name = self._fresh("b")
         stop = f"~Truthy({name})" if is_and else f"Truthy({name})"
-        rest = self._bool_op(is_and, values[1:], function, env, renames)
         return f"(LET {name} == {first} IN IF IsExc({name}) \\/ {stop} THEN {name} ELSE {rest})"
 
     def _compare(
@@ -1226,10 +1354,12 @@ class _Translator:
         env: str,
         renames: dict[str, str],
     ) -> str:
-        left_name = self._fresh("l")
-        right_name = self._fresh("r")
         op = ops[0]
         right = comparators[0]
+        left_value = self._expr(left, function, env, renames)
+        right_value = self._expr(right, function, env, renames)
+        left_name = left_value if self._is_plain(left_value) else self._fresh("l")
+        right_name = right_value if self._is_plain(right_value) else self._fresh("r")
         if isinstance(op, ast.Is | ast.IsNot):
             test = _identity_test(right, right_name, left, left_name)
             outcome = f"PyBool({'~' if isinstance(op, ast.IsNot) else ''}({test}))"
@@ -1238,17 +1368,16 @@ class _Translator:
             if operator is None:
                 raise TranslationError(f"tla-py can't translate {type(op).__name__} comparisons")
             outcome = f"{operator}({left_name}, {right_name})"
-        result = self._fresh("q")
-        rest = (
-            self._compare_from(right_name, ops[1:], comparators[1:], function, env, renames) if len(ops) > 1 else result
-        )
-        return (
-            f"(LET {left_name} == {self._expr(left, function, env, renames)} IN "
-            f"IF IsExc({left_name}) THEN {left_name} ELSE "
-            f"LET {right_name} == {self._expr(right, function, env, renames)} IN "
-            f"IF IsExc({right_name}) THEN {right_name} ELSE "
-            f"LET {result} == {outcome} IN IF IsExc({result}) \\/ ~Truthy({result}) THEN {result} ELSE {rest})"
-        )
+        if len(ops) == 1:
+            result = outcome
+        else:
+            name = self._fresh("q")
+            rest = self._compare_from(right_name, ops[1:], comparators[1:], function, env, renames)
+            result = f"LET {name} == {outcome} IN IF IsExc({name}) \\/ ~Truthy({name}) THEN {name} ELSE {rest}"
+        for name, value in ((right_name, right_value), (left_name, left_value)):
+            if name != value:
+                result = f"LET {name} == {value} IN IF IsExc({name}) THEN {name} ELSE {result}"
+        return f"({result})"
 
     def _compare_from(
         self,
@@ -1290,7 +1419,7 @@ class _Translator:
                     f"(x = {func.id}(...), {func.id}(...) or return {func.id}(...)), line {node.lineno}"
                 )
             arguments = self._call_arguments(node, func.id, function, env, renames)
-            state = [f"{env}.g_{name}" for name in self.state]
+            state = [env] if self.state else []
 
             def run(values: list[str]) -> str:
                 result = self._fresh("r")
@@ -1443,12 +1572,13 @@ class _Translator:
             f"IF IsExc(k{index}) THEN k{index} ELSE IF ~Truthy(k{index}) THEN {skip} ELSE "
             for index, condition in enumerate(generator.ifs)
         )
-        self.definitions.append(
+        self._define(
+            function,
             f"{operator}(e, items, i, acc) ==\n"
             f"  IF i > Len(items) THEN {finish}\n"
             f"  ELSE LET b == {bind} IN\n"
             '       IF b.ctl = "raise" THEN b.exc\n'
-            f"       ELSE {conditions}{step}"
+            f"       ELSE {conditions}{step}",
         )
         # Python builds the generator (evaluating its first iterable) before next()'s default.
         expressions = [self._iterate(self._expr(generator.iter, function, env, renames))]
@@ -1460,8 +1590,23 @@ class _Translator:
         )
 
 
+def _record(fields: list[str], prefix: str) -> str:
+    """The state record whose fields are read from prefix: [g_x |-> r.g_x, ...]."""
+    return f"[{', '.join(f'{name} |-> {prefix}{name}' for name in fields)}]"
+
+
 def _params(names: list[str]) -> str:
     return f"({', '.join(names)})" if names else ""
+
+
+def _is_bare_guard(node: ast.If) -> bool:
+    """if test: return, with no else and nothing to evaluate in the return."""
+    return (
+        not node.orelse
+        and len(node.body) == 1
+        and isinstance(node.body[0], ast.Return)
+        and (node.body[0].value is None or isinstance(node.body[0].value, ast.Constant))
+    )
 
 
 def _is_docstring(node: ast.stmt) -> bool:

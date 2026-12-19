@@ -166,6 +166,7 @@ def test_fingerprint_tells_one_shared_object_from_two_equal_copies():
         ("frozen_point", Outcome.INVARIANT),
         ("methods_and_kwargs", Outcome.INVARIANT),
         ("hoisted", Outcome.PASSED),
+        ("super_calls", Outcome.INVARIANT),
     ],
 )
 def test_tlc_agrees_with_python_on_objects(name: str, outcome: Outcome, tmp_path: Path):

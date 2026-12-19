@@ -96,7 +96,7 @@ State 5: <increment() resumes [task 2]>     count = 1, finished = 2
 - An exception that escapes a task ends that task; what it wrote before stays written, as in Python. An interpreter error fails the check as it does for sync actions.
 - Labels in a trace name the call and its task: `increment() [task 1]` starts it, `increment() resumes [task 1]` runs its next step.
 
-Anything else a task awaits (undeclared I/O, other libraries' futures), `async for`, an `await` in a `finally:` block, and a task holding a list, dict or set that module state also holds across an await stop the check with the construct and line. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
+An `await` in a `finally:` block is a step like any other: the return or error the block is finishing carries on after it. Anything else a task awaits (undeclared I/O, other libraries' futures), `async for`, and a task holding a list, dict or set that module state also holds across an await stop the check with the construct and line. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
 
 ## Real application code: I/O that interleaves and fails
 
@@ -269,7 +269,8 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
 - [ ] Lists, dicts and sets shared between objects, changed in place
 - [x] Slices, string indexing and ordering, iterating sets, floats
-- [ ] `async for`, `await` inside `finally`, `super()`
+- [x] `await` inside `finally`, `super()`
+- [ ] `async for` in translated code (real-code models run it today)
 
 **Beyond TLA-ts**
 
@@ -320,7 +321,7 @@ Classes, dataclasses, Pydantic models and Enum members work in both engines. An 
 - A call that changes state (a function that writes module state, a method that sets attributes, a constructor) may sit inside an expression: tla-py moves it into a statement of its own after the operands Python evaluates first, so evaluation order is unchanged. On the right of `and`/`or` or in one arm of an if-expression it becomes the `if` statement Python runs, so it runs only when Python would. Inside a comprehension or a while test it is refused.
 - Keyword arguments in any order, defaults, keyword-only parameters, `*args` and `**kwargs` in a def, in both engines.
 
-Lists, dicts and sets are still values in TLA+, not objects: code that changes a container in place through an attribute is translated only when every assignment to that attribute gives it a fresh container (a literal, `list(...)`, `.copy()`, a `default_factory`), and two places in the initial state holding one list are refused. A set of objects, a class with its own `__eq__`, `__hash__`, `__getattr__`, `__setattr__`, `__bool__`, `__len__`, `__iter__` or `__slots__`, `super()`, and objects in a model with async actions are not translated yet.
+Lists, dicts and sets are still values in TLA+, not objects: code that changes a container in place through an attribute is translated only when every assignment to that attribute gives it a fresh container (a literal, `list(...)`, `.copy()`, a `default_factory`), and two places in the initial state holding one list are refused. `super().method(...)` with no arguments runs the next class's method in the receiver's MRO, as Python does, and `super().__init__()` reaching `object` does nothing. A set of objects, a class with its own `__eq__`, `__hash__`, `__getattr__`, `__setattr__`, `__bool__`, `__len__`, `__iter__` or `__slots__`, and objects in a model with async actions are not translated yet.
 
 ## Library code
 

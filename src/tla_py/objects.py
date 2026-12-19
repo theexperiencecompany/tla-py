@@ -21,9 +21,10 @@ import types
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
-from tla_py.encode import _string_literal, to_tla
+from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
+from tla_py.library import string_literal
 from tla_py.toplevel import live_definitions, module_statements
 
 HEAP = "tlapy_heap"
@@ -274,7 +275,7 @@ class Classes:
 
     def definitions(self) -> list[str]:
         """The heap operators for this model's classes and attribute names."""
-        field_order = ", ".join(_string_literal(name) for name in self.field_names)
+        field_order = ", ".join(string_literal(name) for name in self.field_names)
         lines = [
             f"FieldOrder == <<{field_order}>>",
             *_walk_operators(),
@@ -350,7 +351,7 @@ class Classes:
 
     def _compared_names(self) -> str:
         arms = [
-            f'c = "{info.name}" -> {{{", ".join(_string_literal(name) for name in info.compared)}}}'
+            f'c = "{info.name}" -> {{{", ".join(string_literal(name) for name in info.compared)}}}'
             for info in self.by_name.values()
         ]
         return "ComparedNames(c) == " + _case([*arms, "OTHER -> {}"])

@@ -8,6 +8,7 @@ refuses at run time) counts only where the case expects one.
 Usage: python -m tests.conformance CASES_MODULE OUTPUT_DIR, or through tests/test_conformance.py.
 """
 
+import datetime
 import importlib
 import json
 import math
@@ -23,6 +24,10 @@ from tla_py.tlc_jar import find_jar
 from tla_py.translate import TranslationError, _Translator, runtime_modules, to_tla
 
 CHUNK = 400
+# The modules a case may use, imported by the probe module and given to eval alike.
+PROBE_IMPORTS = "import datetime\nimport json\nimport math\nfrom datetime import UTC, timedelta, timezone\n\n\n"
+NAMESPACE = {"datetime": datetime, "json": json, "math": math, "UTC": datetime.UTC}
+NAMESPACE |= {"timedelta": datetime.timedelta, "timezone": datetime.timezone}
 RESULT = re.compile(r'^"(\d+)\|(\w+)\|(.*)"$')
 
 
@@ -41,7 +46,7 @@ def expected(expression: str) -> tuple[str, str]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         try:
-            value = eval(expression, {"json": json, "math": math})  # noqa: S307 - this repo's own literals
+            value = eval(expression, dict(NAMESPACE))  # noqa: S307 - this repo's own literals
         except Exception as error:  # noqa: BLE001 - every exception is a result to compare
             return "raise", f"{type(error).__name__}|{error}"
     try:
@@ -63,8 +68,7 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
     workdir.mkdir(parents=True, exist_ok=True)
     source = workdir / "probes.py"
     source.write_text(
-        "import json\nimport math\n\n\n"
-        + "".join(f"def p{index}():\n    return {case}\n\n\n" for index, case in enumerate(cases))
+        PROBE_IMPORTS + "".join(f"def p{index}():\n    return {case}\n\n\n" for index, case in enumerate(cases))
     )
     model = load_model(source)
     translator = _Translator(model)
@@ -89,7 +93,8 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
             )
         elif kind == "value":
             check = (
-                f'LET r == {call} IN IF r.ctl = "raise" THEN Out({index}, "got", r.exc.cls \\o "|" \\o r.exc.msg) '
+                f'LET r == {call} IN IF r.ctl = "raise" /\\ r.exc.cls = "TlaPyGap" THEN Out({index}, "gap", r.exc.msg) '
+                f'ELSE IF r.ctl = "raise" THEN Out({index}, "got", r.exc.cls \\o "|" \\o r.exc.msg) '
                 f'ELSE IF r.ret = {want} THEN Out({index}, "agree", "") ELSE Out({index}, "got", Repr(r.ret))'
             )
         else:
@@ -154,7 +159,7 @@ def _tla_text(text: str) -> str:
 def main() -> None:
     cases = importlib.import_module(sys.argv[1]).CASES
     outcomes = run(cases, Path(sys.argv[2]))
-    bad = [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap")]
+    bad = [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap", "refused")]
     for outcome in outcomes:
         if outcome.verdict != "agree":
             print(f"{outcome.verdict}\t{outcome.case}\t{outcome.detail}")

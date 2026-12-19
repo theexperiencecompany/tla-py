@@ -266,9 +266,9 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 
 **Python semantics** (TLA-ts models all of ECMAScript; the Python equivalent)
 
-- [ ] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
+- [x] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
 - [ ] Lists, dicts and sets shared between objects, changed in place
-- [ ] Slices, string indexing and ordering, iterating sets, floats
+- [x] Slices, string indexing and ordering, iterating sets, floats
 - [ ] `async for`, `await` inside `finally`, `super()`
 
 **Beyond TLA-ts**

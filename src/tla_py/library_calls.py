@@ -9,16 +9,19 @@ import builtins
 import re
 import string
 import types
+import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from tla_py.errors import TranslationError
 from tla_py.library import (
     BUILTIN_FUNCTIONS,
+    DATETIME_REPLACE,
     LOG_METHODS,
     METRIC_AMOUNT_CHECKS,
     METRIC_METHODS,
     NO_ARG,
+    OUTSIDE_INPUTS,
     READ_METHODS,
     STDLIB_LOG_KEYWORDS,
     BindingError,
@@ -29,6 +32,7 @@ from tla_py.library import (
     metric_kind,
     no_effect_methods,
     signature,
+    string_literal,
 )
 
 if TYPE_CHECKING:
@@ -40,7 +44,8 @@ ITERATORS = {builtins.enumerate, builtins.zip, builtins.reversed}
 CONSUMERS = {"list", "tuple", "set", "frozenset", "sorted", "sum", "min", "max", "any", "all", "dict"}
 # Python's standard format spec; tla-py translates the parts an int or a str uses, without a precision.
 FORMAT_SPEC = re.compile(
-    r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[-+ ])?(?P<zero>0)?(?P<width>\d+)?(?P<grouping>[,_])?(?P<type>[ds]?)"
+    r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[-+ ])?(?P<zero>0)?(?P<width>\d+)?(?P<grouping>[,_])?"
+    r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%]?)"
 )
 IDENTITY = "LAMBDA x: x"
 SORTED = signature("iterable, /, *, key=, reverse=", "", functions="key")
@@ -125,8 +130,6 @@ class LibraryCalls:
             raise TranslationError(f"tla-py can't translate the attribute .{node.attr} (line {node.lineno})")
         return value
 
-    # ---------------------------------------------------------------- calls
-
     def _library_call(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         """A call that is not to one of the model's own functions."""
         func = node.func
@@ -150,6 +153,8 @@ class LibraryCalls:
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
             return self._str_format(func.value.value, node, function, env, renames)
         callee = READ_METHODS.get(func.attr)
+        if func.attr == "replace" and node.keywords and not node.args:
+            callee = DATETIME_REPLACE
         if callee is None:
             raise TranslationError(f"tla-py can't translate the method .{func.attr} (line {node.lineno})")
         return self._apply(callee, node, func.value, function, env, renames)
@@ -158,6 +163,12 @@ class LibraryCalls:
         self, target: object, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]
     ) -> str:
         name = ast.unparse(node.func)
+        owner = getattr(target, "__self__", None)
+        outside = OUTSIDE_INPUTS.get(f"{getattr(owner, '__name__', '')}.{getattr(target, '__name__', '')}")
+        if outside is not None and isinstance(owner, type) and owner.__module__ == "datetime":
+            raise TranslationError(
+                f"tla-py can't translate {name}(): it reads {outside}, which a model doesn't fix (line {node.lineno})"
+            )
         if target in ITERATORS:
             raise TranslationError(
                 f"tla-py translates {name}(...) only where it is consumed at once: a for loop, a comprehension, "
@@ -165,6 +176,8 @@ class LibraryCalls:
             )
         if target is builtins.isinstance:
             return self._isinstance(node, function, env, renames)  # type: ignore[attr-defined]
+        if target is typing.cast:
+            return self._cast(node, function, env, renames)
         if target is builtins.sorted:
             return self._sorted(node, function, env, renames)
         if target in (builtins.min, builtins.max):
@@ -325,6 +338,22 @@ class LibraryCalls:
 
     # ------------------------------------------------------ special builtins
 
+    def _cast(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
+        """typing.cast(T, value) is value: T is a type, or a string naming one, which evaluates without effect."""
+        if len(node.args) != 2 or node.keywords:
+            raise TranslationError(f"tla-py translates cast(type, value) only (line {node.lineno})")
+        kind = node.args[0]
+        root = kind.value if isinstance(kind, ast.Subscript) else kind
+        is_type = isinstance(kind, ast.Constant) and isinstance(kind.value, str)
+        named = self._static(root, function, renames)
+        if not (
+            is_type or isinstance(named, type) or getattr(named, "__module__", "") in ("typing", "typing_extensions")
+        ):
+            raise TranslationError(f"tla-py translates cast with a type it can name, line {node.lineno}")
+        return self._expr(node.args[1], function, env, renames)
+
+    # --------------------------------------------------------- regular expressions
+
     def _sorted(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         bound = self._named(SORTED, node)
         keyed = self._key_function(bound["key"], function, env, renames)
@@ -459,7 +488,7 @@ class LibraryCalls:
             parts = []
             for literal, key, conversion, spec in plan:
                 if literal:
-                    parts.append(f"PyStr({_tla_string(literal)})")
+                    parts.append(f"PyStr({string_literal(literal)})")
                 if key is None:
                     continue
                 if isinstance(key, int):
@@ -472,7 +501,7 @@ class LibraryCalls:
                 elif key in names:
                     value = values[len(node.args) + names.index(key)]
                 else:
-                    parts.append(f'Err("KeyError", {_tla_string(repr(key))})')
+                    parts.append(f'Err("KeyError", {string_literal(repr(key))})')
                     continue
                 parts.append(self._format_field(value, conversion, spec, line))
             return self._strict(
@@ -595,12 +624,9 @@ def _spec_record(match: re.Match[str]) -> str:
     """The parsed fields of a format spec, as the record FormatValue takes."""
     fields = match.groupdict()
     return (
-        f"[fill |-> {_tla_string(fields['fill'] or '')}, align |-> {_tla_string(fields['align'] or '')}, "
-        f"sign |-> {_tla_string(fields['sign'] or '')}, zero |-> {'TRUE' if fields['zero'] else 'FALSE'}, "
-        f"width |-> {int(fields['width'] or 0)}, grouping |-> {_tla_string(fields['grouping'] or '')}, "
-        f"type |-> {_tla_string(fields['type'])}]"
+        f"[fill |-> {string_literal(fields['fill'] or '')}, align |-> {string_literal(fields['align'] or '')}, "
+        f"sign |-> {string_literal(fields['sign'] or '')}, zero |-> {'TRUE' if fields['zero'] else 'FALSE'}, "
+        f"width |-> {int(fields['width'] or 0)}, grouping |-> {string_literal(fields['grouping'] or '')}, "
+        f"precision |-> {int(fields['precision']) if fields['precision'] is not None else -1}, "
+        f"type |-> {string_literal(fields['type'])}]"
     )
-
-
-def _tla_string(text: str) -> str:
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'

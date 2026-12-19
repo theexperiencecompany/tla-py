@@ -100,6 +100,15 @@ LIBRARY_STATEMENTS = [
     "n = ord(k) % 4 + text.rfind('b') % 2",
     "n = len(list(zip(items, text))) % 4",
     "text = ''.join(c for c in reversed(text) if c != k)",
+    "if (size := len(items)) > 1:\n    n = (n + size) % 4",
+    "if len(items) > 1:\n    first, *rest = items\n    items = [*rest, first]",
+    "n = round(n / 2 + v / 4) % 4",
+    "flag = n / 4 < 0.5 or v * 0.25 == n",
+    "text = f'{n / 2:.1f}'[-3:]",
+    "n = int(len(text) * 1.5) % 4",
+    "n = (n ^ v) | (v & 1)",
+    "n = len(json.dumps(table, sort_keys=True)) % 4",
+    "items = [len(line) for line in (text + '\\n' + k).splitlines()][:3]",
 ]
 
 STATEMENTS = BASE_STATEMENTS + LIBRARY_STATEMENTS
@@ -124,6 +133,7 @@ def generate(seed: int) -> str:
     """Return the source of one random model."""
     rng = random.Random(seed)
     lines = [
+        "import json",
         "from typing import Literal",
         "",
         "Key = Literal['a', 'b']",

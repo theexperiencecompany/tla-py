@@ -76,6 +76,9 @@ class ObjectTranslation:
             )
         heap = self._heap(env)
         receiver = self._expr(node.value, function, env, renames)
+        if not (self.classes.is_used or self.classes.enums):
+            # No objects in the model: the value is a built-in one, whose attributes GetField reads.
+            return self._strict([receiver], lambda values: f'GetField({values[0]}, "{node.attr}")')
         if not properties:
             return self._strict([receiver], lambda values: f'GetAttr({heap}, {values[0]}, "{node.attr}")')
 

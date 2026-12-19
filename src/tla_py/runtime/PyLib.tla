@@ -18,13 +18,14 @@ SliceTypeError == Err("TypeError", "slice indices must be integers or None or ha
 ----------------------------------------------------------------------------
 (* Characters                                                              *)
 
-Chars == {Ch(Ascii, i) : i \in 1..95}
+Chars == DOMAIN OrdTab
 IsUpperC(c) == OrdTab[c] \in 65..90
 IsLowerC(c) == OrdTab[c] \in 97..122
 IsAlphaC(c) == IsUpperC(c) \/ IsLowerC(c)
 IsDigitC(c) == OrdTab[c] \in 48..57
-(* The only whitespace among printable ASCII characters. *)
-IsSpaceC(c) == c = " "
+(* What str.isspace and str.split count as whitespace, of the characters a str may hold. *)
+Whitespace == {" ", "\t", "\n", "\f", "\r"}
+IsSpaceC(c) == c \in Whitespace
 LowerTab == [c \in Chars |-> IF IsUpperC(c) THEN CharOf(OrdTab[c] + 32) ELSE c]
 UpperTab == [c \in Chars |-> IF IsLowerC(c) THEN CharOf(OrdTab[c] - 32) ELSE c]
 SwapTab == [c \in Chars |-> IF IsUpperC(c) THEN LowerTab[c] ELSE UpperTab[c]]
@@ -84,7 +85,8 @@ GetSlice(c, lo, hi, st) ==
 RECURSIVE Showable(_)
 (* Can repr show x exactly? A set of two or more items prints in hash order. *)
 Showable(x) ==
-  CASE x.t \in {"int", "bool", "none", "str"} -> TRUE
+  CASE x.t \in {"int", "bool", "none", "str", "timedelta", "datetime", "tz"} -> TRUE
+    [] x.t = "float" -> FloatShowable(x)
     [] x.t \in {"list", "tuple", "dict_keys", "dict_values", "dict_items"} -> \A i \in 1..Len(x.v) : Showable(x.v[i])
     [] x.t = "dict" -> \A i \in 1..Len(x.k) : Showable(x.k[i]) /\ Showable(x.v[i])
     [] IsSet(x) -> Cardinality(x.v) <= 1 /\ \A y \in x.v : Showable(y)
@@ -106,6 +108,9 @@ ReprOf(x) ==
 (* str(x): an exception the model raised shows its message; one Python raised, a text tla-py doesn't copy. *)
 StrOf(x) ==
   CASE x.t = "str" -> x
+    [] x.t = "timedelta" -> PyStr(DeltaText(x))
+    [] x.t = "datetime" -> PyStr(IsoText(x, " "))
+    [] x.t = "tz" -> PyStr("UTC")
     [] x.t = "exc" -> IF x.user THEN PyStr(x.msg) ELSE Gap("str() of an error Python raised, whose message tla-py doesn't copy exactly")
     [] OTHER -> ReprOf(x)
 
@@ -134,14 +139,25 @@ RECURSIVE Unscore(_)
 Unscore(s) == IF s = "" THEN "" ELSE (IF Ch(s, 1) = "_" THEN "" ELSE Ch(s, 1)) \o Unscore(Rest(s))
 
 ParseInt(text) ==
-  LET t == StripChars(text, {" "})
+  LET t == StripChars(text, Whitespace)
       sign == IF t # "" /\ Ch(t, 1) \in {"+", "-"} THEN Ch(t, 1) ELSE ""
       body == IF sign = "" THEN t ELSE Rest(t)
   IN IF ~IsDigitRun(body) THEN Err("ValueError", "invalid literal for int() with base 10: " \o StrRepr(text))
      ELSE LET n == DigitsValue(Unscore(body), 0) IN PyInt(IF sign = "-" THEN -n ELSE n)
 
+(* int(x) of a float: toward zero. *)
+Trunc(x) == IF x.n >= 0 THEN x.n \div P2(x.k) ELSE -((-x.n) \div P2(x.k))
+FloorOf(x) == FloorDiv(x.n, P2(x.k))
+
+PyFloatOf(x) ==
+  CASE IsNum(x) -> Norm(Num(x), 0)
+    [] x.t = "float" -> x
+    [] x.t = "str" -> Gap("float() of a str")
+    [] OTHER -> Err("TypeError", "float() argument must be a string or a real number, not '" \o TypeName(x) \o "'")
+
 PyIntOf(x) ==
   CASE IsNum(x) -> PyInt(Num(x))
+    [] x.t = "float" -> PyInt(Trunc(x))
     [] x.t = "str" -> ParseInt(x.v)
     [] OTHER -> Err("TypeError", "int() argument must be a string, a bytes-like object or a real number, not '" \o TypeName(x) \o "'")
 
@@ -150,7 +166,7 @@ MStrip(x, chars, name, left, right) ==
   IF x.t # "str" THEN NoAttribute(x, name)
   ELSE LET c == Opt(chars, PyNone) IN
        IF c.t \notin {"none", "str"} THEN Err("TypeError", name \o " arg must be None or str")
-       ELSE LET cs == IF c.t = "none" THEN {" "} ELSE CharsOf(c.v)
+       ELSE LET cs == IF c.t = "none" THEN Whitespace ELSE CharsOf(c.v)
                 l == IF left THEN LStripChars(x.v, cs) ELSE x.v
             IN PyStr(IF right THEN RStripChars(l, cs) ELSE l)
 
@@ -272,12 +288,12 @@ RWord(s) == IF s = "" \/ IsSpaceC(Ch(s, Len(s))) THEN "" ELSE RWord(SubSeq(s, 1,
 RECURSIVE SplitSpace(_, _, _), RSplitSpace(_, _, _), SplitSep(_, _, _, _), RSplitSep(_, _, _, _)
 (* CPython's split_whitespace: m splits left (forever when negative), the rest kept whole. *)
 SplitSpace(s, m, acc) ==
-  LET t == LStripChars(s, {" "}) IN
+  LET t == LStripChars(s, Whitespace) IN
   IF t = "" THEN acc
   ELSE IF m = 0 THEN Append(acc, t)
   ELSE LET w == Word(t) IN SplitSpace(SubSeq(t, Len(w) + 1, Len(t)), m - 1, Append(acc, w))
 RSplitSpace(s, m, acc) ==
-  LET t == RStripChars(s, {" "}) IN
+  LET t == RStripChars(s, Whitespace) IN
   IF t = "" THEN acc
   ELSE IF m = 0 THEN <<t>> \o acc
   ELSE LET w == RWord(t) IN RSplitSpace(SubSeq(t, 1, Len(t) - Len(w)), m - 1, <<w>> \o acc)
@@ -289,6 +305,16 @@ RSplitSep(s, sep, m, acc) ==
   LET p == RFind(s, sep) IN
   IF m = 0 \/ p = 0 THEN <<s>> \o acc
   ELSE RSplitSep(SubSeq(s, 1, p - 1), sep, m - 1, <<SubSeq(s, p + Len(sep), Len(s))>> \o acc)
+
+RECURSIVE Lines(_, _, _)
+(* str.splitlines over the line breaks a str may hold: \n, \r, \r\n and \f. *)
+Lines(s, keep, acc) ==
+  IF s = "" THEN acc
+  ELSE LET breaks == {i \in 1..Len(s) : Ch(s, i) \in {"\n", "\r", "\f"}} IN
+       IF breaks = {} THEN Append(acc, s)
+       ELSE LET i == SetMin(breaks)
+                width == IF Ch(s, i) = "\r" /\ i < Len(s) /\ Ch(s, i + 1) = "\n" THEN 2 ELSE 1
+            IN Lines(SubSeq(s, i + width, Len(s)), keep, Append(acc, SubSeq(s, 1, IF keep THEN i + width - 1 ELSE i - 1)))
 
 StrList(seq) == PyList([i \in DOMAIN seq |-> PyStr(seq[i])])
 
@@ -303,6 +329,10 @@ MSplit(x, sep, maxsplit, name) ==
                          [] sp.t = "none" -> RSplitSpace(x.v, Num(m), <<>>)
                          [] name = "split" -> SplitSep(x.v, sp.v, Num(m), <<>>)
                          [] OTHER -> RSplitSep(x.v, sp.v, Num(m), <<>>))
+
+MSplitlines(x, keepends) ==
+  IF x.t # "str" THEN NoAttribute(x, "splitlines")
+  ELSE StrList(Lines(x.v, Truthy(Opt(keepends, PyBool(FALSE))), <<>>))
 
 MPartition(x, sep, name) ==
   IF x.t # "str" THEN NoAttribute(x, name)
@@ -385,8 +415,36 @@ FormatInt(n, spec, typeName) ==
                    ELSE GroupDigits(ToString(magnitude), spec.grouping)
        IN PyStr(Align(sign, body, spec, align, fill))
 
+(* x rounded half-even to p decimal places, as format's "f" prints it. *)
+FixedText(x, p) ==
+  LET r == Rat(x)
+      m == IF r.n < 0 THEN -r.n ELSE r.n
+      scaled == RoundHalfEven(m * P5(p) * P2(p), P2(r.k))
+      digits == ToString(scaled)
+      padded == Zeros(p + 1 - Len(digits)) \o digits
+  IN [neg |-> r.n < 0, int |-> SubSeq(padded, 1, Len(padded) - p), frac |-> SubSeq(padded, Len(padded) - p + 1, Len(padded))]
+
+FormatFloat(x, spec) ==
+  LET pct == spec.type = "%"
+      p == IF spec.precision >= 0 THEN spec.precision ELSE 6
+      v == IF pct THEN Mul(x, PyInt(100)) ELSE x
+      r == Rat(v)
+  IN IF spec.type \notin {"f", "%"} THEN Gap("this format spec for a float")
+     ELSE IF IsExc(v) THEN v
+     ELSE IF p > 9 \/ (IF r.n < 0 THEN -r.n ELSE r.n) > 2147483647 \div (P5(p) * P2(p)) THEN Gap("a float formatted to more digits than TLC's ints hold")
+     ELSE LET t == FixedText(v, p)
+              body == (IF spec.grouping = "" THEN t.int ELSE GroupDigits(t.int, spec.grouping))
+                      \o (IF p > 0 THEN "." \o t.frac ELSE "") \o (IF pct THEN "%" ELSE "")
+              sign == IF t.neg THEN "-" ELSE IF spec.sign \in {"+", " "} THEN spec.sign ELSE ""
+              fill == IF spec.fill # "" THEN spec.fill ELSE IF spec.zero THEN "0" ELSE " "
+              align == IF spec.align # "" THEN spec.align ELSE IF spec.zero THEN "=" ELSE ">"
+          IN IF spec.zero /\ spec.grouping # "" THEN Gap("zero padding a grouped float")
+             ELSE PyStr(Align(sign, body, spec, align, fill))
+
 FormatText(s, spec) ==
-  CASE spec.type = "d" -> Err("ValueError", "Unknown format code 'd' for object of type 'str'")
+  CASE spec.type \in {"d", "f", "%"} -> Err("ValueError", "Unknown format code '" \o spec.type \o "' for object of type 'str'")
+    [] spec.precision >= 0 -> PyStr(Align("", SubSeq(s, 1, IF spec.precision < Len(s) THEN spec.precision ELSE Len(s)), spec,
+                                         IF spec.align # "" THEN spec.align ELSE "<", IF spec.fill # "" THEN spec.fill ELSE " "))
     [] spec.grouping # "" -> Err("ValueError", "Cannot specify '" \o spec.grouping \o "' with 's'.")
     [] spec.sign = " " -> Err("ValueError", "Space not allowed in string format specifier")
     [] spec.sign # "" -> Err("ValueError", "Sign not allowed in string format specifier")
@@ -394,11 +452,14 @@ FormatText(s, spec) ==
     [] OTHER -> PyStr(Align("", s, spec, IF spec.align # "" THEN spec.align ELSE "<",
                             IF spec.fill # "" THEN spec.fill ELSE IF spec.zero THEN "0" ELSE " "))
 
-NoSpec == [fill |-> "", align |-> "", sign |-> "", zero |-> FALSE, width |-> 0, grouping |-> "", type |-> ""]
+NoSpec == [fill |-> "", align |-> "", sign |-> "", zero |-> FALSE, width |-> 0, grouping |-> "", precision |-> -1, type |-> ""]
 (* format(x, spec), spec parsed into its fields; an empty spec is str(x). *)
 FormatValue(x, spec) ==
   CASE spec = NoSpec -> StrOf(x)
+    [] spec.type \in {"f", "%"} /\ IsReal(x) -> FormatFloat(x, spec)
+    [] spec.precision >= 0 /\ IsNum(x) -> Err("ValueError", "Precision not allowed in integer format specifier")
     [] IsNum(x) -> FormatInt(Num(x), spec, x.t)
+    [] x.t = "float" -> Gap("this format spec for a float")
     [] x.t = "str" -> FormatText(x.v, spec)
     [] x.t \in {"none", "list", "tuple", "dict", "set", "frozenset"} ->
          Err("TypeError", "unsupported format string passed to " \o (IF x.t = "none" THEN "NoneType" ELSE x.t) \o ".__format__")
@@ -415,7 +476,7 @@ PyOrd(c) ==
 PyChr(i) ==
   IF ~IsNum(i) THEN Err("TypeError", "'" \o TypeName(i) \o "' object cannot be interpreted as an integer")
   ELSE IF Num(i) < 0 \/ Num(i) >= 1114112 THEN Err("ValueError", "chr() arg not in range(0x110000)")
-  ELSE IF Num(i) < 32 \/ Num(i) > 126 THEN Gap("chr() of a character that isn't printable ASCII")
+  ELSE IF Num(i) \notin {OrdTab[c] : c \in Chars} THEN Gap("chr() of a character a TLA+ string can't hold")
   ELSE PyStr(CharOf(Num(i)))
 
 PyDivmod(a, b) ==
@@ -423,18 +484,25 @@ PyDivmod(a, b) ==
   ELSE IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
   ELSE PyTuple(<<Div(a, b), Mod(a, b)>>)
 
-RECURSIVE Power(_, _)
+RECURSIVE Power(_, _), RealPower(_, _)
 Power(b, e) == IF e = 0 THEN 1 ELSE b * Power(b, e - 1)
+RealPower(b, e) == IF e = 0 THEN Norm(1, 0) ELSE Mul(b, RealPower(b, e - 1))
+(* a ** b and pow(a, b); a power that needs a float exponent or a root is a gap. *)
 PyPow(a, b) ==
-  IF ~(IsNum(a) /\ IsNum(b)) THEN Err("TypeError", "unsupported operand type(s) for ** or pow(): '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
-  ELSE IF Num(b) < 0 THEN Gap("a negative power, which makes a float")
-  ELSE PyInt(Power(Num(a), Num(b)))
+  IF ~(IsReal(a) /\ IsReal(b)) THEN Err("TypeError", "unsupported operand type(s) for ** or pow(): '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  ELSE IF b.t = "float" THEN Gap("a float exponent")
+  ELSE IF IsNum(a) /\ Num(b) >= 0 THEN PyInt(Power(Num(a), Num(b)))
+  ELSE IF Num(b) >= 0 THEN RealPower(a, Num(b))
+  ELSE IF Rat(a).n = 0 THEN Err("ZeroDivisionError", "0.0 cannot be raised to a negative power")
+  ELSE TrueDiv(Norm(1, 0), IF IsNum(a) THEN Norm(Power(Num(a), -Num(b)), 0) ELSE RealPower(a, -Num(b)))
 
-PyRound(x) == IF IsNum(x) THEN PyInt(Num(x)) ELSE Err("TypeError", "type " \o TypeName(x) \o " doesn't define __round__ method")
+PyRound(x) == IF IsNum(x) THEN PyInt(Num(x)) ELSE IF x.t = "float" THEN PyInt(RoundHalfEven(x.n, P2(x.k))) ELSE Err("TypeError", "type " \o TypeName(x) \o " doesn't define __round__ method")
 
 (* math.floor, ceil and trunc of an int are the int; floats aren't modelled. *)
 MathInt(x, name) ==
   IF IsNum(x) THEN PyInt(Num(x))
+  ELSE IF x.t = "float"
+    THEN PyInt(CASE name = "floor" -> FloorOf(x) [] name = "ceil" -> -FloorDiv(-x.n, P2(x.k)) [] OTHER -> Trunc(x))
   ELSE Err("TypeError", "must be real number, not " \o TypeName(x))
 
 RECURSIVE Gcd(_, _)
@@ -549,6 +617,118 @@ DictFrom(x) ==
 DictSet(d, k, v) == IF IsExc(d) THEN d ELSE SetItem(d, k, v)
 
 ----------------------------------------------------------------------------
+(* datetime and timedelta construction, methods and attributes             *)
+
+FirstNonInt(args) == CHOOSE i \in 1..Len(args) : ~IsNum(args[i]) /\ \A j \in 1..(i - 1) : IsNum(args[j])
+(* datetime(year, month, day, hour, minute, second, microsecond, tzinfo), checked in CPython's order. *)
+DateTimeNew(y, mo, d, h, mi, sec, us, tz) ==
+  LET args == <<y, mo, d, h, mi, sec, us>> IN
+  IF \E i \in 1..7 : ~IsNum(args[i])
+    THEN LET bad == args[FirstNonInt(args)] IN
+         IF bad.t = "float" THEN Gap("datetime() of a float") ELSE NotInteger(bad)
+  ELSE IF tz.t \notin {"none", "tz"} THEN Err("TypeError", "tzinfo argument must be None or of a tzinfo subclass, not type '" \o TypeName(tz) \o "'")
+  ELSE IF Num(y) < 1 \/ Num(y) > 9999 THEN Err("ValueError", "year " \o ToString(Num(y)) \o " is out of range")
+  ELSE IF Num(mo) < 1 \/ Num(mo) > 12 THEN Err("ValueError", "month must be in 1..12")
+  ELSE IF Num(d) < 1 \/ Num(d) > MonthDays(Num(y), Num(mo)) THEN Err("ValueError", "day is out of range for month")
+  ELSE IF Num(h) < 0 \/ Num(h) > 23 THEN Err("ValueError", "hour must be in 0..23")
+  ELSE IF Num(mi) < 0 \/ Num(mi) > 59 THEN Err("ValueError", "minute must be in 0..59")
+  ELSE IF Num(sec) < 0 \/ Num(sec) > 59 THEN Err("ValueError", "second must be in 0..59")
+  ELSE IF Num(us) < 0 \/ Num(us) > 999999 THEN Err("ValueError", "microsecond must be in 0..999999")
+  ELSE [t |-> "datetime", o |-> Ordinal(Num(y), Num(mo), Num(d)), s |-> Num(h) * 3600 + Num(mi) * 60 + Num(sec),
+        us |-> Num(us), tz |-> IF tz.t = "tz" THEN "utc" ELSE "none"]
+
+DeltaNames == <<"days", "seconds", "microseconds", "milliseconds", "minutes", "hours", "weeks">>
+TimeDeltaNew(days, seconds, micros, millis, minutes, hours, weeks) ==
+  LET args == <<days, seconds, micros, millis, minutes, hours, weeks>> IN
+  IF \E i \in 1..7 : ~IsNum(args[i])
+    THEN LET i == FirstNonInt(args) IN
+         IF args[i].t = "float" THEN Gap("a timedelta from a float")
+         ELSE Err("TypeError", "unsupported type for timedelta " \o DeltaNames[i] \o " component: " \o TypeName(args[i]))
+  ELSE Delta(Num(days) + Num(weeks) * 7, Num(seconds) + Num(minutes) * 60 + Num(hours) * 3600, Num(micros) + Num(millis) * 1000)
+
+NotDateTime(x, name) == IF x.t \in {"datetime", "timedelta"} THEN Gap("." \o name \o " of " \o TypeName(x)) ELSE NoAttribute(x, name)
+
+MIsoformat(x, sep, timespec) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "isoformat")
+  ELSE LET c == Opt(sep, PyStr("T")) IN
+       IF Given(timespec) THEN Gap("isoformat with a timespec")
+       ELSE IF c.t # "str" \/ Len(c.v) # 1 THEN Gap("isoformat with this separator")
+       ELSE PyStr(IsoText(x, c.v))
+
+(* seconds + us / 10^6 as a float, for us a multiple of 15625 (1/64 s); one past TLC's ints is a gap. *)
+SecondsFloat(seconds, us) ==
+  IF us = 0 THEN Norm(seconds, 0)
+  ELSE IF seconds > 33554431 \/ seconds < -33554431 THEN Gap("a float past TLC's integers")
+  ELSE Norm(seconds * 64 + us \div 15625, 6)
+
+MTotalSeconds(x) ==
+  IF x.t # "timedelta" THEN NotDateTime(x, "total_seconds")
+  ELSE IF x.us % 15625 # 0 THEN Gap("total_seconds() of a timedelta whose microseconds make an inexact float")
+  ELSE SecondsFloat(x.d * 86400 + x.s, x.us)
+
+MTimestamp(x) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "timestamp")
+  ELSE IF x.tz = "none" THEN Gap("timestamp() of a naive datetime, which depends on the local time zone")
+  ELSE IF x.us % 15625 # 0 THEN Gap("timestamp() whose microseconds make an inexact float")
+  ELSE SecondsFloat((x.o - 719163) * 86400 + x.s, x.us)
+
+MWeekday(x, iso) ==
+  IF x.t # "datetime" THEN NotDateTime(x, IF iso THEN "isoweekday" ELSE "weekday")
+  ELSE PyInt(((x.o + 6) % 7) + (IF iso THEN 1 ELSE 0))
+
+MAstimezone(x, tz) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "astimezone")
+  ELSE IF x.tz = "utc" /\ Given(tz) /\ tz.t = "tz" THEN x
+  ELSE Gap("astimezone, which reads the local time zone")
+
+(* dt.replace(...): each omitted field keeps its value; the result is checked as datetime() checks it. *)
+MReplaceTime(x, y, mo, d, h, mi, sec, us, tz) ==
+  IF x.t # "datetime" THEN Gap(".replace with keywords on " \o TypeName(x))
+  ELSE LET ymd == YMD(x.o) IN
+       DateTimeNew(Opt(y, PyInt(ymd.y)), Opt(mo, PyInt(ymd.m)), Opt(d, PyInt(ymd.d)), Opt(h, PyInt(x.s \div 3600)),
+                   Opt(mi, PyInt((x.s % 3600) \div 60)), Opt(sec, PyInt(x.s % 60)), Opt(us, PyInt(x.us)),
+                   Opt(tz, IF x.tz = "utc" THEN [t |-> "tz"] ELSE PyNone))
+
+DayNames == <<"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday">>
+MonthNames == <<"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December">>
+(* One %x directive of strftime in the C locale; "" marks one tla-py doesn't print. *)
+Directive(dt, c) ==
+  LET ymd == YMD(dt.o) h == dt.s \div 3600 wd == (dt.o + 6) % 7 IN
+  CASE c = "Y" -> IF ymd.y < 1000 THEN "" ELSE ToString(ymd.y)
+    [] c = "m" -> Pad0Str(ToString(ymd.m), 2)
+    [] c = "d" -> Pad0Str(ToString(ymd.d), 2)
+    [] c = "H" -> Pad0Str(ToString(h), 2)
+    [] c = "M" -> Pad0Str(ToString((dt.s % 3600) \div 60), 2)
+    [] c = "S" -> Pad0Str(ToString(dt.s % 60), 2)
+    [] c = "f" -> Pad0Str(ToString(dt.us), 6)
+    [] c = "y" -> Pad0Str(ToString(ymd.y % 100), 2)
+    [] c = "j" -> Pad0Str(ToString(dt.o - Ordinal(ymd.y, 1, 1) + 1), 3)
+    [] c = "A" -> DayNames[wd + 1]
+    [] c = "a" -> SubSeq(DayNames[wd + 1], 1, 3)
+    [] c = "B" -> MonthNames[ymd.m]
+    [] c = "b" -> SubSeq(MonthNames[ymd.m], 1, 3)
+    [] c = "p" -> IF h < 12 THEN "AM" ELSE "PM"
+    [] c = "I" -> Pad0Str(ToString(IF h % 12 = 0 THEN 12 ELSE h % 12), 2)
+    [] c = "z" -> IF dt.tz = "utc" THEN "+0000" ELSE "-"
+    [] c = "Z" -> IF dt.tz = "utc" THEN "UTC" ELSE "-"
+    [] c = "%" -> "%"
+    [] OTHER -> ""
+
+RECURSIVE Strftime(_, _)
+(* [ok, s]: the text, or ok FALSE at a directive tla-py doesn't print exactly. *)
+Strftime(dt, f) ==
+  IF f = "" THEN [ok |-> TRUE, s |-> ""]
+  ELSE IF Ch(f, 1) # "%" THEN LET r == Strftime(dt, Rest(f)) IN [r EXCEPT !.s = Ch(f, 1) \o @]
+  ELSE IF Len(f) = 1 THEN [ok |-> FALSE, s |-> ""]
+  ELSE LET d == Directive(dt, Ch(f, 2)) IN
+       IF d = "" THEN [ok |-> FALSE, s |-> ""]
+       ELSE LET r == Strftime(dt, SubSeq(f, 3, Len(f))) IN
+            [r EXCEPT !.s = (IF d = "-" THEN "" ELSE d) \o @]
+
+MStrftime(x, f) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "strftime")
+  ELSE IF f.t # "str" THEN Err("TypeError", "strftime() argument 1 must be str, not " \o TypeName(f))
+  ELSE LET r == Strftime(x, f.v) IN IF r.ok THEN PyStr(r.s) ELSE Gap("a strftime directive tla-py doesn't print exactly")
 (* type(x).__name__                                                        *)
 
 PyTypeName(x) ==
@@ -569,7 +749,9 @@ PyTypeName(x) ==
 RECURSIVE JsonEscape(_)
 JsonEscape(s) ==
   IF s = "" THEN ""
-  ELSE (IF Ch(s, 1) = "\"" THEN "\\\"" ELSE IF Ch(s, 1) = "\\" THEN "\\\\" ELSE Ch(s, 1)) \o JsonEscape(Rest(s))
+  ELSE LET c == Ch(s, 1) IN
+       (CASE c = "\"" -> "\\\"" [] c = "\\" -> "\\\\" [] c = "\t" -> "\\t" [] c = "\n" -> "\\n"
+          [] c = "\f" -> "\\f" [] c = "\r" -> "\\r" [] OTHER -> c) \o JsonEscape(Rest(s))
 
 JsonKey(k) ==
   CASE k.t = "str" -> [e |-> PyNone, s |-> "\"" \o JsonEscape(k.v) \o "\""]
@@ -584,6 +766,7 @@ Json(x, sep, depth) ==
   CASE x.t = "none" -> [e |-> PyNone, s |-> "null"]
     [] x.t = "bool" -> [e |-> PyNone, s |-> IF x.v THEN "true" ELSE "false"]
     [] x.t = "int" -> [e |-> PyNone, s |-> ToString(x.v)]
+    [] x.t = "float" -> IF FloatShowable(x) THEN [e |-> PyNone, s |-> FloatText(x)] ELSE [e |-> Gap("json.dumps of a float tla-py can't print exactly"), s |-> ""]
     [] x.t = "str" -> [e |-> PyNone, s |-> "\"" \o JsonEscape(x.v) \o "\""]
     [] x.t \in {"list", "tuple"} ->
          LET r == JsonItems(x.v, 1, sep, depth) IN IF IsExc(r.e) THEN r ELSE [e |-> PyNone, s |-> "[" \o r.s \o "]"]

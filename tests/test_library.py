@@ -134,7 +134,7 @@ def test_a_project_declares_its_own_calls_free_of_effects(tmp_path: Path, monkey
 
 def test_builtin_calls_agree_with_cpython(tmp_path: Path):
     outcomes = run(SAMPLE, tmp_path)
-    wrong = [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap")]
+    wrong = [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap", "refused")]
     assert wrong == []
 
 

@@ -133,6 +133,55 @@ CASES += [f"[1, 2] {op} {other}" for op in ("<", "<=", ">", ">=") for other in (
 CASES += [
     f"{{1}} {op} {other}" for op in ("<", "<=", ">", ">=") for other in ("{1, 2}", "{1}", "set()", "frozenset({1})")
 ]
+
+LINES = ["'a\\nb'", "'a\\r\\nb\\r'", "'\\n\\nx\\f'", "' \\t a\\tb \\n'", "'x\\ry\\n'", "''"]
+for text in LINES:
+    CASES += [f"{text}.splitlines()", f"{text}.splitlines(True)", f"{text}.split()", f"{text}.strip()"]
+    CASES += [f"repr({text})", f"json.dumps({text})", f"{text}.isspace()", f"int({text} + '1')", f"ord({text}[:1])"]
+    CASES += [f"'\\n'.join([{text}, 'z'])", f"{text}.rsplit(None, 1)", f"{text}.title()", f"chr(10) + {text}"]
+
+FLOATS = ["0.5", "-2.25", "3.0", "1e3", "0.125", "-7.5", "1/4", "5/2", "0.0", "0.375"]
+NUMBERS = [*FLOATS, "2", "-3", "True", "0"]
+for a in FLOATS:
+    CASES += [f"{a}", f"str({a})", f"repr({a})", f"int({a})", f"round({a})", f"math.floor({a})", f"math.ceil({a})"]
+    CASES += [f"-({a})", f"abs({a})", f"bool({a})", f"f'{{ {a} :.2f}}'", f"f'{{ {a} :>8.1f}}'", f"f'{{ {a} :.0%}}'"]
+    CASES += [f"f'{{ {a} :+,.3f}}'", f"json.dumps([{a}])", f"{{{a}: 1}}.get(int({a}))", f"isinstance({a}, float)"]
+    CASES += [f"float({a})", f"[{a}] * 2", f"sorted([{a}, 1, -1])", f"f'{{ {a} }}'"]
+    for b in NUMBERS:
+        CASES += [f"{a} {op} {b}" for op in ("+", "-", "*", "/", "//", "%", "<", "==", ">=")]
+        CASES += [f"{b} {op} {a}" for op in ("/", "//", "%", "-")]
+CASES += ["1 / 3", "7 / 2", "1 / 0", "1.0 / 0", "0.0 / -1", "0 * -1.5", "float('1.5')", "float([])", "float()"]
+CASES += ["f'{1/3:.2f}'", "f'{5:.2f}'", "f'{5:.1}'", "f'{2.5:e}'", "f'{0.1:.2f}'", "round(2.5)", "round(-0.5)"]
+CASES += [f"{a} ** {b}" for a in ("2", "-3", "0", "0.5", "-1.5", "True") for b in ("0", "3", "-2", "0.5", "False")]
+
+DELTAS = ["timedelta(days=1, hours=2)", "timedelta(seconds=-1)", "timedelta(minutes=90, microseconds=5)", "timedelta()"]
+DELTAS += ["timedelta(weeks=1, milliseconds=1500)", "timedelta(days=-2, seconds=30)", "timedelta(hours=1)"]
+TIMES = ["datetime.datetime(2026, 2, 28, 23, 30)", "datetime.datetime(2024, 2, 29, tzinfo=UTC)"]
+TIMES += ["datetime.datetime(1999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)", "datetime.datetime(2026, 1, 1)"]
+for delta in DELTAS:
+    CASES += [f"str({delta})", f"repr({delta})", f"{delta}.days", f"{delta}.seconds", f"{delta}.total_seconds()"]
+    CASES += [
+        f"-{delta}",
+        f"abs({delta})",
+        f"{delta} * 3",
+        f"{delta} // 4",
+        f"bool({delta})",
+        f"{delta} < timedelta(0)",
+    ]
+    CASES += [f"{delta} + {other}" for other in DELTAS[:3]] + [f"{delta} - timedelta(hours=1)", f"{delta} == {delta}"]
+    for time in TIMES:
+        CASES += [f"({time} + {delta}).isoformat()", f"str({time} - {delta})", f"repr({time} + {delta})"]
+for time in TIMES:
+    CASES += [f"{time}.isoformat()", f"{time}.isoformat(' ')", f"str({time})", f"repr({time})", f"{time}.year"]
+    CASES += [f"{time}.strftime('%Y-%m-%d %H:%M:%S.%f %a %A %b %B %p %I %j %y %z %Z %%')", f"{time}.weekday()"]
+    CASES += [f"{time}.replace(tzinfo=UTC).isoformat()", f"{time}.replace(day=30)", f"{time}.timestamp()"]
+    CASES += [f"{time}.tzinfo", f"{time}.month + {time}.day", f"{time}.isoweekday()", f"{time}.strftime('%e')"]
+    CASES += [f"{time} - {other}" for other in TIMES] + [f"{time} < {other}" for other in TIMES]
+    CASES += [f"{time} == {other}" for other in TIMES] + [f"isinstance({time}, datetime.date)"]
+CASES += ["datetime.datetime(2026, 2, 29)", "datetime.datetime(0, 1, 1)", "datetime.datetime(2026, 13, 1)"]
+CASES += ["datetime.datetime(2026, 1, 1, 24)", "datetime.datetime('2026', 1, 1)", "timedelta(days='1')"]
+CASES += ["timedelta(days=1) // 0", "timedelta(days=10**9)", "datetime.datetime(9999, 12, 31) + timedelta(days=1)"]
+CASES += ["datetime.datetime(2026, 1, 1, tzinfo=1)", "str(timezone.utc)", "repr(UTC)", "timedelta(days=1) * 1.5"]
 CASES += [
     f"type({value}).__name__" for value in ("1", "True", "'a'", "None", "[1]", "(1,)", "{1: 2}", "{1}", "range(2)")
 ]

@@ -3,6 +3,7 @@ library: num2words
 version: 0.5.14
 stars: 975
 downloads: 11341948
+verified: 2026-12-20
 fix: "+6 −1"
 engine: python
 blocked: "tla-py can't translate keyword arguments to num2words (line 11)"

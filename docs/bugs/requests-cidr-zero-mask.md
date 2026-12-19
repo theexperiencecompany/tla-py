@@ -1,8 +1,9 @@
 ---
 library: requests
 version: 2.34.2
-stars: 54889
+stars: 54895
 downloads: 1494662656
+verified: 2026-12-20
 fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the call to is_valid_cidr (line 10)"
@@ -56,11 +57,13 @@ Change the lower bound from 1 to 0. `src/requests/utils.py`
 ```diff
 --- a/src/requests/utils.py
 +++ b/src/requests/utils.py
-@@ -772,7 +772,7 @@ def is_valid_cidr(string_network: str) -> bool:
+@@ -772,7 +772,7 @@
          except ValueError:
              return False
  
 -        if mask < 1 or mask > 32:
 +        if mask < 0 or mask > 32:
              return False
+ 
+         try:
 ```

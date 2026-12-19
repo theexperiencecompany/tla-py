@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 9)"
@@ -57,11 +58,13 @@ Preserve None components while clamping only numeric and percentage channels. `t
 ```diff
 --- a/tinycss2/color5.py
 +++ b/tinycss2/color5.py
-@@ -101,7 +101,7 @@ def _parse_device_cmyk(args, alpha, old_syntax):
+@@ -101,7 +101,7 @@
          arg.value if arg.type == 'number' else
          arg.value / 100 if arg.type == 'percentage' else None
          for arg in args]
 -    cmyk = [max(0., min(1., float(channel))) for channel in cmyk]
 +    cmyk = [None if channel is None else max(0., min(1., float(channel))) for channel in cmyk]
      return Color('device-cmyk', cmyk, alpha)
+ 
+ 
 ```

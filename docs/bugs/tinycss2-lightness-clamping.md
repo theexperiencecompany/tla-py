@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+8 −8"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
@@ -60,19 +61,25 @@ Clamp Lab/LCH lightness to `[0,100]`, Oklab/Oklch lightness to `[0,1]`, and Oklc
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -301,7 +301,7 @@ def _parse_lab(args, alpha):
+@@ -301,7 +301,7 @@
      if not _types(args) <= {'number', 'percentage'}:
          return
      coordinates = [
 -        None if args[0].type == 'ident' else args[0].value,
 +        None if args[0].type == 'ident' else max(0, min(100, args[0].value)),
-@@ -324,7 +324,7 @@ def _parse_lch(args, alpha):
+         None if args[1].type == 'ident' else (
+             args[1].value * (1 if args[1].type == 'number' else 1.25)),
+         None if args[2].type == 'ident' else (
+@@ -324,7 +324,7 @@
      if (hue := _parse_hue(args[2])) is None:
          return
      coordinates = [
 -        None if args[0].type == 'ident' else args[0].value,
 +        None if args[0].type == 'ident' else max(0, min(100, args[0].value)),
-@@ -344,8 +344,8 @@ def _parse_oklab(args, alpha):
+         None if args[1].type == 'ident' else (
+             args[1].value * (1 if args[1].type == 'number' else 1.5)),
+         None if args[2].type == 'ident' else hue,
+@@ -344,8 +344,8 @@
      if not _types(args) <= {'number', 'percentage'}:
          return
      coordinates = [
@@ -80,7 +87,10 @@ Clamp Lab/LCH lightness to `[0,100]`, Oklab/Oklch lightness to `[0,1]`, and Oklc
 -            args[0].value * (1 if args[0].type == 'number' else 0.01)),
 +        None if args[0].type == 'ident' else max(0, min(1, (
 +            args[0].value * (1 if args[0].type == 'number' else 0.01)))),
-@@ -368,10 +368,10 @@ def _parse_oklch(args, alpha):
+         None if args[1].type == 'ident' else (
+             args[1].value * (1 if args[1].type == 'number' else 0.004)),
+         None if args[2].type == 'ident' else (
+@@ -368,10 +368,10 @@
      if (hue := _parse_hue(args[2])) is None:
          return
      coordinates = [
@@ -92,4 +102,7 @@ Clamp Lab/LCH lightness to `[0,100]`, Oklab/Oklch lightness to `[0,1]`, and Oklc
 +            args[0].value * (1 if args[0].type == 'number' else 0.01)))),
 +        None if args[1].type == 'ident' else max(0, (
 +            args[1].value * (1 if args[1].type == 'number' else 0.004))),
+         None if args[2].type == 'ident' else hue,
+     ]
+     return Color('oklch', coordinates, alpha)
 ```

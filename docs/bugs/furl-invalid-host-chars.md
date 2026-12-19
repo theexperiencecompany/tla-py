@@ -3,6 +3,7 @@ library: furl
 version: 2.1.4
 stars: 2815
 downloads: 5719730
+verified: 2026-12-20
 fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the call to furl (line 9)"
@@ -55,10 +56,13 @@ Add space and backslash to `INVALID_HOST_CHARS`. `furl/furl.py`
 ```diff
 --- a/furl/furl.py
 +++ b/furl/furl.py
-@@ -202,7 +202,7 @@ PERCENT_REGEX = r'\%[a-fA-F\d][a-fA-F\d]'
+@@ -202,7 +202,7 @@
  #   scheme      = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
  #
  PERCENT_REGEX = r'\%[a-fA-F\d][a-fA-F\d]'
 -INVALID_HOST_CHARS = '!@#$%^&\'\"*()+=:;/'
 +INVALID_HOST_CHARS = '!@#$%^&\'\"*()+=:;/ \\'
+ 
+ 
+ @static_vars(regex=re.compile(
 ```

@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+4 −3"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
@@ -52,15 +53,16 @@ Pass `old_syntax` into `_parse_rgb` and allow mixed types only in modern syntax.
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -201,7 +201,7 @@ def parse_color(input):
-             if alpha is None:
-                 return
+@@ -196,7 +196,7 @@
+         if alpha is None:
+             return
          if name in ('rgb', 'rgba'):
 -            return _parse_rgb(args, alpha)
 +            return _parse_rgb(args, alpha, old_syntax)
          elif name in ('hsl', 'hsla'):
              return _parse_hsl(args, alpha)
-@@ -232,7 +232,7 @@ def _parse_alpha(args):
+         elif name == 'hwb':
+@@ -229,7 +229,7 @@
              return min(1, max(0, args[0].value / 100))
  
  
@@ -69,7 +71,7 @@ Pass `old_syntax` into `_parse_rgb` and allow mixed types only in modern syntax.
      """Parse a list of RGB channels.
  
      If args is a list of 3 NUMBER tokens or 3 PERCENTAGE tokens, return
-@@ -241,8 +241,9 @@ def _parse_rgb(args, alpha):
+@@ -238,7 +238,8 @@
      Input R, G, B ranges are [0, 255], output are [0, 1].
  
      """
@@ -78,4 +80,5 @@ Pass `old_syntax` into `_parse_rgb` and allow mixed types only in modern syntax.
 +    if not types <= {'number', 'percentage'} or (old_syntax and types not in (set(), {'number'}, {'percentage'})):
          return
      coordinates = [
+         arg.value / 255 if arg.type == 'number' else
 ```

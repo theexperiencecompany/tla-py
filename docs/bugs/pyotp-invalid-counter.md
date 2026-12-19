@@ -3,6 +3,7 @@ library: pyotp
 version: 2.12.5
 stars: 3362
 downloads: 45439133
+verified: 2026-12-20
 fix: "+2 −0"
 engine: python
 blocked: "tla-py can't translate the method .endswith (line 8)"
@@ -57,16 +58,13 @@ Reject HOTP counters outside the unsigned 64-bit range. `src/pyotp/__init__.py`
 ```diff
 --- a/src/pyotp/__init__.py
 +++ b/src/pyotp/__init__.py
-@@ -117,10 +117,14 @@ def parse_uri(uri: str, *, hotp_factory: Callable[..., HOTP] = HOTP, totp_factory: Callable[..., TOTP] = TOTP) -> OTP:
-     if not secret:
-         raise ValueError("No secret found in URI")
- 
-     if parsed_uri.netloc == "hotp":
-         if "initial_count" not in otp_data:
-             raise ValueError("The counter parameter is required for HOTP URIs")
-+        if not 0 <= otp_data["initial_count"] < 2**64:
+@@ -124,6 +124,8 @@
+     if parsed_uri.netloc == "totp":
+         return totp_factory(secret, **otp_data)
+     elif parsed_uri.netloc == "hotp":
++        if not 0 <= otp_data.get("initial_count", 0) < 2**64:
 +            raise ValueError("HOTP counter must be an unsigned 64-bit integer")
+         return hotp_factory(secret, **otp_data)
  
-     # Create objects
-     if encoder == "steam":
+     raise ValueError("Not a supported OTP type")
 ```

@@ -3,6 +3,7 @@ library: furl
 version: 2.1.4
 stars: 2815
 downloads: 5719730
+verified: 2026-12-20
 fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the call to furl (line 10)"

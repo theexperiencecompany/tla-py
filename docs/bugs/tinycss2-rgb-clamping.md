@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+2 −2"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
@@ -54,7 +55,7 @@ Clamp numeric channels to `[0, 255]` and percentages to `[0, 100]` before scalin
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -240,9 +240,9 @@ def _parse_rgb(args, alpha):
+@@ -241,8 +241,8 @@
      if _types(args) not in (set(), {'number'}, {'percentage'}):
          return
      coordinates = [
@@ -64,4 +65,5 @@ Clamp numeric channels to `[0, 255]` and percentages to `[0, 100]` before scalin
 +        max(0, min(100, arg.value)) / 100 if arg.type == 'percentage' else None
          for arg in args]
      return Color('srgb', coordinates, alpha)
+ 
 ```

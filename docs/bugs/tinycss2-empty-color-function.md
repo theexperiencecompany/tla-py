@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+2 −0"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 9)"
@@ -56,7 +57,7 @@ Return None when `color()` has no argument tokens. `tinycss2/color4.py`
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -180,6 +180,8 @@ def parse_color(input):
+@@ -180,6 +180,8 @@
              if token.type not in ('whitespace', 'comment')]
          name = token.lower_name
          if name == 'color':
@@ -64,4 +65,5 @@ Return None when `color()` has no argument tokens. `tinycss2/color4.py`
 +                return
              space, *tokens = tokens
          length = len(tokens)
+         if length in (5, 7) and all(token == ',' for token in tokens[1::2]):
 ```

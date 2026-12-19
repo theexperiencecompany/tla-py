@@ -1,8 +1,9 @@
 ---
 library: cpython
-version: 3.14.6
-stars: 76859
+version: 3.15.3
+stars: 76868
 downloads: n/a (stdlib)
+verified: 2026-12-20
 fix: "+3 −1"
 engine: python
 blocked: "tla-py can't translate the method .getaddresses (line 10)"
@@ -12,7 +13,7 @@ blocked: "tla-py can't translate the method .getaddresses (line 10)"
 `getaddresses(["a@example.com,"])` returns `[("", "")]` in default strict mode, while the same input with `strict=False` returns `[("", "a@example.com")]`. RFC 5322's `obs-addr-list` permits a trailing comma after an address.
 
 ## The bug
-Strict validation counts expected addresses as `1 + v.count(",")`, turning a trailing comma into an expected extra address; the parser returns one address, so the count mismatch makes `getaddresses` return the empty tuple. Confirmed on CPython 3.14.6.
+Strict validation counts expected addresses as `1 + v.count(",")`, turning a trailing comma into an expected extra address; the parser returns one address, so the count mismatch makes `getaddresses` return the empty tuple. Confirmed on CPython 3.15.3.
 
 ## The model
 The action parses both a plain address and the same address with a trailing comma; the invariant requires the mailbox to survive in both cases. The source is [`Lib/email/utils.py`](https://github.com/python/cpython/blob/d12b43d64556ac38dedfbebea2de99d73e624294/Lib/email/utils.py).
@@ -56,7 +57,7 @@ Strip a trailing comma from each field before counting expected addresses. `Lib/
 ```diff
 --- a/Lib/email/utils.py
 +++ b/Lib/email/utils.py
-@@ -181,7 +181,10 @@ def getaddresses(fieldvalues, *, strict=True):
+@@ -184,7 +184,9 @@
      for v in fieldvalues:
          # When a comma is used in the Real Name part it is not a deliminator.
          # So strip those out before counting the commas.

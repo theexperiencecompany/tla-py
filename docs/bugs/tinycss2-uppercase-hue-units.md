@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+4 −4"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
@@ -52,7 +53,7 @@ Compare `token.lower_unit` in all four angle-unit branches. `tinycss2/color4.py`
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -405,13 +405,13 @@ def _parse_hue(token):
+@@ -405,13 +405,13 @@
      if token.type == 'number':
          return token.value % 360
      elif token.type == 'dimension':
@@ -69,4 +70,5 @@ Compare `token.lower_unit` in all four angle-unit branches. `tinycss2/color4.py`
 +        elif token.lower_unit == 'turn':
              return token.value * 360 % 360
      elif token.type == 'ident' and token.lower_value == 'none':
+         return 0
 ```

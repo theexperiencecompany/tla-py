@@ -1,8 +1,9 @@
 ---
 library: cpython
-version: 3.14.6
-stars: 76859
+version: 3.15.3
+stars: 76868
 downloads: n/a (stdlib)
+verified: 2026-12-20
 fix: "+2 −0"
 engine: python
 blocked: "tla-py can't translate the method .rsplit (line 18)"
@@ -12,7 +13,7 @@ blocked: "tla-py can't translate the method .rsplit (line 18)"
 `format_datetime(datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(seconds=30))))` returns `"Tue, 02 Jan 2024 03:04:05 +000030"`. RFC 2822 numeric zones are `[+-]HHMM` only, so this output is not a valid RFC 2822 date.
 
 ## The bug
-`format_datetime`'s docstring says it turns a datetime into a date string as specified in RFC 2822, but `dt.strftime("%z")` returns `+HHMMSS` when the offset has seconds and the function passes it through. Confirmed on CPython 3.14.6.
+`format_datetime`'s docstring says it turns a datetime into a date string as specified in RFC 2822, but `dt.strftime("%z")` returns `+HHMMSS` when the offset has seconds and the function passes it through. Confirmed on CPython 3.15.3.
 
 ## The model
 The action formats offsets of zero and 30 seconds, catching a rejected value, and the invariant accepts either rejection or an exactly four-digit RFC 2822 numeric zone. The source is [`Lib/email/utils.py`](https://github.com/python/cpython/blob/d12b43d64556ac38dedfbebea2de99d73e624294/Lib/email/utils.py).
@@ -60,11 +61,13 @@ Reject offsets whose `%z` form is longer than five characters instead of emittin
 ```diff
 --- a/Lib/email/utils.py
 +++ b/Lib/email/utils.py
-@@ -281,6 +281,8 @@ def format_datetime(dt, usegmt=False):
+@@ -284,6 +284,8 @@
          zone = '-0000'
      else:
          zone = dt.strftime("%z")
 +        if len(zone) > 5:
 +            raise ValueError("RFC 2822 numeric zone offsets must be whole minutes")
      return _format_timetuple_and_zone(now, zone)
+ 
+ 
 ```

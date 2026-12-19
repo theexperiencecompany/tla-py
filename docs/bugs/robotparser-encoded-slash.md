@@ -1,8 +1,9 @@
 ---
 library: cpython
-version: 3.14.6
-stars: 76859
+version: 3.15.3
+stars: 76868
 downloads: n/a (stdlib)
+verified: 2026-12-20
 fix: "+10 −2"
 engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
@@ -12,7 +13,7 @@ blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
 With `Disallow: /a/b`, `can_fetch("*", "http://x/a%2Fb")` returns False. A percent-encoded slash (`%2F`) is a reserved octet and identifies a different path than `/a/b`; RFC 9309 normalization only decodes unreserved characters.
 
 ## The bug
-`normalize` calls `urllib.parse.unquote` and then `quote` with its default safe set including `/`, turning `%2F` into `/` and collapsing two distinct paths. Confirmed on CPython 3.14.6.
+`normalize` calls `urllib.parse.unquote` and then `quote` with its default safe set including `/`, turning `%2F` into `/` and collapsing two distinct paths. Confirmed on CPython 3.15.3.
 
 ## The model
 The action loads `Disallow: /a/b` and checks the encoded-slash path `/a%2Fb`; the invariant requires it to remain allowed. The source is [`Lib/urllib/robotparser.py`](https://github.com/python/cpython/blob/d12b43d64556ac38dedfbebea2de99d73e624294/Lib/urllib/robotparser.py).
@@ -58,7 +59,7 @@ Normalize percent escapes by decoding only unreserved octets and preserving rese
 ```diff
 --- a/Lib/urllib/robotparser.py
 +++ b/Lib/urllib/robotparser.py
-@@ -319,9 +319,17 @@ def normalize(path):
+@@ -358,8 +358,16 @@
  
  
  def normalize(path):
@@ -74,4 +75,7 @@ Normalize percent escapes by decoding only unreserved octets and preserving rese
 +        else:
 +            result.append(urllib.parse.quote(part, errors='surrogateescape'))
 +    return ''.join(result)
+ 
+ def normalize_uri(path):
+     path, sep, query = path.partition('?')
 ```

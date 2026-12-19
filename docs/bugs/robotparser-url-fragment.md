@@ -1,8 +1,9 @@
 ---
 library: cpython
-version: 3.14.6
-stars: 76859
+version: 3.15.3
+stars: 76868
 downloads: n/a (stdlib)
+verified: 2026-12-20
 fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
@@ -12,7 +13,7 @@ blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
 `RobotFileParser` with `Disallow: /*private` returns `can_fetch("*", "http://x/public#/private") == False`. Fragments are never sent to HTTP servers and are not part of the robots.txt path; the path here is `/public`.
 
 ## The bug
-`can_fetch` rebuilds the URL from `parsed_url[2:]`, which includes the fragment, before matching rules. Confirmed on CPython 3.14.6.
+`can_fetch` rebuilds the URL from `parsed_url[2:]`, which includes the fragment, before matching rules. Confirmed on CPython 3.15.3.
 
 ## The model
 The action parses a rule matching `private` and asks whether a public path with a fragment is allowed; the invariant requires the fragment to be ignored. The source is [`Lib/urllib/robotparser.py`](https://github.com/python/cpython/blob/d12b43d64556ac38dedfbebea2de99d73e624294/Lib/urllib/robotparser.py).
@@ -58,11 +59,13 @@ Reconstruct the URL with an empty fragment component. `Lib/urllib/robotparser.py
 ```diff
 --- a/Lib/urllib/robotparser.py
 +++ b/Lib/urllib/robotparser.py
-@@ -179,7 +179,7 @@ class RobotFileParser:
+@@ -217,7 +217,7 @@
          # TODO: The private API is used in order to preserve an empty query.
          # This is temporary until the public API starts supporting this feature.
          parsed_url = urllib.parse._urlsplit(url, '')
 -        url = urllib.parse._urlunsplit(None, None, *parsed_url[2:])
 +        url = urllib.parse._urlunsplit(None, None, parsed_url[2], parsed_url[3], '')
          url = normalize_uri(url)
+         if not url:
+             url = "/"
 ```

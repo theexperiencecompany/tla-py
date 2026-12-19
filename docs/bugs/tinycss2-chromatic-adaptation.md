@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+17 −3"
 engine: python
 blocked: "tla-py can't translate a value of type float to TLA+"
@@ -64,7 +65,7 @@ Add the linear Bradford D65-to-D50 matrix and adapt XYZ before converting to D50
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -120,7 +120,7 @@ class Color:
+@@ -120,7 +120,7 @@
                  lab = _xyz_to_lab(*coordinates, D50)
                  return Color(space, lab, self.alpha)
              elif self.space == 'xyz-d65':
@@ -73,7 +74,7 @@ Add the linear Bradford D65-to-D50 matrix and adapt XYZ before converting to D50
                  return Color(space, lab, self.alpha)
              elif self.space == 'lch':
                  a = coordinates[1] * cos(radians(coordinates[2]))
-@@ -128,13 +128,13 @@ class Color:
+@@ -128,13 +128,13 @@
                  return Color(space, (coordinates[0], a, b), self.alpha)
              elif self.space == 'oklab':
                  xyz = _oklab_to_xyz(*coordinates)
@@ -87,7 +88,9 @@ Add the linear Bradford D65-to-D50 matrix and adapt XYZ before converting to D50
 -                lab = _xyz_to_lab(*xyz, D65)
 +                lab = _xyz_to_lab(*_d65_to_d50(xyz), D50)
                  return Color(space, lab, self.alpha)
-@@ -467,6 +467,20 @@ def _lab_to_xyz(L, a, b, d):
+         raise NotImplementedError
+ 
+@@ -467,6 +467,20 @@
      return X, Y, Z
  
  
@@ -107,4 +110,5 @@ Add the linear Bradford D65-to-D50 matrix and adapt XYZ before converting to D50
 +
  def _oklab_to_xyz(L, a, b):
      lab = (L, a, b)
+     lms = [sum(_OKLAB_TO_LMS[i][j] * lab[j] for j in range(3)) for i in range(3)]
 ```

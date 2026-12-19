@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+9 −4"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 10)"
@@ -56,13 +57,16 @@ Allow `Color.alpha` to be None and recognize `none` as a valid alpha token. `tin
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -35,7 +35,7 @@ class Color:
+@@ -35,7 +35,7 @@
          self.coordinates = tuple(
              None if coordinate is None else float(coordinate)
              for coordinate in coordinates)
 -        self.alpha = max(0., min(1., float(alpha)))
 +        self.alpha = None if alpha is None else max(0., min(1., float(alpha)))
-@@ -192,11 +192,16 @@ def parse_color(input):
+ 
+     def __repr__(self):
+         coordinates = ' '.join(str(coordinate) for coordinate in self.coordinates)
+@@ -192,9 +192,14 @@
              old_syntax = False
          else:
              return
@@ -78,4 +82,6 @@ Allow `Color.alpha` to be None and recognize `none` as a valid alpha token. `tin
 +            if alpha is None:
 +                return
          if name in ('rgb', 'rgba'):
+             return _parse_rgb(args, alpha)
+         elif name in ('hsl', 'hsla'):
 ```

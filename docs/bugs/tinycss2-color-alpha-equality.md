@@ -3,6 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
+verified: 2026-12-20
 fix: "+2 −1"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 9)"
@@ -58,7 +59,7 @@ Include `self.alpha == other.alpha` in `Color.__eq__`. `tinycss2/color4.py`
 ```diff
 --- a/tinycss2/color4.py
 +++ b/tinycss2/color4.py
-@@ -57,7 +57,8 @@ class Color:
+@@ -57,7 +57,8 @@
          elif isinstance(other, tuple):
              return tuple(self) == other
          elif isinstance(other, Color):
@@ -66,4 +67,6 @@ Include `self.alpha == other.alpha` in `Color.__eq__`. `tinycss2/color4.py`
 +            return (self.space == other.space and self.coordinates == other.coordinates
 +                    and self.alpha == other.alpha)
          return super().__eq__(other)
+ 
+     def to(self, space):
 ```

@@ -3,6 +3,7 @@ library: httpdate
 version: 1.2.0
 stars: 2
 downloads: 15468
+verified: 2026-12-20
 fix: "+5 −1"
 engine: python
 blocked: "tla-py can't translate the method .is_valid_httpdate (line 15)"
@@ -58,7 +59,7 @@ Format the date from the module's existing `WEEKDAYS` and `MONTHS` tables instea
 ```diff
 --- a/src/httpdate/httpdate.py
 +++ b/src/httpdate/httpdate.py
-@@ -299,7 +299,11 @@ def unixtime_to_httpdate(unixtime: int) -> str:
+@@ -300,7 +300,11 @@
          raise ValueError(msg) from None
  
      # IMF-fixdate format.
@@ -68,4 +69,7 @@ Format the date from the module's existing `WEEKDAYS` and `MONTHS` tables instea
 +        f"{list(MONTHS)[date.month - 1]} {date.year:04d} "
 +        f"{date.hour:02d}:{date.minute:02d}:{date.second:02d} GMT"
 +    )
+ 
+ 
+ def is_valid_httpdate(httpdate: str) -> bool:
 ```

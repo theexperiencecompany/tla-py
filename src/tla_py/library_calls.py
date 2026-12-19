@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from tla_py.errors import TranslationError
 from tla_py.library import (
     BUILTIN_FUNCTIONS,
+    CLASS_METHODS,
     DATETIME_REPLACE,
     LOG_METHODS,
     METRIC_AMOUNT_CHECKS,
@@ -215,6 +216,8 @@ class LibraryCalls:
         if target is builtins.dict and (node.args or node.keywords):
             return self._dict(node, function, env, renames)
         callee = _lookup(BUILTIN_FUNCTIONS, target)
+        if callee is None and isinstance(owner, type) and owner.__module__ == "builtins":
+            callee = CLASS_METHODS.get(f"{owner.__name__}.{getattr(target, '__name__', '')}")
         if callee is None:
             raise TranslationError(f"tla-py can't translate the call to {name} (line {node.lineno})")
         return self._apply(callee, node, None, function, env, renames)

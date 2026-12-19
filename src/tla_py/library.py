@@ -262,6 +262,10 @@ DATETIME_REPLACE = signature(
     "*, year=, month=, day=, hour=, minute=, second=, microsecond=, tzinfo=",
     "MReplaceTime({self}, {year}, {month}, {day}, {hour}, {minute}, {second}, {microsecond}, {tzinfo})",
 )
+# Class methods of built-in types, by "type.method": each access makes a new bound method, so not by identity.
+CLASS_METHODS = {
+    "dict.fromkeys": signature("iterable, value=, /", "DictFromKeys({iterable}, Opt({value}, PyNone))"),
+}
 # Calls whose result depends on something outside the model, so no translation can be exact.
 OUTSIDE_INPUTS = {
     "datetime.now": "the current time",

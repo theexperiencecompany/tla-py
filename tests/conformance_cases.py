@@ -198,3 +198,4 @@ for pattern in PATTERNS:
         CASES += [f"re.search({pattern!r}, {subject!r}).span()", f"re.match({pattern!r}, {subject!r}).group(1)"]
 CASES += [f"re.escape({text!r})" for text in ("a.b*c", "x y\t\n", "#&~-", "plain")]
 CASES += ["re.sub(r'(\\w)(\\w)', r'\\2\\1', 'abcd')", "re.findall(r'(a)(b)?', 'ab a')", "re.search('a', 1)"]
+CASES += ["dict.fromkeys('aba')", "dict.fromkeys([1, True, 2], 0)", "dict.fromkeys([[1]])", "dict.fromkeys(3)"]

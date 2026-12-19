@@ -614,6 +614,9 @@ DictPairs(d, items, i) ==
 DictFrom(x) ==
   IF x.t = "dict" THEN x
   ELSE LET items == Iter(x) IN IF IsExc(items) THEN items ELSE DictPairs(PyDict(<<>>, <<>>), items.v, 1)
+RECURSIVE KeysInto(_, _, _)
+KeysInto(d, items, v) == IF items = <<>> THEN d ELSE LET n == SetItem(d, Head(items), v) IN IF IsExc(n) THEN n ELSE KeysInto(n, Tail(items), v)
+DictFromKeys(it, v) == LET items == Iter(it) IN IF IsExc(items) THEN items ELSE KeysInto(PyDict(<<>>, <<>>), items.v, v)
 DictSet(d, k, v) == IF IsExc(d) THEN d ELSE SetItem(d, k, v)
 
 ----------------------------------------------------------------------------

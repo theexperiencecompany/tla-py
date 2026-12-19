@@ -507,32 +507,40 @@ class _Translator:
         return names
 
     def _predicates(self, variables: list[str], lines: list[str]) -> list[str]:
-        """Holds_P for each predicate a property or constraint reads; an invariant fails on its interpreter errors."""
+        """Holds_P for each predicate a property or constraint reads; an invariant fails on its interpreter errors.
+
+        A predicate that is also an invariant (a public leads_to target) is already checked by its Inv_.
+        """
         names = []
+        invariants = {prop.name for prop in self.model.properties}
         for predicate in self.model.declarations.predicates:
             function = self.functions[predicate.name]
             returned = self._returned_expression(function)
+            is_checked = predicate.name not in invariants
             if returned is not None:
                 value = self._fresh("v")
                 lines += [
                     f"Holds_{predicate.name} ==",
                     f"  LET {value} == {returned} IN",
                     f'  ~IsExc({value}) /\\ {value}.t = "bool" /\\ {value}.v',
-                    f"Inv_{predicate.name} ==",
-                    f"  LET {value} == {returned} IN",
-                    f'  IsExc({value}) => ThrowCheck([ctl |-> "raise", exc |-> {value}], "{predicate.name}")',
                 ]
+                check = f'  IsExc({value}) => ThrowCheck([ctl |-> "raise", exc |-> {value}], "{predicate.name}")'
+                checked = [f"Inv_{predicate.name} ==", f"  LET {value} == {returned} IN", check]
             else:
                 call = f"F_{predicate.name}(Env_{predicate.name}({', '.join(self._state_args())}))"
                 lines += [
                     f"Holds_{predicate.name} ==",
                     f"  LET r == {call} IN",
                     '  r.ctl # "raise" /\\ r.ret.t = "bool" /\\ r.ret.v',
+                ]
+                checked = [
                     f"Inv_{predicate.name} ==",
                     f"  LET r == {call} IN",
                     f'  r.ctl = "raise" => ThrowCheck(r, "{predicate.name}")',
                 ]
-            names.append(f"Inv_{predicate.name}")
+            if is_checked:
+                lines += checked
+                names.append(f"Inv_{predicate.name}")
         return names
 
     def _temporal(self, lines: list[str]) -> list[str]:

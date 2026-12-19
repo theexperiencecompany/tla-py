@@ -25,6 +25,7 @@ EXPECTED: dict[str, tuple[Outcome, str, list[str], int | None]] = {
     "never_decreases": (Outcome.STEP_RULE, "never_decreases", ["step(1)", "step(2)", "step(2)", "reset()"], None),
     "boundary": (Outcome.INVARIANT, "", ["increment()", "increment()", "increment()"], None),
     "async_job": (Outcome.TEMPORAL, "finishes", ["work() [task 1]"], None),
+    "public_target": (Outcome.INVARIANT, "", [], None),
     # Regression: the prefix must pass the first trigger (x = 0) to reach the one that breaks leads_to (x = 2).
     "late_trigger": (Outcome.TEMPORAL, "is_even", ["advance()", "advance()", "advance()"], None),
 }

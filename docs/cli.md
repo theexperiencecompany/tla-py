@@ -25,6 +25,7 @@ tla-py --explain file.py [file.py ...]
 | --- | --- |
 | `TLA2TOOLS_JAR` | Use this TLC jar instead of downloading the pinned release |
 | `TLA_PY_CACHE_DIR` | Where the downloaded TLC jar is kept (default `~/.cache/tla-py`) |
+| `TLA_PY_WORKERS` | Worker threads of the second, parallel TLC that a run longer than two seconds also starts (default: the idle cores, up to 8; `1` turns it off). Its pass ends the run sooner; any other verdict is left to the one-worker run, so results never change |
 
 ## Exit codes
 

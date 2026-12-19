@@ -213,6 +213,8 @@ tla-py model.py --emit-tla out/          # keep the generated TLA+ and TLC's out
 
 Options: `--strict-throws` (fail on errors the model raises itself), `--check-deadlock`, `--max-states N`, `--max-tasks N` (async calls in flight at once, default 2), `--max-faults N`, `--max-clock-steps N`, `--replay SCHEDULE`, `--engine python`, `--no-cross-check`. fakeredis support is the `fakeredis` extra: `pip install 'tla-py[fakeredis]'`.
 
+TLC runs with one worker, which searches breadth-first, so a trace it prints is a shortest one. A model that takes more than two seconds also gets a second TLC with a worker per idle core (up to 8; set `TLA_PY_WORKERS` to choose the count, `1` to turn it off): its pass ends the run sooner, and anything else is left to the single worker, so the verdict, state count and trace are the same either way.
+
 Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant or check failed.
 
 ## Not supported yet
@@ -227,4 +229,6 @@ uv run python -m tests.fuzz.run 0 500 fuzz-out   # every non-"agree" line in fuz
 uv run python -m tests.fuzz.run 0 100 fuzz-async async   # async models; "refused" means both engines refused
 uv run python -m tests.fuzz.run 0 100 fuzz-env env       # stand-in models with faults, against desugared twins that TLC checks
 uv run python -m tests.fuzz.run 0 100 fuzz-objects objects   # classes, dataclasses, Enums, keywords, decorators
+uv run python -m benchmarks.bench out.json [models...] --pause 3   # TLC's time per phase, checked against Python
+uv run python -m benchmarks.bench --compare before.json out.json   # before/after table
 ```

@@ -286,7 +286,7 @@ class ObjectTranslation:
     def _invoke(self: "_Translator", method: Method, arguments: list[str], env: str) -> str:
         operator = method.operator
         self._require_method(operator)
-        state = [f"{env}.g_{name}" for name in self.state]
+        state = [env] if self.state else []
         return f"F_{operator}(Env_{operator}({', '.join([*state, *arguments])}))"
 
     def _copy_back(self: "_Translator", env: str, result: str) -> str:
@@ -383,7 +383,7 @@ class ObjectTranslation:
             if operator is None:
                 return allocate + then(fresh, f"{made}.r") + ")"
             self._require_method(operator)
-            state = [f"{fresh}.g_{name}" for name in self.state]
+            state = [fresh] if self.state else []
             result = self._fresh("r")
             back = self._fresh("e")
             return (

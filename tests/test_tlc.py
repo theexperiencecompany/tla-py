@@ -89,13 +89,13 @@ def test_tlc_runs_from_the_callers_directory(tmp_path: Path, monkeypatch: pytest
     """A version manager's java shim resolves by working directory, so TLC must not run inside the temp dir."""
 
     calls = []
-    real_run = subprocess.run
+    real_popen = subprocess.Popen
 
-    def recording_run(*args, **kwargs):
+    def recording_popen(*args, **kwargs):
         calls.append(kwargs)
-        return real_run(*args, **kwargs)
+        return real_popen(*args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "Popen", recording_popen)
     model = load_model(ROOT.parent / "examples" / "counter.py")
     settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
     run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path)

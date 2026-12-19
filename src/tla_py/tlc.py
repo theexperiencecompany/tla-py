@@ -5,10 +5,9 @@ import itertools
 import json
 import re
 import shutil
-import subprocess
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 
@@ -16,8 +15,8 @@ from tla_py.fingerprint import fingerprint
 from tla_py.model import Model, State
 from tla_py.objects import HEAP_FIELD, Decoder
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
-from tla_py.tlc_jar import find_jar
-from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, Spec
+from tla_py.tlc_run import PASSED_LINE, search
+from tla_py.translate import BOUND_INVARIANT, LAST, MODULE_NAME, STATE, Spec
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
 
 STATE_HEADER = re.compile(r"^State (\d+): <(.*)>$")
@@ -39,6 +38,8 @@ class TranslationGapError(Exception):
 class TlcRun:
     result: Result
     output: str
+    # Seconds TLC spent in each phase: startup (JVM), parse, init, search.
+    phases: dict[str, float] = field(default_factory=dict)
 
 
 def run_tlc(
@@ -54,31 +55,14 @@ def run_tlc(
     java = shutil.which("java")
     if java is None:
         raise TlcError("java is not on PATH; TLC needs Java 11 or later")
-    completed = subprocess.run(
-        [
-            java,
-            "-XX:+UseParallelGC",
-            "-cp",
-            str(find_jar()),
-            "tlc2.TLC",
-            "-nowarning",
-            "-workers",
-            "1",
-            "-noGenerateSpecTE",
-            "-metadir",
-            str(directory / "states"),
-            str(directory / f"{MODULE_NAME}.tla"),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    output = completed.stdout + completed.stderr
+    output, phases = search(java, directory)
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
     return TlcRun(
-        _parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks, decoder=spec.decoder), output
+        _parse(model, output, is_strict_throws=is_strict_throws, max_tasks=max_tasks, decoder=spec.decoder),
+        output,
+        phases,
     )
 
 
@@ -93,7 +77,7 @@ def _parse(
         if match := DEPTH.match(line):
             depth = int(match.group(1))
     counts = {"generated": generated, "distinct": distinct, "queued": queued, "depth": depth}
-    if any(line.startswith("Model checking completed. No error has been found.") for line in lines):
+    if any(line.startswith(PASSED_LINE) for line in lines):
         return Result(Outcome.PASSED, **counts)
     entries = _trace_states(model, lines, decoder)
     if model.is_async:
@@ -167,14 +151,17 @@ def _read_state(model: Model, text: str, decoder: Decoder | None = None) -> tupl
     last = values.get(LAST)
     if last is not None and not isinstance(last, dict):
         raise TlcError(f"can't read TLC's {LAST}: {last!r}")
+    state = values.get(STATE)
+    if not isinstance(state, dict):
+        raise TlcError(f"can't read TLC's {STATE}: {state!r}")
     resolve = None
     if decoder is not None:
-        heap = values.get(HEAP_FIELD, [])
+        heap = state.get(HEAP_FIELD, [])
         resolve = decoder.resolver(heap if isinstance(heap, list) else [], decode)
     if last is not None and isinstance(last.get("args"), list):
         # Decoded here, with the state's resolver, so an Enum or object argument reads like the state does.
         last = {**last, "args": [decode(argument, resolve) for argument in last["args"]]}  # type: ignore[union-attr]
-    return {name: decode(values[f"g_{name}"], resolve) for name in model.state_names}, last
+    return {name: decode(state[f"g_{name}"], resolve) for name in model.state_names}, last
 
 
 TOKEN = re.compile(

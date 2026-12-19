@@ -431,7 +431,7 @@ class AsyncLowering:
         if kind == "call":
             _kind, callee, call, into, resume = terminator
             arguments, assemble = self.t._call_arguments(call, callee, function, env, {}, allow_async=True)
-            state = [f"{env}.g_{name}" for name in self.t.state]
+            state = [env] if self.t.state else []
             return self._values(
                 arguments,
                 env,

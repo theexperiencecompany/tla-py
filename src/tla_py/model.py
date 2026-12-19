@@ -14,12 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.callables import NotAFunctionError, Target, resolve
-from tla_py.domains import KEYWORD_NAMES, UnlistableTypeError, list_values
+from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.realcode import environment_of
-
-MAX_ARGUMENT_LISTS = 1_000_000
 
 State = dict[str, object]
 
@@ -383,10 +381,8 @@ def _parameter_domains(
             values = [*values, parameter.default]
         domains.append(tuple(values))
     count = math.prod(len(domain) for domain in domains)
-    if count > MAX_ARGUMENT_LISTS:
-        raise UnlistableTypeError(
-            f"its parameters make {count:,} argument lists, over the {MAX_ARGUMENT_LISTS:,} limit"
-        )
+    if count > MAX_VALUES:
+        raise UnlistableTypeError(f"its parameters make {count:,} argument lists, over the {MAX_VALUES:,} limit")
     return domains
 
 

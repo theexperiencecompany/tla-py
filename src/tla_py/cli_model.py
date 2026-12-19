@@ -1,12 +1,16 @@
 """Check one Python model from the command line: translate it, check it with TLC, cross-check with Python."""
 
 import argparse
+import builtins
+import importlib
 import shlex
 import time
+import warnings
 from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
+from tla_py.determinism import ThreadStartError
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.model import Model, load_model
@@ -41,6 +45,7 @@ UNCHECKABLE = (
     ReplayDivergedError,
     EnvironmentDeclarationError,
     UnsupportedValueError,
+    ThreadStartError,
 )
 
 
@@ -88,10 +93,25 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         "max_states": options.max_states,
         "max_tasks": options.max_tasks,
     }
-    real_code = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
+    real_code: dict[str, object] = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
+    if options.every_order:
+        real_code["every_order"] = True
+    if options.crashes:
+        try:
+            expected = tuple(_exception_class(name, model) for name in options.expect)
+        except ValueError as error:
+            print(f"tla-py: {error}")
+            return EXIT_COMMAND_LINE
+        real_code |= {"crashes": True, "expected": expected}
+    elif options.expect:
+        print("tla-py: --expect names exceptions --crashes accepts; add --crashes")
+        return EXIT_COMMAND_LINE
     if options.replay is not None:
         return _replay(model, options, real_code, started)
     engine = options.engine
+    if engine == "tlc" and options.crashes:
+        print("Crash mode runs the Python directly: TLC's translation can't tell one exception from another.")
+        engine = "python"
     if engine == "tlc" and uses_real_code_features(model):
         print(
             "This model declares an environment or max_calls, which TLC's translation doesn't cover: "
@@ -143,8 +163,25 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     return EXIT_CODES[run.result.outcome]
 
 
-def _check_directly(model: Model, settings: dict[str, bool | int]) -> Result:
+def _exception_class(name: str, model: Model) -> type[BaseException]:
+    """Resolve an --expect name: a builtin, a name in the model module, or module.Class."""
+    module_name, _, attribute = name.rpartition(".")
+    if module_name:
+        try:
+            found = getattr(importlib.import_module(module_name), attribute, None)
+        except ImportError:
+            found = None
+    else:
+        found = getattr(model.module, name, None) or getattr(builtins, name, None)
+    if not (isinstance(found, type) and issubclass(found, BaseException)):
+        raise ValueError(f"--expect {name} names no exception class (use a builtin, a model name, or module.Class)")
+    return found
+
+
+def _check_directly(model: Model, settings: dict[str, object]) -> Result:
     """Run the Python engine; async code it can't schedule or key stops the run like untranslatable code."""
+    # Discarded replays leave coroutines the code made to await later; the collector would warn about each.
+    warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
     try:
         return check(model, **settings)
     except UNCHECKABLE as error:

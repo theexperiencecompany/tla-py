@@ -9,6 +9,8 @@ TranslationError naming the construct, never a silent approximation.
 
 import ast
 import asyncio
+import builtins
+import dataclasses
 import inspect
 import itertools
 import re
@@ -25,12 +27,17 @@ from tla_py.effects import find_effects
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import is_instance
+from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
+from tla_py.library import READ_METHODS, chars_module, string_literal
+from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
 from tla_py.objects import HEAP, Classes, Decoder, instances
 from tla_py.properties import PropertyKind
+from tla_py.toplevel import live_definitions
 from tla_py.translate_objects import FACTORY_SENTINEL, AttributeRoot, ObjectTranslation, attribute_safety
+from tla_py.walrus import has_walrus, hoist
 
 MODULE_NAME = "TlaPyModel"
 BOUND_INVARIANT = "TlaPyBound"
@@ -41,41 +48,28 @@ TASKS = "tasks"
 LAST = "last"
 CONTROL_FIELDS = ("ctl", "ret", "exc", "cur")
 
-# Built-in exception classes and their bases, as in CPython.
+# Built-in exception classes and their bases, read from CPython itself; an exception group has two bases.
 BUILTIN_EXCEPTIONS: dict[str, str | None] = {
-    "BaseException": None,
-    "Exception": "BaseException",
-    "ArithmeticError": "Exception",
-    "ZeroDivisionError": "ArithmeticError",
-    "OverflowError": "ArithmeticError",
-    "LookupError": "Exception",
-    "KeyError": "LookupError",
-    "IndexError": "LookupError",
-    "ValueError": "Exception",
-    "TypeError": "Exception",
-    "AttributeError": "Exception",
-    "NameError": "Exception",
-    "UnboundLocalError": "NameError",
-    "RuntimeError": "Exception",
-    "NotImplementedError": "RuntimeError",
-    "RecursionError": "RuntimeError",
-    "StopIteration": "Exception",
-    "AssertionError": "Exception",
-    "OSError": "Exception",
-    "PermissionError": "OSError",
-    "ConnectionError": "OSError",
-    "TimeoutError": "OSError",
-    "FrozenInstanceError": "AttributeError",
-}
+    name: (cls.__bases__[0].__name__ if cls is not BaseException else None)
+    for name, cls in vars(builtins).items()
+    if isinstance(cls, type) and issubclass(cls, BaseException) and cls.__name__ == name and len(cls.__bases__) == 1
+} | {"FrozenInstanceError": "AttributeError"}
+# Library exception classes tla-py's own runtime raises, so an except clause naming one catches them.
+RAISED_LIBRARY_EXCEPTIONS: dict[type, str] = {dataclasses.FrozenInstanceError: "FrozenInstanceError"}
 
 BINARY_OPERATORS: dict[type[ast.operator], str] = {
     ast.Add: "Add",
     ast.Sub: "Sub",
     ast.Mult: "Mul",
     ast.FloorDiv: "Div",
+    ast.Div: "TrueDiv",
+    ast.Pow: "PyPow",
     ast.Mod: "Mod",
     ast.BitOr: "BitOr",
     ast.BitAnd: "BitAnd",
+    ast.BitXor: "BitXor",
+    ast.LShift: "LShift",
+    ast.RShift: "RShift",
 }
 COMPARE_OPERATORS: dict[type[ast.cmpop], str] = {
     ast.Eq: "PyEq",
@@ -99,21 +93,26 @@ MUTATING_METHODS: dict[str, dict[int, str]] = {
     "discard": {1: "MDiscard"},
     "setdefault": {1: "MSetDefault", 2: "MSetDefault"},
     "update": {1: "MUpdate"},
-}
-READ_METHODS: dict[str, dict[int, str]] = {
-    "get": {1: "MGet", 2: "MGet"},
-    "keys": {0: "MKeys"},
-    "values": {0: "MValues"},
-    "items": {0: "MItems"},
-    "copy": {0: "MCopy"},
-    "index": {1: "MIndex"},
-    "count": {1: "MCount"},
+    "reverse": {0: "MReverse"},
+    "sort": {0: "MSort"},
 }
 # A literal never evaluates to an exception, so it needs no binding or exception check.
 LITERAL = re.compile(r'PyNone|PyBool\((?:TRUE|FALSE)\)|PyInt\(-?\d+\)|PyStr\("(?:[^"\\]|\\.)*"\)')
 # A record built with state fields, rather than an EXCEPT on one: the code may write any field.
 WHOLE_STATE_RECORD = re.compile(r"\bg_\w+ \|->")
+# Built-ins _builtin translates itself; every other built-in call goes through the library table.
+BUILTINS = frozenset(
+    {"len", "abs", "bool", "list", "tuple", "set", "frozenset", "sum", "any", "all"}
+    | {"range", "print", "dict", "next"}
+)
+RUNTIME_MODULES = ("PyRuntime", "PyLib")
 COLLECTORS = {"list": "PyList(acc)", "tuple": "PyTuple(acc)", "set": "ToSet(acc)", "frozenset": "ToFrozenSet(acc)"}
+
+
+def runtime_modules() -> dict[str, str]:
+    """The TLA+ modules every translation extends, by name: the alphabet, values and operators, the built-in calls."""
+    files = {name: resources.files("tla_py").joinpath(f"runtime/{name}.tla").read_text() for name in RUNTIME_MODULES}
+    return {"PyChars": chars_module(), **files}
 
 
 @dataclass(frozen=True)
@@ -130,7 +129,7 @@ class Spec:
     @property
     def modules(self) -> dict[str, str]:
         """The other modules TLC needs next to this one, by name."""
-        return {"PyRuntime": resources.files("tla_py").joinpath("runtime/PyRuntime.tla").read_text()}
+        return runtime_modules()
 
     # TLC then checks temporal properties once, after the whole state graph is built, as the Python search does.
     has_liveness: bool = False
@@ -158,14 +157,19 @@ def explain(model: Model) -> dict[str, str | None]:
     reasons: dict[str, str | None] = {}
     classes: Classes | None = None
     for name in [action.name for action in model.actions] + [prop.name for prop in model.properties]:
+        translator = None
         try:
             translator = _Translator(model, classes)
             classes = translator.classes
             translator._compile_functions([name])
         except TranslationError as error:
-            reasons[name] = str(error)
+            # A grafted library name reads as the code names it.
+            reasons[name] = translator.grafter.plain(str(error)) if translator else str(error)
         else:
-            reasons[name] = None
+            # Translated, but a call it certainly makes stops at run time: not checkable end to end.
+            reasons[name] = (
+                translator.grafter.plain(translator.run_time_stops[0]) if translator.run_time_stops else None
+            )
     return reasons
 
 
@@ -181,13 +185,14 @@ def translate(
     )
 
 
-class _Translator(ObjectTranslation):
+class _Translator(ObjectTranslation, LibraryCalls):
     def __init__(self, model: Model, classes: Classes | None = None) -> None:
         self.model = model
         self.tree = ast.parse(model.path.read_text(), filename=str(model.path))
+        self.statements = live_definitions(self.tree, model.module)
         self.state = list(model.state_names)
         self.function_nodes = {
-            node.name: node for node in self.tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            node.name: node for node in self.statements if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
         }
         self.exceptions = dict(BUILTIN_EXCEPTIONS)
         self._collect_exception_classes()
@@ -202,7 +207,16 @@ class _Translator(ObjectTranslation):
         )
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
-        self.classes = classes or Classes(model.module, self.tree, _model_values(model), set(self.exceptions))
+        self.library_receivers: set[str] = set()
+        # Functions and classes from other modules the model calls, translated from their own source.
+        self.grafter = Grafter(model.module, self._is_modeled)
+        self._graft_library_code()
+        self.discarded_call: ast.expr | None = None
+        # Calls translated as a stop at run time on every path through them (a library method's code).
+        self.run_time_stops: list[str] = []
+        self.classes = classes or Classes(
+            model.module, self.tree, _model_values(model), set(self.exceptions), self.grafter.method_refusals
+        )
         if self.classes.is_used:
             if HEAP in self.state:
                 raise TranslationError(f"tla-py keeps its object heap in a variable named {HEAP}; rename yours")
@@ -240,14 +254,31 @@ class _Translator(ObjectTranslation):
             rule.name: next(iter(inspect.signature(rule.function).parameters)) for rule in declarations.step_rules
         }
 
+    def _graft_library_code(self) -> None:
+        """Graft every library function and class the model's code reaches before anything is translated.
+
+        Grafting first means every later analysis (effects, attribute safety, method dispatch) sees the
+        whole program: a class grafted after a call site was translated would be missing from its dispatch.
+        The grafted classes join the model's tree, so they are classes of the model's from here on.
+        """
+        namespace = vars(self.model.module)
+        for node in self.statements:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                self.grafter.rewrite_calls(node, namespace)
+            elif isinstance(node, ast.ClassDef):
+                for method in node.body:
+                    if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
+                        self.grafter.rewrite_calls(method, namespace)
+        if self.grafter.classes:
+            self.tree.body.extend(self.grafter.classes.values())
+            self.statements = live_definitions(self.tree, self.model.module)
+        self.function_nodes.update(self.grafter.nodes)
+
     # ------------------------------------------------------------------ module
 
     def build(
         self, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int | None, max_tasks: int
     ) -> Spec:
-        if self.model.untracked:
-            names = ", ".join(name for name, _reason in self.model.untracked)
-            raise TranslationError(f"tla-py can't translate state it can't compare: {names}")
         declarations = self.model.declarations
         bodies = self._compile_functions(
             [action.name for action in self.model.actions]
@@ -255,6 +286,16 @@ class _Translator(ObjectTranslation):
             + [predicate.name for predicate in declarations.predicates]
             + [rule.name for rule in declarations.step_rules]
         )
+        # State tla-py can't compare is fine where no translated code reads it: a logger or metric it only calls.
+        read = {
+            sub.id
+            for function in self.functions.values()
+            for sub in ast.walk(function.node)
+            if isinstance(sub, ast.Name) and sub.id not in self.library_receivers
+        }
+        untracked = [name for name, _reason in self.model.untracked if name in read]
+        if untracked:
+            raise TranslationError(f"tla-py can't translate state it can't compare: {', '.join(untracked)}")
         env_operators = [self._env_operator(function) for function in self.functions.values()]
         is_async = self.model.is_async
         if is_async and self.classes.is_used:
@@ -264,7 +305,7 @@ class _Translator(ObjectTranslation):
         all_variables = [STATE, TASKS, LAST] if is_async else [STATE]
         lines = [
             f"---- MODULE {MODULE_NAME} ----",
-            "EXTENDS PyRuntime",
+            "EXTENDS PyLib",
             f"VARIABLES {', '.join(all_variables)}",
             f"vars == <<{', '.join(all_variables)}>>",
             f"Strict == {'TRUE' if is_strict_throws else 'FALSE'}",
@@ -409,14 +450,38 @@ class _Translator(ObjectTranslation):
         while any(function.name not in self.compiled for function in list(self.functions.values())):
             function = next(function for function in self.functions.values() if function.name not in self.compiled)
             self.compiled.add(function.name)
-            if isinstance(function.node, ast.AsyncFunctionDef):
-                try:
-                    self.lowering.lower(function)
-                except LoweringError as error:
-                    raise TranslationError(str(error)) from error
-            else:
-                operators.append(self._function_operator(function))
+            built = (len(self.definitions), len(self.recursive))
+            if function.name in self.grafter.refusals:
+                operators.append(self._refused_graft(function, self.grafter.refusals[function.name]))
+                continue
+            try:
+                if isinstance(function.node, ast.AsyncFunctionDef):
+                    try:
+                        self.lowering.lower(function)
+                    except LoweringError as error:
+                        raise TranslationError(str(error)) from error
+                else:
+                    operators.append(self._function_operator(function))
+            except TranslationError as error:
+                if function.name not in self.grafter.nodes:
+                    raise
+                # Drop what the half-translated function left, so the module stays well-formed.
+                del self.definitions[built[0] :], self.recursive[built[1] :]
+                reason = self.grafter.plain(f"in {self.grafter.origin(function.name)}: {error}")
+                operators.append(self._refused_graft(function, reason))
         return operators
+
+    def _refused_graft(self, function: _Function, reason: str) -> str:
+        """A library function tla-py can't translate stops the check when, and only when, a call reaches it:
+        code that calls it on one branch translates. --explain names it, as such a stop may be reached."""
+        self.run_time_stops.append(reason)
+        # The reason may quote a non-ASCII literal of the library's; the TLA+ text spells it with escapes.
+        spelled = reason.encode("ascii", "backslashreplace").decode("ascii")
+        operator = f"F_{function.name}(e) == Raise(e, Gap({string_literal(spelled)}))"
+        function.code[:] = [operator]
+        if f"F_{function.name}(_)" not in self.recursive:
+            self.recursive.append(f"F_{function.name}(_)")
+        return operator
 
     def _init(self, variables: list[str]) -> list[str]:
         if not self.state:
@@ -442,7 +507,7 @@ class _Translator(ObjectTranslation):
     def _unset_hints(self) -> dict[str, object]:
         names = {
             statement.target.id
-            for statement in self.tree.body
+            for statement in self.statements
             if isinstance(statement, ast.AnnAssign)
             and statement.value is None
             and isinstance(statement.target, ast.Name)
@@ -709,7 +774,7 @@ class _Translator(ObjectTranslation):
     # --------------------------------------------------------------- functions
 
     def _collect_exception_classes(self) -> None:
-        for node in self.tree.body:
+        for node in self.statements:
             if not isinstance(node, ast.ClassDef):
                 continue
             bases = [base.id for base in node.bases if isinstance(base, ast.Name)]
@@ -890,12 +955,15 @@ class _Translator(ObjectTranslation):
         return f'(LET {after} == {first} IN IF {after}.ctl # "normal" THEN {after} ELSE {rest})'
 
     def _statement(self, node: ast.stmt, function: _Function, env: str, renames: dict[str, str]) -> str:
+        if has_walrus(node) and (rewritten := hoist(node)) is not None:
+            return self._block(rewritten, function, env, renames)
         match node:
             case ast.Pass() | ast.Global():
                 return env
             case ast.Expr(value=ast.Constant()):
                 return env
             case ast.Expr(value=value):
+                self.discarded_call = value
                 return self._effect(value, function, env, renames, lambda new_env, _result: new_env)
             case ast.Return(value=None):
                 return f'[{env} EXCEPT !.ctl = "return", !.ret = PyNone]'
@@ -966,6 +1034,8 @@ class _Translator(ObjectTranslation):
             return self._user_call(value, function, env, renames, then)
         if isinstance(value, ast.Call) and self.is_construction(value):
             return self._construct(value, function, env, renames, then)
+        if isinstance(value, ast.Call) and self._declared_no_effect(value, function, renames):
+            return self._with_value(self._call(value, function, env, renames), env, lambda result: then(env, result))
         if isinstance(value, ast.Call) and self.is_user_method_call(value):
             if value.func.attr in MUTATING_METHODS:  # type: ignore[attr-defined]
                 # A class in the module has a method named like list's or set's: dispatch on the receiver.
@@ -1075,6 +1145,9 @@ class _Translator(ObjectTranslation):
 
     def _definition(self, name: str, *, as_callee: bool) -> Callable[..., object]:
         """Return the def a module name runs; refuse a decorator whose own code would run instead."""
+        if name in self.grafter.nodes:
+            # A function from another module, grafted undecorated: its own def runs.
+            return getattr(self.model.module, name)
         try:
             target = resolve(name, getattr(self.model.module, name), self.model.module)
         except NotAFunctionError as error:
@@ -1100,7 +1173,12 @@ class _Translator(ObjectTranslation):
         if not isinstance(call.func, ast.Attribute):
             raise TranslationError(f"tla-py expected a method call on line {call.lineno}")
         method = call.func.attr
-        operator = MUTATING_METHODS[method].get(len(call.args))
+        name = MUTATING_METHODS[method].get(len(call.args))
+        operator: Callable[[list[str]], str] | None = (
+            None if name is None else lambda values: f"{name}({', '.join(values)})"
+        )
+        if method == "sort":
+            operator, call = self._sort_operator(call, function, env, renames)
         if operator is None or call.keywords:
             raise TranslationError(f"tla-py can't translate .{method} with these arguments (line {call.lineno})")
         if method == "setdefault" and len(call.args) == 1:
@@ -1117,7 +1195,7 @@ class _Translator(ObjectTranslation):
             def apply(values: list[str]) -> str:
                 outcome = self._fresh("m")
                 return (
-                    f"(LET {outcome} == {operator}({', '.join([container, *values])}) IN "
+                    f"(LET {outcome} == {operator([container, *values])} IN "
                     f"IF IsExc({outcome}) THEN Raise({env}, {outcome}) ELSE "
                     f"{write(f'{outcome}.c', f'{outcome}.r')})"
                 )
@@ -1188,16 +1266,20 @@ class _Translator(ObjectTranslation):
         if isinstance(target, ast.Attribute):
             return self._set_attribute(target, value, function, env, renames)
         if isinstance(target, ast.Tuple | ast.List):
-            if any(isinstance(element, ast.Starred) for element in target.elts):
-                raise TranslationError(f"tla-py can't translate starred unpacking (line {target.lineno})")
+            stars = [index for index, element in enumerate(target.elts) if isinstance(element, ast.Starred)]
+            if len(stars) > 1:
+                raise TranslationError(f"multiple starred expressions in assignment (line {target.lineno})")
             count = len(target.elts)
-            unpack = f"Unpack({value}, {count})"
+            unpack = (
+                f"UnpackStar({value}, {stars[0]}, {count - stars[0] - 1})" if stars else f"Unpack({value}, {count})"
+            )
 
             def bind(items_name: str) -> str:
                 current = env
                 for index, element in enumerate(target.elts, start=1):
                     step = self._fresh("e")
-                    inner = self._assign_in(element, f"{items_name}.v[{index}]", function, current, renames)
+                    bound = element.value if isinstance(element, ast.Starred) else element
+                    inner = self._assign_in(bound, f"{items_name}.v[{index}]", function, current, renames)
                     current = f"(LET {step} == {inner} IN {step})"
                 return current
 
@@ -1352,7 +1434,7 @@ class _Translator(ObjectTranslation):
             f"            ELSE {operator}(a, items, i + 1)",
         )
         return self._with_value(
-            self._iterate(self._expr(node.iter, function, env, renames)),
+            self._iterate(self._value_or_iteration(node.iter, function, env, renames)),
             env,
             lambda items: f"{operator}({env}, {items}.v, 1)",
         )
@@ -1383,7 +1465,7 @@ class _Translator(ObjectTranslation):
 
     def _raise(self, node: ast.Raise, function: _Function, env: str, renames: dict[str, str]) -> str:
         if node.cause is not None:
-            raise TranslationError(f"tla-py can't translate raise ... from (line {node.lineno})")
+            return self._raise_from(node, function, env, renames)
         exc = node.exc
         if exc is None:
             return (
@@ -1413,6 +1495,31 @@ class _Translator(ObjectTranslation):
                 lambda message: f'Raise({env}, Exc("{exc.func.id}", ExcText({message}), TRUE))',
             )
         raise TranslationError(f"tla-py can't translate this raise (line {node.lineno})")
+
+    def _raise_from(self, node: ast.Raise, function: _Function, env: str, renames: dict[str, str]) -> str:
+        """raise X from Y: Y only becomes X.__cause__, which nothing translated reads. Y is None, an exception
+        class or the exception an enclosing except clause caught, so evaluating it can't fail or change anything."""
+        cause = node.cause
+        plain = ast.copy_location(ast.Raise(exc=node.exc, cause=None), node)
+        caught = any(
+            isinstance(handler, ast.ExceptHandler)
+            and isinstance(cause, ast.Name)
+            and handler.name == cause.id
+            and any(sub is node for sub in ast.walk(handler))
+            and not any(
+                isinstance(sub, ast.Name) and sub.id == cause.id and isinstance(sub.ctx, ast.Store)
+                for statement in handler.body
+                for sub in ast.walk(statement)
+            )
+            for handler in ast.walk(function.node)
+        )
+        is_class = isinstance(cause, ast.Name) and cause.id in self.exceptions and cause.id not in function.locals
+        if node.exc is None or not (caught or is_class or (isinstance(cause, ast.Constant) and cause.value is None)):
+            raise TranslationError(
+                f"tla-py translates raise X from None, from a class or from the exception being handled "
+                f"(line {node.lineno})"
+            )
+        return self._raise(plain, function, env, renames)
 
     def _assert(
         self, test: ast.expr, message: ast.expr | None, function: _Function, env: str, renames: dict[str, str]
@@ -1477,10 +1584,24 @@ class _Translator(ObjectTranslation):
         names = handler.elts if isinstance(handler, ast.Tuple) else [handler]
         caught: set[str] = set()
         for name in names:
-            if not isinstance(name, ast.Name) or name.id not in self.exceptions:
+            handled = self._exception_class(name)
+            if handled is None:
                 raise TranslationError(f"tla-py can't translate the except clause on line {line}")
-            caught |= {cls for cls in self.exceptions if self._is_subclass(cls, name.id)}
+            caught |= {cls for cls in self.exceptions if handled and self._is_subclass(cls, handled)}
         return caught
+
+    def _exception_class(self, node: ast.expr) -> str | None:
+        """The class an except clause names: a built-in's or the model's name, "" for a class from another
+        module (nothing translated code raises is one of those), or None when it isn't a class tla-py knows."""
+        target = self._module_object(node)
+        if not (isinstance(target, type) and issubclass(target, BaseException)):
+            return None
+        name = target.__name__
+        is_builtin = getattr(builtins, name, None) is target
+        is_model_class = target.__module__ == self.model.module.__name__ and name not in BUILTIN_EXCEPTIONS
+        if is_builtin or is_model_class:
+            return name if name in self.exceptions else None
+        return ""
 
     def _is_subclass(self, cls: str, base: str) -> bool:
         current: str | None = cls
@@ -1514,7 +1635,7 @@ class _Translator(ObjectTranslation):
                     lambda values: f"{operator}({values[0]}, {values[1]})",
                 )
             case ast.UnaryOp(op=op, operand=operand):
-                unary = {ast.USub: "Neg", ast.UAdd: "Pos", ast.Not: "Not"}.get(type(op))
+                unary = {ast.USub: "Neg", ast.UAdd: "Pos", ast.Not: "Not", ast.Invert: "Invert"}.get(type(op))
                 if unary is None:
                     raise TranslationError(f"tla-py can't translate {type(op).__name__} (line {node.lineno})")
                 return self._strict(
@@ -1534,21 +1655,21 @@ class _Translator(ObjectTranslation):
                 )
             case ast.Subscript(value=value, slice=key):
                 if isinstance(key, ast.Slice):
-                    raise TranslationError(f"tla-py can't translate slices yet (line {node.lineno})")
+                    return self._slice(value, key, function, env, renames)
                 return self._strict(
                     [self._expr(value, function, env, renames), self._expr(key, function, env, renames)],
                     lambda values: f"GetItem({values[0]}, {values[1]})",
                 )
-            case ast.List(elts=elements) | ast.Tuple(elts=elements):
-                kind = "PyList" if isinstance(node, ast.List) else "PyTuple"
+            case ast.List(elts=elements) | ast.Tuple(elts=elements) | ast.Set(elts=elements):
+                kind = {ast.List: "PyList", ast.Tuple: "PyTuple", ast.Set: "ToSet"}[type(node)]
                 return self._strict(
-                    [self._expr(element, function, env, renames) for element in _no_starred(elements, node.lineno)],
-                    lambda values: f"{kind}(<<{', '.join(values)}>>)",
-                )
-            case ast.Set(elts=elements):
-                return self._strict(
-                    [self._expr(element, function, env, renames) for element in _no_starred(elements, node.lineno)],
-                    lambda values: f"ToSet(<<{', '.join(values)}>>)",
+                    [
+                        self._iterate(self._expr(element.value, function, env, renames))
+                        if isinstance(element, ast.Starred)
+                        else self._expr(element, function, env, renames)
+                        for element in elements
+                    ],
+                    lambda values: f"{kind}({_spliced(elements, values)})",
                 )
             case ast.Dict(keys=keys, values=values):
                 if any(key is None for key in keys):
@@ -1581,6 +1702,12 @@ class _Translator(ObjectTranslation):
             case ast.Call():
                 return self._call(node, function, env, renames)
             case ast.Attribute():
+                named = self._type_name(node, function, env, renames)
+                if named is not None:
+                    return named
+                value = self._attribute_value(node, function, renames)
+                if value is not UNRESOLVED:
+                    return to_tla(value)
                 return self._attribute(node, function, env, renames)
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
                 kind = "set" if isinstance(node, ast.SetComp) else "list"
@@ -1694,7 +1821,7 @@ class _Translator(ObjectTranslation):
         env: str,
         renames: dict[str, str],
     ) -> str:
-        placeholder = ast.Name(id="__tla_py_left__")
+        placeholder = ast.copy_location(ast.Name(id="__tla_py_left__", ctx=ast.Load()), comparators[0])
         inner = self._compare(placeholder, ops, comparators, function, env, {**renames, "__tla_py_left__": "__left__"})
         return inner.replace(f"{env}.__left__", left_name)
 
@@ -1705,18 +1832,10 @@ class _Translator(ObjectTranslation):
         for part in parts:
             if isinstance(part, ast.Constant):
                 expressions.append(to_tla(part.value))
-            elif isinstance(part, ast.FormattedValue) and part.format_spec is None and part.conversion in (-1, 114):
-                inner = self._expr(part.value, function, env, renames)
-                converter = "Repr" if part.conversion == 114 else "ExcText"
-                text = self._fresh("s")
-                as_text = f"PyStr({converter}({text}))"
-                if self.classes.is_used or self.classes.enums:
-                    as_text = (
-                        f'IF {text}.t \\in {{"ref", "enum"}} THEN Gap("formatting an object as text") ELSE {as_text}'
-                    )
-                expressions.append(f"(LET {text} == {inner} IN IF IsExc({text}) THEN {text} ELSE {as_text})")
-            else:
+                continue
+            if not isinstance(part, ast.FormattedValue):
                 raise TranslationError(f"tla-py can't translate this f-string (line {line})")
+            expressions.append(self._formatted(part, function, env, renames, line))
         return self._strict(expressions, lambda values: "PyStr(" + " \\o ".join(f"{value}.v" for value in values) + ")")
 
     def _call(self, node: ast.Call, function: _Function, env: str, renames: dict[str, str]) -> str:
@@ -1747,6 +1866,8 @@ class _Translator(ObjectTranslation):
                     f"tla-py doesn't yet translate objects in async functions (line {node.lineno} of {function.name})"
                 )
             raise TranslationError(f"tla-py expected the construction on line {node.lineno} as a statement of its own")
+        if self._declared_no_effect(node, function, renames):
+            return self._no_effect_call(node, function, env, renames)
         if self.is_user_method_call(node):
             if func.attr in self.effects.methods:  # type: ignore[attr-defined]
                 raise TranslationError(
@@ -1759,7 +1880,7 @@ class _Translator(ObjectTranslation):
                     f"(LET {receiver} == {self._expr(func.value, function, env, renames)} IN "  # type: ignore[attr-defined]
                     f'IF ~IsExc({receiver}) /\\ {receiver}.t = "ref" '
                     f"THEN {self._pure_method(node, function, env, renames)} "
-                    f"ELSE {self._read_method(node, function, env, renames)})"
+                    f"ELSE {self._library_call(node, function, env, renames)})"
                 )
             return self._pure_method(node, function, env, renames)
         if isinstance(func, ast.Attribute):
@@ -1768,37 +1889,22 @@ class _Translator(ObjectTranslation):
                     f".{func.attr} changes its receiver, so tla-py translates it only as a whole statement "
                     f"(line {node.lineno})"
                 )
-            return self._read_method(node, function, env, renames)
-        if isinstance(func, ast.Name):
+            return self._library_call(node, function, env, renames)
+        if isinstance(func, ast.Name) and self._static(func, function, renames) is getattr(builtins, func.id, None):
             return self._builtin(func.id, node, function, env, renames)
-        raise TranslationError(f"tla-py can't translate this call (line {node.lineno})")
-
-    def _read_method(self, node: ast.Call, function: _Function, env: str, renames: dict[str, str]) -> str:
-        """A builtin method that reads its receiver: d.get(k), xs.index(x), ..."""
-        func = node.func
-        if isinstance(func, ast.Attribute):
-            method = func.attr
-            operator = READ_METHODS.get(method, {}).get(len(node.args))
-            if operator is None or node.keywords:
-                raise TranslationError(f"tla-py can't translate the method .{method} (line {node.lineno})")
-            expressions = [self._expr(func.value, function, env, renames)]
-            expressions += [self._expr(argument, function, env, renames) for argument in node.args]
-            if method == "get" and len(node.args) == 1:
-                expressions.append("PyNone")
-            return self._strict(expressions, lambda values: f"{operator}({', '.join(values)})")
-        raise TranslationError(f"tla-py expected a method call (line {node.lineno})")
+        return self._library_call(node, function, env, renames)
 
     def _builtin(self, name: str, node: ast.Call, function: _Function, env: str, renames: dict[str, str]) -> str:
-        if node.keywords:
-            raise TranslationError(f"tla-py can't translate keyword arguments to {name} (line {node.lineno})")
         args = node.args
+        if node.keywords or name not in BUILTINS:
+            return self._library_call(node, function, env, renames)
         generator = args[0] if len(args) == 1 and isinstance(args[0], ast.GeneratorExp) else None
         if generator is not None and name in ("any", "all", "sum", "list", "tuple", "set", "frozenset"):
             return self._comprehension(generator, name, function, env, renames)
         if name == "next" and args and isinstance(args[0], ast.GeneratorExp) and len(args) <= 2:
             default = self._expr(args[1], function, env, renames) if len(args) == 2 else None
             return self._comprehension(args[0], "next", function, env, renames, default=default)
-        values = [self._expr(argument, function, env, renames) for argument in args]
+        values = [self._value_or_iteration(argument, function, env, renames) for argument in args]
 
         def over_items(value: str, make: Callable[[str], str]) -> str:
             items = self._fresh("it")
@@ -1812,7 +1918,6 @@ class _Translator(ObjectTranslation):
             "tuple": lambda value: f"Iter({value})",
             "set": lambda value: over_items(value, lambda items: f"ToSet({items}.v)"),
             "frozenset": lambda value: over_items(value, lambda items: f"ToFrozenSet({items}.v)"),
-            "sorted": lambda value: over_items(value, lambda items: f"PySorted({items}.v, <<>>)"),
             "sum": lambda value: over_items(value, lambda items: f"SumSeq({items}.v, PyInt(0))"),
             "any": lambda value: over_items(value, lambda items: self._quantified("E", items)),
             "all": lambda value: over_items(value, lambda items: self._quantified("A", items)),
@@ -1828,14 +1933,6 @@ class _Translator(ObjectTranslation):
             return empty[name]
         if name in unary and len(args) == 1:
             return self._strict(values, lambda evaluated: unary[name](evaluated[0]))
-        if name in ("min", "max") and args:
-            is_max = "TRUE" if name == "max" else "FALSE"
-            if len(args) == 1:
-                return self._strict(
-                    values,
-                    lambda evaluated: over_items(evaluated[0], lambda items: f'MinMax({items}.v, {is_max}, "{name}")'),
-                )
-            return self._strict(values, lambda evaluated: f'MinMax(<<{", ".join(evaluated)}>>, {is_max}, "{name}")')
         if name == "range" and 1 <= len(args) <= 3:
 
             def make_range(evaluated: list[str]) -> str:
@@ -1849,7 +1946,7 @@ class _Translator(ObjectTranslation):
             return self._strict(values, lambda _evaluated: "PyNone")
         if name in self.exceptions:
             raise TranslationError(f"tla-py translates exception classes only in raise statements (line {node.lineno})")
-        raise TranslationError(f"tla-py can't translate the call to {name} (line {node.lineno})")
+        return self._library_call(node, function, env, renames)
 
     def _quantified(self, quantifier: str, items: str) -> str:
         index = self._fresh("j")
@@ -1921,7 +2018,7 @@ class _Translator(ObjectTranslation):
             f"       ELSE {conditions}{step}",
         )
         # Python builds the generator (evaluating its first iterable) before next()'s default.
-        expressions = [self._iterate(self._expr(generator.iter, function, env, renames))]
+        expressions = [self._iterate(self._value_or_iteration(generator.iter, function, env, renames))]
         if kind == "next":
             expressions.append(default or '[t |-> "nodefault"]')
         return self._strict(
@@ -1985,6 +2082,7 @@ def _is_bare_guard(node: ast.If) -> bool:
     """if test: return, with no else and nothing to evaluate in the return."""
     return (
         not node.orelse
+        and not has_walrus(node.test)
         and len(node.body) == 1
         and isinstance(node.body[0], ast.Return)
         and (node.body[0].value is None or isinstance(node.body[0].value, ast.Constant))
@@ -2008,10 +2106,12 @@ def _target_names(target: ast.expr, line: int) -> list[str]:
     raise TranslationError(f"tla-py can't translate this comprehension target (line {line})")
 
 
-def _no_starred(elements: list[ast.expr], line: int) -> list[ast.expr]:
-    if any(isinstance(element, ast.Starred) for element in elements):
-        raise TranslationError(f"tla-py can't translate starred items yet (line {line})")
-    return elements
+def _spliced(elements: list[ast.expr], values: list[str]) -> str:
+    """The items of a display: a starred element's iterated items in place, the rest one each."""
+    parts = []
+    for element, value in zip(elements, values, strict=True):
+        parts.append(f"{value}.v" if isinstance(element, ast.Starred) else f"<<{value}>>")
+    return " \\o ".join(parts) if parts else "<<>>"
 
 
 def _binary_operator(op: ast.operator, line: int) -> str:

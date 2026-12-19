@@ -1,7 +1,7 @@
 """Run the official TLC model checker on a translated model and read its verdict."""
 
-import asyncio
 import dataclasses
+import datetime
 import itertools
 import re
 import tempfile
@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tla_py.fingerprint import fingerprint
 from tla_py.liveness import Tracker
+from tla_py.loop import CheckedLoop
 from tla_py.model import Model, State
 from tla_py.objects import HEAP_FIELD, Decoder
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
@@ -57,7 +58,7 @@ def run_tlc(
     max_tasks: int = 2,
     settings: ModelTlcSettings = DEFAULT_TLC_SETTINGS,
 ) -> TlcRun:
-    """Write the spec next to PyRuntime.tla, run TLC on it and parse the result."""
+    """Write the spec next to the runtime modules it extends, run TLC on it and parse the result."""
     directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
     directory.mkdir(parents=True, exist_ok=True)
     for name, text in spec.modules.items():
@@ -95,7 +96,8 @@ def _parse(
     is_simulation: bool,
     decoder: Decoder | None = None,
 ) -> Result:
-    lines = output.splitlines()
+    # Only a newline ends a line: a string TLC prints may hold other line breaks (\x0b, \x1c) raw.
+    lines = output.split("\n")
     generated = distinct = queued = depth = 0
     for line in lines:
         if match := COUNTS.match(line):
@@ -222,6 +224,8 @@ def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | No
     items = value.get("v")
     if kind in ("int", "bool", "str"):
         return items
+    if kind == "bytes":
+        return items.encode("ascii")  # type: ignore[union-attr]
     if kind == "none":
         return None
     if kind == "list":
@@ -236,6 +240,17 @@ def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | No
         return frozenset(decode(item, resolve) for item in items)
     if kind in ("ref", "enum") and resolve is not None:
         return resolve(value)
+    if kind == "float":
+        return value["n"] / 2 ** value["k"]
+    if kind == "timedelta":
+        return datetime.timedelta(days=value["d"], seconds=value["s"], microseconds=value["us"])
+    if kind == "datetime":
+        moment = datetime.datetime.fromordinal(value["o"]) + datetime.timedelta(
+            seconds=value["s"], microseconds=value["us"]
+        )
+        return moment.replace(tzinfo=datetime.UTC) if value["tz"] == "utc" else moment
+    if kind == "tz":
+        return datetime.UTC
     if kind == "lock":
         waiters = value["waiters"]
         if not isinstance(waiters, tuple):
@@ -362,7 +377,7 @@ class _AsyncTrace:
         self.model = model
         self.max_tasks = max_tasks
         self.is_strict_throws = is_strict_throws
-        self.loop = asyncio.new_event_loop()
+        self.loop = CheckedLoop()
         self.labelled: list[Step] = []
         self.transitions: list[Transition] = []
         self.keys: list[object] = []

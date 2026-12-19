@@ -2,10 +2,12 @@
 
 import asyncio
 import dataclasses
+import datetime
 import enum
 from collections.abc import Callable
 
 from tla_py.errors import TranslationError
+from tla_py.library import float_literal, string_literal, time_literal
 
 DATACLASS_FACTORY = dataclasses._HAS_DEFAULT_FACTORY  # type: ignore[attr-defined]
 UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
@@ -20,7 +22,15 @@ def to_tla(value: object, refer: Callable[[object], str] | None = None) -> str:
     if isinstance(value, int):
         return f"PyInt({value})"
     if isinstance(value, str):
-        return f"PyStr({_string_literal(value)})"
+        return f"PyStr({string_literal(value)})"
+    if isinstance(value, bytes):
+        if not value.isascii():
+            raise TranslationError(f"tla-py translates only bytes below 128, not {value!r}")
+        return f"PyBytes({string_literal(value.decode('ascii'))})"
+    if isinstance(value, float):
+        return float_literal(value)
+    if isinstance(value, datetime.timedelta | datetime.datetime | datetime.timezone):
+        return time_literal(value)
     if isinstance(value, list | tuple):
         kind = "PyList" if isinstance(value, list) else "PyTuple"
         return f"{kind}(<<{', '.join(to_tla(item, refer) for item in value)}>>)"
@@ -50,12 +60,6 @@ def enum_literal(member: enum.Enum) -> str:
     value = to_tla(member.value)
     base = value if isinstance(member, int | str) else "PyNone"
     return (
-        f'[t |-> "enum", cls |-> {_string_literal(type(member).__name__)}, n |-> {_string_literal(member.name)}, '
+        f'[t |-> "enum", cls |-> {string_literal(type(member).__name__)}, n |-> {string_literal(member.name)}, '
         f"v |-> {value}, b |-> {base}]"
     )
-
-
-def _string_literal(text: str) -> str:
-    if not all(32 <= ord(char) < 127 for char in text):
-        raise TranslationError(f"tla-py translates only printable ASCII strings, not {text!r}")
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'

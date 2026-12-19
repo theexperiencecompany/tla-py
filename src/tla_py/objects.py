@@ -1,8 +1,9 @@
 """Class instances in TLA+: a heap of objects that values refer to, as Python's names refer to objects.
 
 An object is a heap entry [cls, f]: its class and a function from attribute name to value.
-A value that is an object is [t |-> "ref", id, cls, eq, hash]; eq and hash say whether the
-class compares and hashes by identity or by value. Two names holding one object hold one id,
+A value that is an object is [t |-> "ref", id, cls, cn, eq, hash]: cls names the class to tla-py,
+cn is the name Python gives it, and eq and hash say whether the class compares and hashes by
+identity or by value. Two names holding one object hold one id,
 so a change through either is seen through both, as in Python.
 
 The heap is one more state variable. After every step its objects are renumbered in the
@@ -21,9 +22,11 @@ import types
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
-from tla_py.encode import _string_literal, to_tla
+from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
+from tla_py.library import string_literal
+from tla_py.toplevel import live_definitions, module_statements
 
 HEAP = "tlapy_heap"
 HEAP_FIELD = f"g_{HEAP}"
@@ -31,6 +34,8 @@ HEAP_FIELD = f"g_{HEAP}"
 CUSTOM_HOOKS = ("__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__bool__", "__len__", "__iter__")
 COMPARISON_HOOKS = ("__eq__", "__ne__", "__hash__")
 INIT_METHODS = ("__init__", "__post_init__")
+# Built-in types whose instances are values to tla-py: a subclass's objects would need their behaviour too.
+BUILTIN_VALUE_TYPES = (tuple, list, dict, set, frozenset, str, bytes, int, float, bool)
 
 
 class MethodKind(enum.StrEnum):
@@ -56,6 +61,7 @@ class Method:
 class ClassInfo:
     """What the translation needs to know about one class whose instances may appear."""
 
+    # The class's name in the translation: its class statement's, unique among the model's classes.
     name: str
     cls: type
     node: ast.ClassDef | None
@@ -71,7 +77,10 @@ class ClassInfo:
     bases: tuple[str, ...] = ()
 
     def ref(self, index: str) -> str:
-        return f'[t |-> "ref", id |-> {index}, cls |-> "{self.name}", eq |-> "{self.eq}", hash |-> "{self.hash}"]'
+        return (
+            f'[t |-> "ref", id |-> {index}, cls |-> "{self.name}", cn |-> {string_literal(self.cls.__name__)}, '
+            f'eq |-> "{self.eq}", hash |-> "{self.hash}"]'
+        )
 
 
 def method_operator(owner: str, method: str) -> str:
@@ -81,14 +90,26 @@ def method_operator(owner: str, method: str) -> str:
 class Classes:
     """Every class the model's objects may have, read from the module and from its values."""
 
-    def __init__(self, module: types.ModuleType, tree: ast.Module, values: Iterable[object], exceptions: set[str]):
+    def __init__(
+        self,
+        module: types.ModuleType,
+        tree: ast.Module,
+        values: Iterable[object],
+        exceptions: set[str],
+        refused_methods: Mapping[tuple[str, str], str] | None = None,
+    ):
         self.module = module
         self.by_name: dict[str, ClassInfo] = {}
         self.by_class: dict[type, ClassInfo] = {}
         self.enums: dict[str, type] = {}
+        # Methods of classes from other modules tla-py can't translate: kept as library methods.
+        self.refused_methods = refused_methods or {}
         nodes = {
-            node.name: node for node in tree.body if isinstance(node, ast.ClassDef) and node.name not in exceptions
+            node.name: node
+            for node in live_definitions(tree, module)
+            if isinstance(node, ast.ClassDef) and node.name not in exceptions
         }
+        self.nodes_by_class = {getattr(module, name): node for name, node in nodes.items()}
         for name, node in nodes.items():
             cls = getattr(module, name, None)
             if isinstance(cls, type) and issubclass(cls, enum.Enum):
@@ -108,7 +129,7 @@ class Classes:
         return bool(self.by_name)
 
     def _add(self, cls: type, node: ast.ClassDef | None) -> None:
-        name = cls.__name__
+        name = node.name if node else cls.__name__
         while name in self.by_name:
             name += "_"
         info = ClassInfo(name, cls, node, eq="id", hash="id")
@@ -124,6 +145,9 @@ class Classes:
             if owner is None or owner is object or _is_generated(vars(owner)[hook]):
                 continue
             info.refusal = f"{cls.__qualname__} defines {hook}, which tla-py doesn't translate"
+        builtin_base = next((base for base in cls.__mro__[1:] if base in BUILTIN_VALUE_TYPES), None)
+        if builtin_base is not None:
+            info.refusal = f"{cls.__qualname__} subclasses {builtin_base.__name__}, which tla-py doesn't translate"
         if hasattr(cls, "__slots__") and not is_pydantic and "__dict__" not in getattr(cls, "__slots__", ()):
             info.refusal = f"{cls.__qualname__} has __slots__, which tla-py doesn't translate"
         info.eq = "id" if cls.__eq__ is object.__eq__ else "value"
@@ -147,7 +171,7 @@ class Classes:
             if base_node is None:
                 library_names |= {name for name in vars(base) if not _is_dunder(name)}
             else:
-                module_bases.append(base.__name__)
+                module_bases.append(base_node.name)
             for name, value in vars(base).items():
                 if (_is_dunder(name) and name not in INIT_METHODS) or name in info.methods or name in info.data:
                     continue
@@ -157,7 +181,10 @@ class Classes:
                     if callable(value) or isinstance(value, property | staticmethod | classmethod):
                         info.methods[name] = Method(base.__qualname__, None, MethodKind.METHOD)
                     continue
-                method = _method(base.__name__, base_node, name, value)
+                if (base_node.name, name) in self.refused_methods:
+                    info.methods[name] = Method(base.__qualname__, None, MethodKind.METHOD)
+                    continue
+                method = _method(base_node.name, base_node, name, value)
                 if method is not None:
                     info.methods[name] = method
                 elif not callable(value):
@@ -166,6 +193,8 @@ class Classes:
         info.library_names = frozenset(library_names)
 
     def _node_of(self, cls: type) -> ast.ClassDef | None:
+        if cls in self.nodes_by_class:
+            return self.nodes_by_class[cls]
         if getattr(self.module, cls.__name__, None) is not cls:
             return None
         info = self.by_class.get(cls)
@@ -175,7 +204,10 @@ class Classes:
             tree = ast.parse(inspect.getsource(self.module))
         except (OSError, TypeError):
             return None
-        return next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls.__name__), None)
+        return next(
+            (node for node in module_statements(tree) if isinstance(node, ast.ClassDef) and node.name == cls.__name__),
+            None,
+        )
 
     def _field_names(self, tree: ast.Module) -> tuple[str, ...]:
         names: set[str] = set()
@@ -268,7 +300,7 @@ class Classes:
 
     def definitions(self) -> list[str]:
         """The heap operators for this model's classes and attribute names."""
-        field_order = ", ".join(_string_literal(name) for name in self.field_names)
+        field_order = ", ".join(string_literal(name) for name in self.field_names)
         lines = [
             f"FieldOrder == <<{field_order}>>",
             *_walk_operators(),
@@ -344,7 +376,7 @@ class Classes:
 
     def _compared_names(self) -> str:
         arms = [
-            f'c = "{info.name}" -> {{{", ".join(_string_literal(name) for name in info.compared)}}}'
+            f'c = "{info.name}" -> {{{", ".join(string_literal(name) for name in info.compared)}}}'
             for info in self.by_name.values()
         ]
         return "ComparedNames(c) == " + _case([*arms, "OTHER -> {}"])

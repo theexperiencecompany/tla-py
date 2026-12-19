@@ -39,9 +39,17 @@ def check(
     max_tasks: int = 2,
     max_faults: int = 1,
     max_clock_steps: int = 1,
+    crashes: bool = False,
+    expected: tuple[type[BaseException], ...] = (),
+    every_order: bool = False,
 ) -> Result:
-    """Call every action with every argument list from every reachable state."""
-    if needs_task_engine(model):
+    """Call every action with every argument list from every reachable state.
+
+    crashes reports any error an action ends with that is neither injected nor in expected (nor declared with
+    tla_py.expected on the action); it always runs on the task engine, which knows each action's expectations.
+    every_order lets tasks running library code overtake each other too, which asyncio itself never does.
+    """
+    if needs_task_engine(model) or crashes:
         return check_async(
             model,
             is_strict_throws=is_strict_throws,
@@ -50,6 +58,9 @@ def check(
             max_tasks=max_tasks,
             max_faults=max_faults,
             max_clock_steps=max_clock_steps,
+            crashes=crashes,
+            expected=expected,
+            every_order=every_order,
         )
     tracker = Tracker(model)
     seen: dict[object, _Node] = {}

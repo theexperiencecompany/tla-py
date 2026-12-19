@@ -4,7 +4,7 @@ Formally verify Python with [TLA+](https://lamport.azurewebsites.net/tla/tla.htm
 
 tla-py translates a Python module into a TLA+ spec and checks it with TLC, the official TLA+ model checker. It tries every action, with every argument, from every reachable state, and prints the shortest sequence of calls that breaks a rule you wrote down. It is a Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts).
 
-**Docs:** https://theexperiencecompany.github.io/tla-py/ · **For AI agents:** [llms.txt](https://theexperiencecompany.github.io/tla-py/llms.txt), the whole tool on one page
+**Docs:** https://theexperiencecompany.github.io/tla-py/ · **For AI agents:** [llms.txt](https://theexperiencecompany.github.io/tla-py/llms.txt), the whole tool on one page · **Finding bugs:** [the method](https://theexperiencecompany.github.io/tla-py/finding-bugs/), plus an agent skill in `skills/finding-bugs/`
 
 ## How a module becomes a model
 
@@ -242,8 +242,8 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Interpreter errors fail a check; `--strict-throws` fails the model's own errors too
 - [x] Deadlock checking (`--check-deadlock`)
 - [x] Say which functions can't be checked and why (`--explain`)
-- [ ] Classes and objects, data models (Pydantic, dataclasses, attrs) and decorated functions as checked code ([#7](https://github.com/theexperiencecompany/tla-py/pull/7))
-- [ ] Separate model files that import the code under test, translated to TLA+ end to end (today imported code runs on the Python engine)
+- [x] Classes and objects, data models (Pydantic, dataclasses, attrs) and decorated functions as checked code ([#7](https://github.com/theexperiencecompany/tla-py/pull/7))
+- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source; library classes with their own `__eq__`, `__len__`, `__iter__` or `__slots__`, generators, and C code with no pure-Python version don't yet
 
 **Properties**
 
@@ -266,9 +266,9 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 
 **Python semantics** (TLA-ts models all of ECMAScript; the Python equivalent)
 
-- [ ] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
+- [x] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
 - [ ] Lists, dicts and sets shared between objects, changed in place
-- [ ] Slices, string indexing and ordering, iterating sets, floats
+- [x] Slices, string indexing and ordering, iterating sets, floats
 - [ ] `async for`, `await` inside `finally`, `super()`
 
 **Beyond TLA-ts**
@@ -317,10 +317,20 @@ Classes, dataclasses, Pydantic models and Enum members work in both engines. An 
 
 - Attribute reads and writes, `+=` on attributes, `x.items.append(...)` and `x.table[k] = v` through attributes, class attributes, methods (dispatched on the receiver's class at run time, inheritance included), `@property` getters, `@staticmethod`, `isinstance`, `is` between objects, and `==` by identity or, for dataclasses and Pydantic models, by field.
 - Constructing a class in the module runs its `__init__`, or the one `@dataclass` writes (defaults and `default_factory=list/dict/set/tuple` included). Setting a field of a frozen dataclass raises `FrozenInstanceError`. A Pydantic model is passed in as a parameter or held as state; constructing one in the code under check isn't translated, since its validation isn't modelled.
-- A call that changes state (a function that writes module state, a method that sets attributes, a constructor) may sit inside an expression: tla-py moves it into a statement of its own after the operands Python evaluates first, so evaluation order is unchanged. Inside `and`/`or`, an if-expression arm, a comprehension or a while test it is refused, since Python runs it only sometimes.
+- A call that changes state (a function that writes module state, a method that sets attributes, a constructor) may sit inside an expression: tla-py moves it into a statement of its own after the operands Python evaluates first, so evaluation order is unchanged. On the right of `and`/`or` or in one arm of an if-expression it becomes the `if` statement Python runs, so it runs only when Python would. Inside a comprehension or a while test it is refused.
 - Keyword arguments in any order, defaults, keyword-only parameters, `*args` and `**kwargs` in a def, in both engines.
 
 Lists, dicts and sets are still values in TLA+, not objects: code that changes a container in place through an attribute is translated only when every assignment to that attribute gives it a fresh container (a literal, `list(...)`, `.copy()`, a `default_factory`), and two places in the initial state holding one list are refused. A set of objects, a class with its own `__eq__`, `__hash__`, `__getattr__`, `__setattr__`, `__bool__`, `__len__`, `__iter__` or `__slots__`, `super()`, and objects in a model with async actions are not translated yet.
+
+## Library code
+
+A function or class the model imports from the standard library or site-packages is translated from its own source, with the same rules as the model's code, and so are the functions and classes it calls in turn. So a model can call `posixpath.normpath`, `textwrap.dedent` or a parser class from a package and TLC checks that code too.
+
+- A function written in C is translated from the pure-Python version its module falls back to when the C one can't be imported (`posixpath.normpath`). C code with no such version is translated only for the calls tla-py models (the `str` methods, `math`, `json.dumps` and the rest); any other stops the check where a call reaches it.
+- A `str` holds any ASCII character, control characters included, and `bytes` hold bytes below 128, so a module constant such as `"\x00\x01...\x1f "` translates. A character outside ASCII is refused.
+- A regular expression is compiled by CPython's own parser when it is fixed in the code; one the code builds at run time (`re.sub("(?m)^" + margin, "", text)`) is compiled when the call runs, for literals, escapes, classes, `.`, `^`, `$`, groups, `|` and repeats under the flags `A`, `I`, `M` and `S`. Any other construct in a built pattern stops the check with the reason.
+- A library function or method tla-py can't translate (a generator, one that changes a module global, one whose source can't be read) stops the check only when a call reaches it, so code that calls it on one branch is still checked. `--explain` names it.
+- A library class that subclasses a built-in value type (`dict`, `tuple`, `str`) is refused, since its objects behave as that type.
 
 ## Trusting the translation
 

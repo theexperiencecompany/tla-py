@@ -169,7 +169,8 @@ def check(
 
 def parse_tlc_output(output: str, exit_code: int) -> CheckResult:
     """Read TLC's printed output and exit code into a CheckResult."""
-    lines = output.splitlines()
+    # Only a newline ends a line: a string TLC prints may hold other line breaks (\x0b, \x1c) raw.
+    lines = output.split("\n")
     generated = distinct = queued = depth = 0
     for line in lines:
         if match := COUNTS.match(line):

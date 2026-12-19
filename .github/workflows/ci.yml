@@ -32,6 +32,14 @@ jobs:
         run: |
           uv run python -m tests.fuzz.run 300000 40 fuzz-objects objects
           ! grep -vP '\tagree\t' fuzz-objects/results.tsv
+      - name: Fuzz 100 random models with properties, fairness and constraints
+        run: |
+          uv run python -m tests.fuzz.run 300000 100 fuzz-props props
+          ! grep -vP '\tagree\t' fuzz-props/results.tsv
+      - name: Fuzz 20 random async models with properties and fairness
+        run: |
+          uv run python -m tests.fuzz.run 400000 20 fuzz-props-async props-async
+          ! grep -vP '\t(agree|refused)\t' fuzz-props-async/results.tsv
 
   tlapm:
     # The real TLAPM (pinned build mirrored on this repo's tlapm-1.6.0-20261218 release), cached by that build.

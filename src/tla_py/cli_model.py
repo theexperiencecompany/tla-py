@@ -29,7 +29,9 @@ EXIT_CODES = {
     Outcome.BOUND: 2,
     Outcome.DEADLOCK: 11,
     Outcome.INVARIANT: 12,
+    Outcome.STEP_RULE: 12,
     Outcome.EXCEPTION: 12,
+    Outcome.TEMPORAL: 13,
 }
 
 UNCHECKABLE = (
@@ -77,7 +79,7 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     print(
         f"Checking {path.name}: {len(model.state_names)} state variables, "
         f"{len(model.actions)} actions, {len(model.properties)} invariants and checks, "
-        f"{len(model.initial_states)} initial states."
+        f"{len(model.initial_states)} initial states." + _declared(model)
     )
     started = time.monotonic()
     settings = {
@@ -167,6 +169,18 @@ def _replay(model: Model, options: argparse.Namespace, real_code: dict[str, int]
     return EXIT_CODES[result.outcome]
 
 
+def _declared(model: Model) -> str:
+    """The properties, constraints and fair actions the model declares, for the run's first line."""
+    declarations = model.declarations
+    counts = [
+        (len(declarations.temporal) + len(declarations.step_rules), "properties"),
+        (len(declarations.constraints), "constraints"),
+        (len(declarations.fairness), "fair actions"),
+    ]
+    named = [f"{count} {what}" for count, what in counts if count]
+    return f" Declared: {', '.join(named)}." if named else ""
+
+
 def _report(model: Model, result: Result, seconds: float, *, is_simulation: bool = False) -> None:
     if result.outcome is Outcome.PASSED and is_simulation:
         print("Simulation found no error. It samples behaviours at random, so this is not a proof.")
@@ -175,7 +189,12 @@ def _report(model: Model, result: Result, seconds: float, *, is_simulation: bool
     else:
         print(f"Error: {result.message}")
     if result.trace:
-        print("Error: The behavior up to this point is:")
+        heading = (
+            "The following behavior constitutes a counter-example"
+            if result.lasso
+            else "The behavior up to this point is"
+        )
+        print(f"Error: {heading}:")
         for index, step in enumerate(result.trace, start=1):
             print(f"State {index}: <{step.label.strip('<>') if step.label == INITIAL_LABEL else step.label}>")
             for name in model.shown_names if step.state else ():
@@ -184,6 +203,10 @@ def _report(model: Model, result: Result, seconds: float, *, is_simulation: bool
                 if name not in model.state_names:
                     print(f"  {name} = {value!r}")
             print("  (raised)" if not step.state else "")
+        if result.lasso is not None and result.lasso.back_to is None:
+            print(f"State {len(result.trace) + 1}: Stuttering")
+        elif result.lasso is not None:
+            print(f"Back to state {result.lasso.back_to}: <{result.lasso.closing_label}>")
         if result.replay:
             print(f"Replay it: tla-py {model.path.name} --replay {shlex.quote(result.replay)}")
     if is_simulation:

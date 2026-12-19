@@ -10,13 +10,14 @@ import sys
 import types
 import typing
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from tla_py.callables import NotAFunctionError, Target, resolve
 from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.properties import DeclarationError, Declarations, read_declarations
 from tla_py.realcode import environment_of
 
 State = dict[str, object]
@@ -92,6 +93,7 @@ class Model:
     untracked: tuple[tuple[str, str], ...]
     raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
+    declarations: Declarations = field(default_factory=Declarations)
 
     @property
     def is_async(self) -> bool:
@@ -131,6 +133,10 @@ def load_model(path: Path) -> Model:
     writes = _writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(tree))
     written = frozenset(name for names in writes.values() for name in names)
 
+    try:
+        declarations = read_declarations(module, function_nodes, writes)
+    except DeclarationError as error:
+        raise ModelError(str(error)) from error
     exported = getattr(module, "__all__", None) or [name for name in function_nodes if not name.startswith("_")]
     actions: list[Action] = []
     properties: list[Property] = []
@@ -139,6 +145,8 @@ def load_model(path: Path) -> Model:
     notes: dict[str, tuple[str, ...]] = {}
     targets: dict[str, Target] = {}
     for name in exported:
+        if name in declarations.names:
+            continue
         try:
             target = resolve(name, getattr(module, name), module)
         except NotAFunctionError as error:
@@ -163,6 +171,10 @@ def load_model(path: Path) -> Model:
         actions.append(
             Action(name, target.call, tuple(itertools.product(*domains)), kinds, target.is_async, tuple(domains))
         )
+    action_names = {action.name for action in actions}
+    for name in declarations.fairness:
+        if name not in action_names:
+            raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
     # One deepcopy of all state keeps two names that hold one object holding one object.
     base = copy.deepcopy({name: getattr(module, name) for name in state_names if name not in unset_hints})
@@ -192,6 +204,7 @@ def load_model(path: Path) -> Model:
         untracked=tuple(untracked.items()),
         raise_lines=raise_lines,
         writes=writes,
+        declarations=declarations,
     )
 
 

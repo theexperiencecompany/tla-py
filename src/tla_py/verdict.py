@@ -21,6 +21,8 @@ class ModelBehaviorError(Exception):
 class Outcome(StrEnum):
     PASSED = "passed"
     INVARIANT = "invariant"
+    STEP_RULE = "step_rule"
+    TEMPORAL = "temporal"
     EXCEPTION = "exception"
     DEADLOCK = "deadlock"
     BOUND = "bound"
@@ -30,6 +32,20 @@ class Outcome(StrEnum):
 class Step:
     label: str
     state: State
+
+
+@dataclass(frozen=True)
+class Lasso:
+    """How a liveness counterexample goes on forever after its last state.
+
+    back_to is the 1-based trace position the last state steps back to, by the call closing_label names;
+    None when the last state stutters forever.
+    """
+
+    back_to: int | None
+    closing_label: str = ""
+    # The search's state keys along the trace and the closing step, so another engine can check the lasso.
+    keys: tuple[object, ...] = ()
 
 
 @dataclass
@@ -44,6 +60,12 @@ class Result:
     silent_actions: tuple[str, ...] = ()
     # The trace as a schedule `tla-py --replay` runs again; set by the direct engine for async and real code.
     replay: str = ""
+    # Set for a liveness counterexample: where the behaviour loops or stutters after the trace.
+    lasso: Lasso | None = None
+    # The property a TEMPORAL or STEP_RULE outcome is about.
+    property_name: str = ""
+    # The direct engine's state graph when the model has liveness properties, to check another engine's lasso.
+    graph: object = field(default=None, repr=False, compare=False)
 
 
 def evaluate_properties(
@@ -65,6 +87,13 @@ def evaluate_properties(
             )
         if result is False:
             return Outcome.INVARIANT, f"Invariant {prop.name} is violated."
+    for predicate in model.declarations.predicates:
+        prepare()
+        try:
+            predicate.function()
+        except Exception as error:
+            if is_strict_throws or not is_user_throw(error, model):
+                return Outcome.EXCEPTION, f"Check {predicate.name} raised {describe_error(error, model)}"
     return None
 
 

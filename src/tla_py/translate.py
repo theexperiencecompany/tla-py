@@ -27,8 +27,9 @@ from tla_py.errors import TranslationError
 from tla_py.fingerprint import is_instance
 from tla_py.hoist import Hoister
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
-from tla_py.model import Model
+from tla_py.model import Action, Model
 from tla_py.objects import HEAP, Classes, Decoder, instances
+from tla_py.properties import PropertyKind
 from tla_py.translate_objects import FACTORY_SENTINEL, AttributeRoot, ObjectTranslation, attribute_safety
 
 MODULE_NAME = "TlaPyModel"
@@ -131,6 +132,9 @@ class Spec:
         """The other modules TLC needs next to this one, by name."""
         return {"PyRuntime": resources.files("tla_py").joinpath("runtime/PyRuntime.tla").read_text()}
 
+    # TLC then checks temporal properties once, after the whole state graph is built, as the Python search does.
+    has_liveness: bool = False
+
 
 @dataclass
 class _Function:
@@ -230,6 +234,11 @@ class _Translator(ObjectTranslation):
         )
         # Reads of a field that can't hold an exception: state, and parameters no except clause rebinds.
         self.plain_reads: set[str] = set()
+        declarations = model.declarations
+        # The parameter of each always property: the state before the step, read as before.<name>.
+        self.before_params = {
+            rule.name: next(iter(inspect.signature(rule.function).parameters)) for rule in declarations.step_rules
+        }
 
     # ------------------------------------------------------------------ module
 
@@ -239,8 +248,12 @@ class _Translator(ObjectTranslation):
         if self.model.untracked:
             names = ", ".join(name for name, _reason in self.model.untracked)
             raise TranslationError(f"tla-py can't translate state it can't compare: {names}")
+        declarations = self.model.declarations
         bodies = self._compile_functions(
-            [action.name for action in self.model.actions] + [prop.name for prop in self.model.properties]
+            [action.name for action in self.model.actions]
+            + [prop.name for prop in self.model.properties]
+            + [predicate.name for predicate in declarations.predicates]
+            + [rule.name for rule in declarations.step_rules]
         )
         env_operators = [self._env_operator(function) for function in self.functions.values()]
         is_async = self.model.is_async
@@ -281,14 +294,22 @@ class _Translator(ObjectTranslation):
         bounds = [] if max_states is None else [BOUND_INVARIANT]
         if max_states is not None:
             lines.append(f'{BOUND_INVARIANT} == TLCGet("distinct") < {max_states}')
+        invariants += self._predicates(variables, lines)
+        temporal = self._temporal(lines)
+        constraints = [f"Holds_{predicate.name}" for predicate in declarations.constraints]
+        is_specified = bool(temporal or declarations.fairness)
+        if is_specified:
+            conjuncts = ["Init", "[][Next]_vars", *self._fairness()]
+            lines.append("Spec == " + " /\\ ".join(conjuncts))
         if is_async:
             lines.append(f"View == <<{STATE}, {TASKS}>>")
         lines.append("====")
         config = [
-            "INIT Init",
-            "NEXT Next",
+            *(["SPECIFICATION Spec"] if is_specified else ["INIT Init", "NEXT Next"]),
             *(["VIEW View"] if is_async else []),
             *(f"INVARIANT {name}" for name in [*invariants, *bounds]),
+            *(f"PROPERTY {name}" for name in temporal),
+            *(f"CONSTRAINT {name}" for name in constraints),
             f"CHECK_DEADLOCK {'TRUE' if should_check_deadlock else 'FALSE'}",
         ]
         return Spec(
@@ -296,6 +317,7 @@ class _Translator(ObjectTranslation):
             config="\n".join(config) + "\n",
             decoder=self.classes.decoder(),
             state_names=tuple(self.state),
+            has_liveness=declarations.has_liveness,
         )
 
     def _task_machinery(self, variables: list[str], max_tasks: int) -> list[str]:
@@ -467,14 +489,7 @@ class _Translator(ObjectTranslation):
                 if self.model.is_async:
                     lines += [f"  /\\ {TASKS}' = {TASKS}", f"  /\\ {LAST}' = {label.format('call', '0')}"]
             if params:
-                literals = [
-                    ", ".join(self._argument_literal(value, param, function) for value in domain)
-                    for param, domain in zip(function.params, action.domains, strict=True)
-                ]
-                bindings = ", ".join(
-                    f"a_{param} \\in {{{literal}}}" for param, literal in zip(function.params, literals, strict=True)
-                )
-                disjuncts.append(f"\\E {bindings} : Act_{action.name}({', '.join(params)})")
+                disjuncts.append(f"\\E {self._bindings(action)} : Act_{action.name}({', '.join(params)})")
             else:
                 disjuncts.append(f"Act_{action.name}")
         if self.model.is_async:
@@ -526,6 +541,100 @@ class _Translator(ObjectTranslation):
                 '  /\\ ~(r.ctl # "raise" /\\ r.ret.t = "bool" /\\ ~r.ret.v)',
             ]
         return names
+
+    def _predicates(self, variables: list[str], lines: list[str]) -> list[str]:
+        """Holds_P for each predicate a property or constraint reads; an invariant fails on its interpreter errors.
+
+        A predicate that is also an invariant (a public leads_to target) is already checked by its Inv_.
+        """
+        names = []
+        invariants = {prop.name for prop in self.model.properties}
+        for predicate in self.model.declarations.predicates:
+            function = self.functions[predicate.name]
+            returned = self._returned_expression(function)
+            is_checked = predicate.name not in invariants
+            if returned is not None:
+                value = self._fresh("v")
+                lines += [
+                    f"Holds_{predicate.name} ==",
+                    f"  LET {value} == {returned} IN",
+                    f'  ~IsExc({value}) /\\ {value}.t = "bool" /\\ {value}.v',
+                ]
+                check = f'  IsExc({value}) => ThrowCheck([ctl |-> "raise", exc |-> {value}], "{predicate.name}")'
+                checked = [f"Inv_{predicate.name} ==", f"  LET {value} == {returned} IN", check]
+            else:
+                call = f"F_{predicate.name}(Env_{predicate.name}({', '.join(self._state_args())}))"
+                lines += [
+                    f"Holds_{predicate.name} ==",
+                    f"  LET r == {call} IN",
+                    '  r.ctl # "raise" /\\ r.ret.t = "bool" /\\ r.ret.v',
+                ]
+                checked = [
+                    f"Inv_{predicate.name} ==",
+                    f"  LET r == {call} IN",
+                    f'  r.ctl = "raise" => ThrowCheck(r, "{predicate.name}")',
+                ]
+            if is_checked:
+                lines += checked
+                names.append(f"Inv_{predicate.name}")
+        return names
+
+    def _temporal(self, lines: list[str]) -> list[str]:
+        """Prop_P for each property, in declaration order: liveness first, then the rules about steps."""
+        declarations = self.model.declarations
+        formulas = {
+            PropertyKind.EVENTUALLY: "<>({})",
+            PropertyKind.ALWAYS_EVENTUALLY: "[]<>({})",
+            PropertyKind.EVENTUALLY_ALWAYS: "<>[]({})",
+        }
+        names = []
+        for temporal in declarations.temporal:
+            holds = f"Holds_{temporal.name}"
+            if temporal.kind is PropertyKind.LEADS_TO:
+                if temporal.target is None:
+                    raise TranslationError(f"{temporal.name} leads to nothing")
+                formula = f"{holds} ~> Holds_{temporal.target.name}"
+            else:
+                formula = formulas[temporal.kind].format(holds)
+            lines.append(f"Prop_{temporal.name} == {formula}")
+            names.append(f"Prop_{temporal.name}")
+        for rule in declarations.step_rules:
+            after = [f"{STATE}'"] if self.state else []
+            lines += [
+                f"StepOk_{rule.name} ==",
+                f"  LET r == F_{rule.name}(Env_{rule.name}({', '.join([*after, STATE])})) IN",
+                '  r.ctl # "raise" /\\ r.ret.t = "bool" /\\ r.ret.v',
+                f"Prop_{rule.name} == [][StepOk_{rule.name}]_vars",
+            ]
+            names.append(f"Prop_{rule.name}")
+        return names
+
+    def _fairness(self) -> list[str]:
+        """WF_vars or SF_vars of each fair action, per argument list, and of each of its tasks in flight."""
+        conjuncts = []
+        for action in self.model.actions:
+            level = self.model.declarations.fairness.get(action.name)
+            if level is None:
+                continue
+            operator = "WF_vars" if level == "weak" else "SF_vars"
+            params = [f"a_{param}" for param in self.functions[action.name].params]
+            if params:
+                conjuncts.append(f"(\\A {self._bindings(action)} : {operator}(Act_{action.name}({', '.join(params)})))")
+            else:
+                conjuncts.append(f"{operator}(Act_{action.name})")
+            if action.is_async:
+                conjuncts.append(
+                    f'(\\A s \\in 1..MaxTasks : {operator}(Resume(s) /\\ {TASKS}[s].fn = "{action.name}"))'
+                )
+        return conjuncts
+
+    def _bindings(self, action: Action) -> str:
+        """Each parameter bound to its values, as Next and the fairness conjuncts quantify over them."""
+        function = self.functions[action.name]
+        return ", ".join(
+            f"a_{param} \\in {{{', '.join(self._argument_literal(value, param, function) for value in domain)}}}"
+            for param, domain in zip(function.params, action.domains, strict=True)
+        )
 
     def _argument_literal(self, value: object, param: str, function: _Function) -> str:
         if param in function.grafted:
@@ -1457,6 +1566,16 @@ class _Translator(ObjectTranslation):
                     return result
 
                 return self._strict(expressions, build)
+            case ast.Attribute(value=ast.Name(id=owner), attr=attribute) if owner == self.before_params.get(
+                function.name
+            ):
+                if attribute not in self.state:
+                    raise TranslationError(
+                        f"{function.name} reads {owner}.{attribute}, but {attribute} is no state (line {node.lineno})"
+                    )
+                read = f"{env}.l_{owner}.g_{attribute}"
+                self.plain_reads.add(read)
+                return read
             case ast.JoinedStr(values=parts):
                 return self._format_string(parts, function, env, renames, node.lineno)
             case ast.Call():
@@ -1490,6 +1609,11 @@ class _Translator(ObjectTranslation):
             )
         if name in renames:
             return f"{env}.{renames[name]}"
+        if name == self.before_params.get(function.name):
+            raise TranslationError(
+                f"tla-py translates {name}, the state before the step, only as {name}.<state name> "
+                f"(line {line} of {function.name})"
+            )
         if name in function.locals:
             if name in function.params:
                 read = f"{env}.l_{name}"

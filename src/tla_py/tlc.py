@@ -1,6 +1,7 @@
 """Run the official TLC model checker on a translated model and read its verdict."""
 
 import asyncio
+import dataclasses
 import itertools
 import re
 import tempfile
@@ -9,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tla_py.fingerprint import fingerprint
+from tla_py.liveness import Tracker
 from tla_py.model import Model, State
 from tla_py.objects import HEAP_FIELD, Decoder
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
@@ -16,13 +18,17 @@ from tla_py.tla_values import TlaValueError, read_state
 from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
 from tla_py.tlc_run import PASSED_LINE, TlcLaunchError, find_java, search
 from tla_py.translate import BOUND_INVARIANT, LAST, STATE, Spec
-from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, is_user_throw
+from tla_py.verdict import INITIAL_LABEL, Lasso, Outcome, Result, Step, is_user_throw
 
 STATE_HEADER = re.compile(r"^State (\d+): <(.*)>$")
 COUNTS = re.compile(r"^([\d,]+) states generated, ([\d,]+) distinct states found, ([\d,]+) states left on queue\.$")
 DEPTH = re.compile(r"^The depth of the complete state graph search is (\d+)\.$")
 SIMULATED = re.compile(r"^The number of states generated: ([\d,]+)$")
 INVARIANT = re.compile(r"^Error: Invariant (\S+) is violated")
+STEP_RULE = re.compile(r"^Error: Action property Prop_(\w+) is violated\.$")
+TEMPORAL = re.compile(r"^Error: Temporal propert(?:y|ies)(.*) (?:was|were) violated\.$")
+BACK_TO = re.compile(r"^Back to state (\d+): ")
+STUTTERING = re.compile(r"^State \d+: Stuttering$")
 ASSERT_MESSAGE = re.compile(r'^"(tla-py-(?:exception|gap)): (.*)"$')
 
 
@@ -62,6 +68,9 @@ def run_tlc(
         java = find_java()
     except TlcLaunchError as error:
         raise TlcError(str(error)) from error
+    if spec.has_liveness:
+        # Temporal properties are checked once, on the whole state graph, as the Python search checks them.
+        settings = dataclasses.replace(settings, arguments=(*settings.arguments, "-lncheck", "final"))
     output, phases = search(java, directory, settings)
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
@@ -113,6 +122,19 @@ def _parse(
 
 def _verdict(output: str, lines: list[str], reader: "_SyncTrace | _AsyncTrace", counts: dict[str, int]) -> Result:
     for index, line in enumerate(lines):
+        if match := STEP_RULE.match(line):
+            name = match.group(1)
+            message = reader.confirm_step_rule_fails(name)
+            return Result(Outcome.STEP_RULE, message, reader.steps(), **counts, property_name=name)
+        if match := TEMPORAL.match(line):
+            # TLC names each property the lasso violates ("A, B, and C"); the first is the one reported.
+            names = re.findall(r"Prop_(\w+)", match.group(1))
+            if not names:
+                raise TlcError("TLC reported a temporal property violation without naming it:\n" + output)
+            name = names[0]
+            steps, lasso = reader.lasso(_back_to(lines[index:]))
+            message = f"Temporal property {name} was violated."
+            return Result(Outcome.TEMPORAL, message, steps, **counts, lasso=lasso, property_name=name)
         if match := INVARIANT.match(line):
             name = match.group(1)
             if name == BOUND_INVARIANT:
@@ -137,6 +159,20 @@ def _verdict(output: str, lines: list[str], reader: "_SyncTrace | _AsyncTrace", 
         if line.startswith("Error: Deadlock reached."):
             return Result(Outcome.DEADLOCK, "Deadlock reached.", reader.steps(), **counts)
     raise TlcError("TLC ended without a verdict tla-py knows:\n" + output)
+
+
+def _back_to(lines: list[str]) -> int | None:
+    """Where a liveness counterexample loops back to, from TLC's last line about it; None when it stutters.
+
+    A violation TLC finds while it builds the graph (a property it can refute on a finite prefix)
+    is printed with no marker; TLC reads it as the last state stuttering forever, and so does this.
+    """
+    for line in lines:
+        if match := BACK_TO.match(line):
+            return int(match.group(1))
+        if STUTTERING.match(line):
+            return None
+    return None
 
 
 def _trace_states(
@@ -241,7 +277,8 @@ def _confirm_invariant_fails(model: Model, name: str, state: State) -> None:
 
 
 def _failing_initial_state(model: Model, check_name: str, error_class: str, is_strict_throws: bool) -> State:
-    prop = next(prop for prop in model.properties if prop.name == check_name)
+    checked = [*model.properties, *model.declarations.predicates]
+    prop = next(prop for prop in checked if prop.name == check_name)
     for state in model.initial_states:
         model.restore(state)
         try:
@@ -288,6 +325,26 @@ class _SyncTrace:
     def failing_call(self, error_class: str) -> str:
         return _find_failing_call(self.model, self.states[-1], error_class, is_strict_throws=self.is_strict_throws)
 
+    def confirm_step_rule_fails(self, name: str) -> str:
+        """Replay TLC's last step: the always property must break on it in Python too; return Python's message."""
+        if len(self.states) < 2:
+            raise TlcError(f"TLC says {name} breaks on a trace without a step")
+        after = self.states[-1]
+        self.model.restore(after)
+        key = fingerprint(self.model.snapshot())
+        message = Tracker(self.model).step_rule_broken(
+            name, self.states[-2], lambda: fingerprint(self.model.snapshot()), key
+        )
+        if message is None:
+            raise TlcError(f"TLC says a step breaks {name}, but it holds there in Python; the translation disagrees")
+        return message
+
+    def lasso(self, back_to: int | None) -> tuple[list[Step], Lasso]:
+        """Label TLC's lasso, finding the call that closes its loop by replaying it."""
+        closing = "" if back_to is None else _find_call(self.model, self.states[-1], self.states[back_to - 1])
+        keys = tuple(fingerprint(state) for state in self.states)
+        return self.steps(), Lasso(back_to, closing, keys)
+
     def close(self) -> None:
         """Nothing stays live between calls of a sync model."""
 
@@ -308,6 +365,7 @@ class _AsyncTrace:
         self.loop = asyncio.new_event_loop()
         self.labelled: list[Step] = []
         self.transitions: list[Transition] = []
+        self.keys: list[object] = []
         self.initial = 0
         self.run: Run | None = None
         if not entries:
@@ -320,6 +378,7 @@ class _AsyncTrace:
             raise TlcError("TLC's trace starts in a state Python's module doesn't start in")
         self.run = Run.replay(model, self.loop, max_tasks, self.initial, ())
         self.labelled.append(Step(INITIAL_LABEL, entries[0][0]))
+        self.keys.append(self.run.key())
         for position, (state, last) in enumerate(entries[1:], start=2):
             transition, label = self._transition(last)
             outcome = self.run.apply(transition, is_strict_throws=False)
@@ -329,6 +388,7 @@ class _AsyncTrace:
                 )
             self.transitions.append(transition)
             self.labelled.append(Step(label, state))
+            self.keys.append(self.run.key())
 
     def _transition(self, last: Mapping[str, object] | None) -> tuple[Transition, str]:
         if last is None:
@@ -372,6 +432,32 @@ class _AsyncTrace:
             finally:
                 attempt.close()
         raise TlcError(f"TLC reported a {error_class} that no Python call raises there; the translation disagrees")
+
+    def confirm_step_rule_fails(self, name: str) -> str:
+        """The always property must break on TLC's last step in Python too; return Python's message."""
+        if self.run is None or len(self.labelled) < 2:
+            raise TlcError(f"TLC says {name} breaks on a trace without a step")
+        message = Tracker(self.model).step_rule_broken(name, self.labelled[-2].state, self.run.key, self.keys[-1])
+        if message is None:
+            raise TlcError(f"TLC says a step breaks {name}, but it holds there in Python; the translation disagrees")
+        return message
+
+    def lasso(self, back_to: int | None) -> tuple[list[Step], Lasso]:
+        """TLC's lasso as replayed: find the transition from the last state back to state back_to."""
+        if back_to is None:
+            return self.labelled, Lasso(None, "", tuple(self.keys))
+        if self.run is None:
+            raise TlcError("TLC printed a loop without a state")
+        target = self.keys[back_to - 1]
+        for transition, label, _name in self.run.enabled():
+            attempt = Run.replay(self.model, self.loop, self.max_tasks, self.initial, tuple(self.transitions))
+            try:
+                outcome = attempt.apply(transition, is_strict_throws=False)
+                if outcome is Applied.STEPPED and attempt.key() == target:
+                    return self.labelled, Lasso(back_to, label + attempt.step_note(), tuple(self.keys))
+            finally:
+                attempt.close()
+        raise TlcError(f"TLC loops back to state {back_to} by a step Python can't take; the translation disagrees")
 
     def close(self) -> None:
         if self.run is not None:

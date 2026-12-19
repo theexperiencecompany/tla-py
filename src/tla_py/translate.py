@@ -48,6 +48,7 @@ BINARY_OPERATORS: dict[type[ast.operator], str] = {
     ast.Mult: "Mul",
     ast.FloorDiv: "Div",
     ast.Div: "TrueDiv",
+    ast.Pow: "PyPow",
     ast.Mod: "Mod",
     ast.BitOr: "BitOr",
     ast.BitAnd: "BitAnd",

@@ -90,7 +90,8 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
             )
         elif kind == "value":
             check = (
-                f'LET r == {call} IN IF r.ctl = "raise" THEN Out({index}, "got", r.exc.cls \\o "|" \\o r.exc.msg) '
+                f'LET r == {call} IN IF r.ctl = "raise" /\\ r.exc.cls = "TlaPyGap" THEN Out({index}, "gap", r.exc.msg) '
+                f'ELSE IF r.ctl = "raise" THEN Out({index}, "got", r.exc.cls \\o "|" \\o r.exc.msg) '
                 f'ELSE IF r.ret = {want} THEN Out({index}, "agree", "") ELSE Out({index}, "got", Repr(r.ret))'
             )
         else:

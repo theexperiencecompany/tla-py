@@ -278,7 +278,7 @@ Mod(a, b) ==
     THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer modulo by zero")
          ELSE PyInt(Num(a) - Num(b) * FloorDiv(Num(a), Num(b)))
   ELSE IF IsReal(a) /\ IsReal(b)
-    THEN IF Rat(b).n = 0 THEN Err("ZeroDivisionError", "float modulo by zero")
+    THEN IF Rat(b).n = 0 THEN Err("ZeroDivisionError", "float modulo")
          ELSE LET c == Common(a, b) r == c.a - c.b * FloorDiv(c.a, c.b) IN
               IF r = 0 /\ c.b < 0 THEN NegZero ELSE Norm(r, c.k)
   ELSE IF a.t = "str" THEN Gap("% string formatting")
@@ -311,6 +311,7 @@ LShift(a, b) ==
 RShift(a, b) ==
   IF ~(IsNum(a) /\ IsNum(b)) THEN BinTypeError(">>", a, b)
   ELSE IF Num(b) < 0 THEN Err("ValueError", "negative shift count")
+  ELSE IF Num(b) >= 31 THEN PyInt(IF Num(a) >= 0 THEN 0 ELSE -1)
   ELSE PyInt(FloorDiv(Num(a), P2(Num(b))))
 
 Invert(a) == IF IsNum(a) THEN PyInt(-Num(a) - 1) ELSE Err("TypeError", "bad operand type for unary ~: '" \o TypeName(a) \o "'")

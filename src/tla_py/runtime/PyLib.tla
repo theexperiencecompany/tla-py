@@ -481,12 +481,17 @@ PyDivmod(a, b) ==
   ELSE IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
   ELSE PyTuple(<<Div(a, b), Mod(a, b)>>)
 
-RECURSIVE Power(_, _)
+RECURSIVE Power(_, _), RealPower(_, _)
 Power(b, e) == IF e = 0 THEN 1 ELSE b * Power(b, e - 1)
+RealPower(b, e) == IF e = 0 THEN Norm(1, 0) ELSE Mul(b, RealPower(b, e - 1))
+(* a ** b and pow(a, b); a power that needs a float exponent or a root is a gap. *)
 PyPow(a, b) ==
-  IF ~(IsNum(a) /\ IsNum(b)) THEN Err("TypeError", "unsupported operand type(s) for ** or pow(): '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
-  ELSE IF Num(b) < 0 THEN Gap("a negative power, which makes a float")
-  ELSE PyInt(Power(Num(a), Num(b)))
+  IF ~(IsReal(a) /\ IsReal(b)) THEN Err("TypeError", "unsupported operand type(s) for ** or pow(): '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  ELSE IF b.t = "float" THEN Gap("a float exponent")
+  ELSE IF IsNum(a) /\ Num(b) >= 0 THEN PyInt(Power(Num(a), Num(b)))
+  ELSE IF Num(b) >= 0 THEN RealPower(a, Num(b))
+  ELSE IF Rat(a).n = 0 THEN Err("ZeroDivisionError", "0.0 cannot be raised to a negative power")
+  ELSE TrueDiv(Norm(1, 0), IF IsNum(a) THEN Norm(Power(Num(a), -Num(b)), 0) ELSE RealPower(a, -Num(b)))
 
 PyRound(x) == IF IsNum(x) THEN PyInt(Num(x)) ELSE IF x.t = "float" THEN PyInt(RoundHalfEven(x.n, P2(x.k))) ELSE Err("TypeError", "type " \o TypeName(x) \o " doesn't define __round__ method")
 

@@ -178,3 +178,45 @@ def test_direct_engine_refuses_state_shared_across_an_await(tmp_path: Path):
     path.write_text(REFUSED["local_alias"][0])
     with pytest.raises(SharedStateError, match="local seen"):
         check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+
+
+WAIT_FOR = """
+import asyncio
+
+count = 0
+
+
+async def bump() -> None:
+    global count
+    await asyncio.wait_for(asyncio.sleep(0), 5)
+    count += 1
+
+
+def below_two() -> bool:
+    return count < 2
+"""
+
+
+def test_direct_engine_runs_an_await_that_needs_an_asyncio_task(tmp_path: Path):
+    """Regression: asyncio.wait_for raised "Timeout should be used inside a task", taken as the model's own error.
+
+    Each action now runs in a real asyncio task, so wait_for works and the count reaches two.
+    """
+    path = tmp_path / "wait_for.py"
+    path.write_text(WAIT_FOR)
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+    assert result.outcome is Outcome.INVARIANT
+
+
+def test_actions_under_a_module_level_if_are_checked(tmp_path: Path):
+    """Regression: a def under a module-level if was no action, so the check passed with 0 actions."""
+    path = tmp_path / "branch.py"
+    path.write_text(
+        "import os\n\ncount = 0\n\nif os.environ.get('UNSET_FLAG', '1') == '1':\n\n"
+        "    def bump() -> None:\n        global count\n        count += 1\n\nelse:\n\n"
+        "    def bump() -> None:\n        pass\n\n\ndef never_two() -> bool:\n    return count < 2\n"
+    )
+    model = load_model(path)
+    assert [action.name for action in model.actions] == ["bump"]
+    result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
+    assert result.outcome is Outcome.INVARIANT

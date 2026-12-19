@@ -65,6 +65,10 @@ class Clock:
     def now(self) -> float:
         return self._now
 
+    def time(self) -> float:
+        """The logical time, as time.time() reads it inside a step."""
+        return self._now
+
     def reset(self) -> None:
         self._now = CLOCK_EPOCH
 
@@ -358,7 +362,7 @@ class _Bindings:
         modules = [
             module
             for module in list(sys.modules.values())
-            if isinstance(getattr(module, "__dict__", None), dict) and not module.__name__.startswith("tla_py")
+            if isinstance(getattr(module, "__dict__", None), dict) and not _is_own_module(module.__name__)
         ]
         for module in modules:
             for name in TIME_ORDERED_UUIDS:
@@ -374,6 +378,11 @@ class _Bindings:
                 if fake is not None:
                     found.append((module.__dict__, name, value, fake))
         return found
+
+
+def _is_own_module(name: str) -> bool:
+    """tla-py's own modules, which read the real clock; a loaded model (tla_py_model_x) is code under check."""
+    return name == "tla_py" or name.startswith("tla_py.")
 
 
 def _is_stdlib(module: types.ModuleType) -> bool:

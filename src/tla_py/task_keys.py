@@ -9,6 +9,7 @@ its address, so two replays that reach the same configuration key the same.
 import asyncio
 import contextvars
 import dataclasses
+import decimal
 import enum
 import functools
 import logging
@@ -17,7 +18,7 @@ import types
 import weakref
 from collections.abc import Callable
 
-from tla_py.fingerprint import Hook, _Walk, instance_fields
+from tla_py.fingerprint import Hook, UnsupportedValueError, _Walk, instance_fields
 
 THREAD_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
 GENERATOR_TYPES = (types.CoroutineType, types.GeneratorType, types.AsyncGeneratorType)
@@ -67,7 +68,15 @@ class StateWalk(_Walk):
         return _KEYERS[_kind_of(kind)](self, value)
 
     def _plain(self, value: object) -> object:
-        return super().key(value)
+        try:
+            return super().key(value)
+        except UnsupportedValueError as error:
+            kind = type(value)
+            if str(error).endswith(f"type {kind.__qualname__}"):
+                raise UnsupportedValueError(
+                    f"tla-py can't compare values of type {kind.__qualname__} (from {kind.__module__})"
+                ) from error
+            raise
 
     def _task(self, value: asyncio.Task) -> object:
         return ("task", self.task_name(value), self._outcome(value))
@@ -242,6 +251,8 @@ _KEYERS: dict[str, Callable[[StateWalk, object], object]] = {
     "module": lambda _walk, item: ("module", item.__name__),  # type: ignore[attr-defined]
     "mappingproxy": lambda walk, item: ("mappingproxy", walk.key(dict(item))),  # type: ignore[call-overload]
     "typing": lambda _walk, item: ("type", repr(item)),
+    # A decimal context (precision, rounding, flags) and a Decimal are what their repr says.
+    "decimal": lambda _walk, item: (type(item).__qualname__, repr(item)),
     "sentinel": lambda walk, item: walk._numbered(item, lambda: "object"),
     "function": _keyer("_function"),
     "slotted": _keyer("_slotted"),
@@ -270,6 +281,7 @@ _KINDS: tuple[tuple[type | tuple[type, ...], str], ...] = (
     (types.ModuleType, "module"),
     (types.MappingProxyType, "mappingproxy"),
     (types.GenericAlias, "typing"),
+    ((decimal.Context, decimal.Decimal), "decimal"),
     (types.FunctionType, "function"),
 )
 

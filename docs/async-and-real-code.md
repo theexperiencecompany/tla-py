@@ -163,8 +163,6 @@ Replay it: tla-py fan_out.py --replay 'init 0; start fan_out 0; resume 3; resume
 
 Tasks your actions start are numbered after the ones tla-py starts (`--max-tasks`), in the order they were created.
 
-Which orders does tla-py try? Your own code (the files next to your model) can run in any order, at every `await`. A framework's own tasks keep the order asyncio gives them: asyncio runs ready tasks first in, first out, so one framework task never overtakes another unless something outside it changes the timing. Those outside things are all choices: which I/O call is answered first, when a timeout fires, when a request arrives, and what your code does in between. This is what keeps a whole framework run checkable: an openai-agents `Runner.run` starts about 60 small tasks, and trying every order of all of them would never finish. Add `--every-order` to try every order of the framework's tasks too.
-
 The same works for:
 
 - `asyncio.gather`, `asyncio.TaskGroup`, `create_task`, `ensure_future`, and anyio task groups on the asyncio backend
@@ -176,7 +174,7 @@ A call to a stand-in from any of these tasks can still pause and fail, as above.
 
 ### Timeouts
 
-`asyncio.timeout` and `asyncio.wait_for` run on tla-py's clock, which only moves when tla-py moves it. When a timeout is waiting, tla-py tries letting the time run out at each point, so you see both outcomes: the call finishes, or it times out.
+`asyncio.timeout` and `asyncio.wait_for` run on tla-py's clock, which only moves when tla-py moves it. Your code takes no time to run, so time moves only while every task is waiting: on an I/O call, a lock, a queue or a sleep. At each such point tla-py tries letting the time run out, so you see both outcomes: the call finishes, or it times out.
 
 ```text
 State 2: <slow() [task 1]>
@@ -185,6 +183,25 @@ State 4: <slow() resumes [task 1]>     result = 'timed out', time = '+1s'
 ```
 
 A timeout never fires before a shorter `asyncio.sleep` has ended, so `wait_for(sleep(0.5), timeout=1)` never times out. Each timeout that fires costs one clock step: `--max-clock-steps` (default 1) says how many may happen in one run.
+
+## Checking a framework
+
+You can check a whole framework call, such as openai-agents' `Runner.run` or LangGraph's `graph.ainvoke`, the same way: call it from an action, declare the objects it talks to with `tla.environment(...)` or `tla.state(...)`, and write the rule. [`examples/frameworks/`](https://github.com/theexperiencecompany/tla-py/tree/main/examples/frameworks) has both, each with a copy that has a bug planted in the library, so you can see tla-py find it.
+
+```text
+$ tla-py examples/frameworks/openai_agents_tool_cap_uncapped.py --max-tasks 1 --max-faults 0
+Error: Invariant cap_holds is violated.
+...
+  Gate = {'active': 3, 'peak': 3, 'total': 3}
+```
+
+Things to know:
+
+- **Which orders tla-py tries.** Your own code (the files next to your model) can run in any order, at every `await`. A framework's own tasks keep the order asyncio gives them: asyncio runs ready tasks first in, first out, so one framework task never overtakes another unless something outside it changes the timing. Those outside things are all choices: which I/O call is answered first, when a timeout fires, when a request arrives, and what your code does in between. That keeps a framework run checkable: one `Runner.run` starts about 60 small tasks, and every order of all of them would never finish. `--every-order` tries every order of the framework's tasks too.
+- **One call at a time.** A rule about one call (a cap per run) breaks when two calls overlap. Use `--max-tasks 1` to run one call at a time.
+- **Turn off failures you don't need.** `--max-faults 0` skips injected failures when the rule isn't about them. Each one multiplies the search.
+- **Threads are refused.** A framework's sync path often runs work on a thread pool. tla-py stops and names the line. Use the async path: for LangGraph, `await graph.ainvoke(...)` with `async def` nodes.
+- **Library caches are invisible.** tla-py sees what your model and its tasks can reach. A cache or counter a library keeps at module level isn't part of the state unless you declare it with `tla.state(...)`. If your rule depends on it, declare it.
 
 ## The same result every time
 
@@ -250,6 +267,5 @@ Many frameworks have an async path that stays on one thread. For LangGraph, call
 
 - Real code is checked by running it, not by translating it to TLA+. tla-py picks this for you.
 - Checking a whole framework run is slower than checking a small model: expect tens of states per second, not thousands, because every state is reached by running the framework again from the start. Keep the run small (a few tool calls), and turn off failures you don't need with `--max-faults 0`. A long search prints its progress every minute.
-- tla-py only sees the state it can reach from your model and its tasks. A cache or counter a library keeps at module level is invisible to it; declare it with `tla.state(...)` if your rules depend on it.
 - A task cancelled before it ever ran never starts its body, exactly as in asyncio.
 - Not supported yet: threads (see above), and awaiting something that isn't an asyncio future. tla-py stops and names the line.

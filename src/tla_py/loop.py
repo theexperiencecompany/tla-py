@@ -160,9 +160,10 @@ class CheckedLoop(asyncio.BaseEventLoop):
         ]
 
     def due_timers(self) -> list[asyncio.TimerHandle]:
-        """The timers that may fire next: the earliest, unless an asyncio.sleep would end before it."""
+        """The timers that may fire next: the earliest, once no task is ready and no shorter sleep is left."""
         timers = self.timers()
-        if not timers:
+        if not timers or any(task_of(handle) is not None for handle in self._ready if not handle.cancelled()):  # type: ignore[attr-defined]
+            # Time moves only while no task is ready: the code under check takes no time to run.
             return []
         first = timers[0].when()
         if any(deadline < first for deadline in self.sleep_deadlines()):

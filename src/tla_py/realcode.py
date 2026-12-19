@@ -483,6 +483,10 @@ class Environment:
 
 
 def _declaring_environment(depth: int) -> Environment:
+    if _current is not None:
+        # Inside a checked step the declaration would run again on every replay, adding a stand-in each time.
+        name = sys._getframe(depth - 1).f_code.co_name
+        raise EnvironmentDeclarationError(f"tla_py.{name}(...) belongs at module level, not inside an action")
     caller = sys._getframe(depth).f_globals
     found = caller.get(ENVIRONMENT_ATTRIBUTE)
     if found is None:

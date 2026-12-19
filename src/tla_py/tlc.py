@@ -1,6 +1,7 @@
 """Run the official TLC model checker on a translated model and read its verdict."""
 
 import dataclasses
+import datetime
 import itertools
 import re
 import tempfile
@@ -57,7 +58,7 @@ def run_tlc(
     max_tasks: int = 2,
     settings: ModelTlcSettings = DEFAULT_TLC_SETTINGS,
 ) -> TlcRun:
-    """Write the spec next to PyRuntime.tla, run TLC on it and parse the result."""
+    """Write the spec next to the runtime modules it extends, run TLC on it and parse the result."""
     directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
     directory.mkdir(parents=True, exist_ok=True)
     for name, text in spec.modules.items():
@@ -236,6 +237,17 @@ def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | No
         return frozenset(decode(item, resolve) for item in items)
     if kind in ("ref", "enum") and resolve is not None:
         return resolve(value)
+    if kind == "float":
+        return value["n"] / 2 ** value["k"]
+    if kind == "timedelta":
+        return datetime.timedelta(days=value["d"], seconds=value["s"], microseconds=value["us"])
+    if kind == "datetime":
+        moment = datetime.datetime.fromordinal(value["o"]) + datetime.timedelta(
+            seconds=value["s"], microseconds=value["us"]
+        )
+        return moment.replace(tzinfo=datetime.UTC) if value["tz"] == "utc" else moment
+    if kind == "tz":
+        return datetime.UTC
     if kind == "lock":
         waiters = value["waiters"]
         if not isinstance(waiters, tuple):

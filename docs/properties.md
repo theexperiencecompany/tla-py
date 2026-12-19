@@ -63,7 +63,7 @@ Fairness is the requirement that an action that can run does run. Mark both acti
 
 Mark an action fair only where the real system gives that guarantee. A scheduler that retries gives it. A user who may never click doesn't.
 
-Fairness holds per argument list: `@tla.fair` on `send(to: Literal["a", "b"])` makes `send("a")` and `send("b")` each fair. Each fair argument list is one fairness condition for TLC, and its liveness check slows down quickly as conditions add up, most of all strongly fair ones: three strongly fair actions with six argument lists each took TLC four minutes on 495 states. Narrow parameter types to the values that matter, and prefer `@tla.fair` where it is enough. On an `async def` it covers starting the call with each argument list and resuming each of its tasks in flight, and, for real application code, answering the I/O its tasks wait on. Logical time passing is never fair.
+Fairness holds per argument list: `@tla.fair` on `send(to: Literal["a", "b"])` makes `send("a")` and `send("b")` each fair. Each fair argument list is one fairness condition for TLC, and its liveness check slows down quickly as conditions add up, most of all strongly fair ones: 18 strongly fair conditions (three actions with six argument lists each) took TLC 236 s on a 495-state model. Narrow parameter types to the values that matter, and prefer `@tla.fair` where it is enough. On an `async def` it covers starting the call with each argument list and resuming each of its tasks in flight, and, for real application code, answering the I/O its tasks wait on. Logical time passing is never fair.
 
 ## Strong fairness for an action that can't always run
 

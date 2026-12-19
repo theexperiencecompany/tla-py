@@ -154,6 +154,55 @@ Replay it: tla-py model.py --replay 'init 0; start deliver 0; settle 1 !2; resum
 - Every trace ends with its schedule. `--replay SCHEDULE` runs exactly that behaviour against the real code, faults included, and evaluates the invariants after each step; `tla_py.replay.replay(model, schedule)` does the same from a regression test.
 - The checker replays the code from the initial state for every step it explores, so code under check must be deterministic given the schedule. When a replay reaches a different state than the recorded one (state in another module that isn't declared, randomness, the real clock), the check stops and says so. A task holding an object tla-py can't compare across an await stops the check with the local's name and line.
 
+## Parity with TLA-ts
+
+What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py stands. Ticked items are released; the rest are in progress.
+
+**Checking code**
+
+- [x] Translate the module to TLA+ and check it with TLC; print the shortest trace that breaks a rule
+- [x] State, actions, invariants and checks read from plain code; guards (an early return is not a step)
+- [x] Values per type: bools, small ints, strings, literals, lists, tuples, dicts, sets, `TypedDict`, `Enum`, optionals
+- [x] Interpreter errors fail a check; `--strict-throws` fails the model's own errors too
+- [x] Deadlock checking (`--check-deadlock`)
+- [x] Say which functions can't be checked and why (`--explain`)
+- [ ] Classes and objects, data models (Pydantic, dataclasses, attrs) and decorated functions as checked code ([#7](https://github.com/theexperiencecompany/tla-py/pull/7))
+- [ ] Separate model files that import the code under test, translated to TLA+ end to end (today imported code runs on the Python engine)
+
+**Properties**
+
+- [ ] `always`: a rule over each step (the state before and after)
+- [ ] `eventually`, `always_eventually`, `eventually_always`, `leads_to`
+- [ ] Fairness: `fair`, `strong_fair`
+- [ ] State constraints: stop exploring past states a `constraint` rejects
+
+**TLC and TLA+ specs**
+
+- [ ] Check a plain `Spec.tla` with its `Spec.cfg`
+- [ ] TLC's options: `-workers`, `-simulate`, `-depth`, `-dfid`, `-dump`, `-dumpTrace`, `-continue`, `-difftrace`, `-inv`, `-seed`, `-maxSetSize`, `-lncheck`, `-postCondition` and the rest
+- [ ] `--frame`: print the outline of the generated TLA+ (variables, actions, invariants)
+- [ ] Check several files in one run
+
+**Proofs and API**
+
+- [ ] Prove TLA+ modules with TLAPM (`tla-py tlapm Module.tla`)
+- [ ] Python API: `compile`, `check`, `prove`, `parse_module`, `parse_config`, `format_value`
+
+**Python semantics** (TLA-ts models all of ECMAScript; the Python equivalent)
+
+- [ ] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
+- [ ] Lists, dicts and sets shared between objects, changed in place
+- [ ] Slices, string indexing and ordering, iterating sets, floats
+- [ ] `async for`, `await` inside `finally`, `super()`
+
+**Beyond TLA-ts**
+
+- [x] `async def`: every `await` is a point where another call runs (TLA-ts skips async functions)
+- [x] Real application code against Redis and database stand-ins, with injected I/O failures, logical time and trace replay
+- [x] Every verdict cross-checked against running the real Python
+
+Out of scope: a browser playground (TLA-ts runs in the browser; tla-py needs a Java runtime for TLC).
+
 ## Values each type gets
 
 | Type | Values |

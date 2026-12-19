@@ -1,4 +1,4 @@
-"""Releasing the claim on failure: the retry claims again, so the tool call runs whatever fault is injected."""
+"""Releasing the claim on failure still loses the call: a retry that checked the claim first gives up."""
 
 import fakeredis
 

@@ -212,5 +212,11 @@ def test_real_code_fault_strands_the_claim_so_the_call_never_runs():
     assert any("injected" in step.label for step in result.trace)
 
 
-def test_real_code_releasing_the_claim_lets_the_retry_run_it():
-    assert _check_real_code("dispatch_releasing_eventually_runs", max_faults=1).outcome is Outcome.PASSED
+def test_real_code_releasing_the_claim_still_loses_the_call_to_a_retry_that_checked_first():
+    result = _check_real_code("dispatch_releasing_eventually_runs", max_faults=1)
+    assert result.outcome is Outcome.TEMPORAL
+    assert result.lasso is not None
+    assert lasso_differences(result.graph, "runs", result.lasso) == ""
+    labels = [step.label for step in result.trace]
+    retry_gives_up = labels.index("I/O answers [task 2]: redis SET dispatch:c1:t1 1 NX EX 600 -> None")
+    assert retry_gives_up < labels.index("I/O answers [task 1]: redis DEL dispatch:c1:t1 -> 1")

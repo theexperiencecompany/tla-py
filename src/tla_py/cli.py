@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
+from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.replay import ScheduleError, replay
@@ -135,6 +136,7 @@ UNCHECKABLE = (
     UnkeyableValueError,
     ReplayDivergedError,
     EnvironmentDeclarationError,
+    UnsupportedValueError,
 )
 
 

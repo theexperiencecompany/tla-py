@@ -18,6 +18,7 @@ from tests.fuzz.generate import generate, generate_async, generate_objects
 from tests.fuzz.generate_env import generate_env
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
+from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import run_tlc
@@ -65,7 +66,7 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
     """Run both engines; code both refuse is "refused", code only one refuses is a finding."""
     try:
         direct = check(model, **SETTINGS)
-    except (SharedStateError, UnschedulableAwaitError) as error:
+    except (SharedStateError, UnschedulableAwaitError, UnsupportedValueError) as error:
         direct = error
     try:
         spec = translate(model, **SETTINGS)

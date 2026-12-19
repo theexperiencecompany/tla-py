@@ -32,6 +32,7 @@ from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Model
 from tla_py.objects import HEAP, Classes, Decoder, instances
+from tla_py.toplevel import live_definitions
 from tla_py.translate_objects import FACTORY_SENTINEL, AttributeRoot, ObjectTranslation, attribute_safety
 from tla_py.walrus import has_walrus, hoist
 
@@ -162,9 +163,10 @@ class _Translator(ObjectTranslation, LibraryCalls):
     def __init__(self, model: Model, classes: Classes | None = None) -> None:
         self.model = model
         self.tree = ast.parse(model.path.read_text(), filename=str(model.path))
+        self.statements = live_definitions(self.tree, model.module)
         self.state = list(model.state_names)
         self.function_nodes = {
-            node.name: node for node in self.tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            node.name: node for node in self.statements if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
         }
         self.exceptions = dict(BUILTIN_EXCEPTIONS)
         self._collect_exception_classes()
@@ -400,7 +402,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
     def _unset_hints(self) -> dict[str, object]:
         names = {
             statement.target.id
-            for statement in self.tree.body
+            for statement in self.statements
             if isinstance(statement, ast.AnnAssign)
             and statement.value is None
             and isinstance(statement.target, ast.Name)
@@ -580,7 +582,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
     # --------------------------------------------------------------- functions
 
     def _collect_exception_classes(self) -> None:
-        for node in self.tree.body:
+        for node in self.statements:
             if not isinstance(node, ast.ClassDef):
                 continue
             bases = [base.id for base in node.bases if isinstance(base, ast.Name)]

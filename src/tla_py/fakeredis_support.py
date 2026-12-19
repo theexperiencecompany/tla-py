@@ -39,12 +39,15 @@ class RedisServerState:
     server: FakeServer
     clients: list[redis.asyncio.Redis] = field(default_factory=list)
     initial: dict[int, dict[bytes, object]] = field(default_factory=dict)
+    # The Lua scripts SCRIPT LOAD (or a registered script's first run) cached: EVALSHA behaves by them.
+    initial_scripts: dict[str, object] = field(default_factory=dict)
 
     # Only what every supported fakeredis has: server.dbs, a database's _dict of items (each with a value and
     # an expireat) and its _watches. Newer releases also index expiries in _expiry_heap, rebuilt on restore.
 
     def capture(self) -> None:
         self.initial = {index: copy.deepcopy(database._dict) for index, database in self.server.dbs.items()}
+        self.initial_scripts = dict(self._scripts())
 
     def restore(self) -> None:
         for index in list(self.server.dbs):
@@ -59,6 +62,9 @@ class RedisServerState:
             if isinstance(heap, list):
                 heap[:] = [(item.expireat, key) for key, item in database._dict.items() if item.expireat is not None]
                 heapq.heapify(heap)
+        scripts = self._scripts()
+        scripts.clear()
+        scripts.update(self.initial_scripts)
         for client in self.clients:
             # Connections from a discarded replay may hold WATCHes or a half-read reply.
             client.connection_pool.reset()
@@ -75,12 +81,17 @@ class RedisServerState:
             for index, database in sorted(self.server.dbs.items())
         ]
 
+    def _scripts(self) -> dict[str, object]:
+        scripts = getattr(self.server, "script_cache", None)
+        return scripts if isinstance(scripts, dict) else {}
+
     def key(self) -> object:
-        return tuple(
+        contents = tuple(
             (index, tuple((key, _value_key(item.value), item.expireat) for key, item in items))
             for index, items in self._live()
             if items
         )
+        return (contents, tuple(sorted(self._scripts()))) if self._scripts() else contents
 
     def show(self) -> object:
         from tla_py.realcode import clock

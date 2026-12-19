@@ -483,6 +483,10 @@ class Environment:
 
 
 def _declaring_environment(depth: int) -> Environment:
+    if _current is not None:
+        # Inside a checked step the declaration would run again on every replay, adding a stand-in each time.
+        name = sys._getframe(depth - 1).f_code.co_name
+        raise EnvironmentDeclarationError(f"tla_py.{name}(...) belongs at module level, not inside an action")
     caller = sys._getframe(depth).f_globals
     found = caller.get(ENVIRONMENT_ATTRIBUTE)
     if found is None:
@@ -688,6 +692,8 @@ class Clock:
     def __init__(self) -> None:
         self._now = CLOCK_EPOCH
         self._real_time = time.time
+        self._binding_modules = -1
+        self._cached_bindings: list[tuple[dict[str, object], str, object]] = []
 
     def now(self) -> float:
         return self._now
@@ -708,21 +714,55 @@ class Clock:
 
     @contextmanager
     def applied(self) -> Iterator[None]:
-        """Make time.time() and time.time_ns() read the logical clock."""
+        """Make time.time(), time.monotonic(), time.perf_counter() and their _ns forms read the logical clock,
+        under every name a module bound them to (from time import time binds its own)."""
         if time.time is not self._real_time:
             yield
             return
-        time.time = self.time  # type: ignore[assignment]
-        time.time_ns = self._time_ns  # type: ignore[assignment]
+        replacements = self._replacements()
+        bindings = self._bindings(replacements)
+        for namespace, attribute, real in bindings:
+            namespace[attribute] = replacements[id(real)]
         try:
             yield
         finally:
-            time.time = self._real_time
-            time.time_ns = _REAL_TIME_NS
+            for namespace, attribute, real in bindings:
+                namespace[attribute] = real
+
+    def _replacements(self) -> dict[int, Callable[[], float | int]]:
+        """The logical stand-in for each real clock function, by its id."""
+        logical = {
+            _REAL_CLOCKS[0]: self.time,
+            _REAL_CLOCKS[1]: self._time_ns,
+            _REAL_CLOCKS[2]: self.elapsed,
+            _REAL_CLOCKS[3]: self._elapsed_ns,
+            _REAL_CLOCKS[4]: self.elapsed,
+            _REAL_CLOCKS[5]: self._elapsed_ns,
+        }
+        return {id(real): fake for real, fake in logical.items()}
+
+    def _bindings(self, replacements: dict[int, object]) -> list[tuple[dict[str, object], str, object]]:
+        """Every module attribute that holds a real clock function, found again only when modules were added."""
+        if self._binding_modules != len(sys.modules):
+            found = []
+            for module in list(sys.modules.values()):
+                namespace = getattr(module, "__dict__", None)
+                if isinstance(namespace, dict):
+                    found += [
+                        (namespace, name, value) for name, value in list(namespace.items()) if id(value) in replacements
+                    ]
+            self._cached_bindings = found
+            self._binding_modules = len(sys.modules)
+        return self._cached_bindings
+
+    def _elapsed_ns(self) -> int:
+        return math.floor(self.elapsed() * 1_000_000_000)
 
     def _time_ns(self) -> int:
         return math.floor(self._now * 1_000_000_000)
 
 
 _REAL_TIME_NS = time.time_ns
+# The real clock functions, read once: every one a module may have bound under its own name.
+_REAL_CLOCKS = (time.time, time.time_ns, time.monotonic, time.monotonic_ns, time.perf_counter, time.perf_counter_ns)
 clock = Clock()

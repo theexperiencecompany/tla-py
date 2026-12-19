@@ -25,6 +25,7 @@ from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.library import string_literal
+from tla_py.toplevel import live_definitions, module_statements
 
 HEAP = "tlapy_heap"
 HEAP_FIELD = f"g_{HEAP}"
@@ -88,7 +89,9 @@ class Classes:
         self.by_class: dict[type, ClassInfo] = {}
         self.enums: dict[str, type] = {}
         nodes = {
-            node.name: node for node in tree.body if isinstance(node, ast.ClassDef) and node.name not in exceptions
+            node.name: node
+            for node in live_definitions(tree, module)
+            if isinstance(node, ast.ClassDef) and node.name not in exceptions
         }
         for name, node in nodes.items():
             cls = getattr(module, name, None)
@@ -176,7 +179,10 @@ class Classes:
             tree = ast.parse(inspect.getsource(self.module))
         except (OSError, TypeError):
             return None
-        return next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls.__name__), None)
+        return next(
+            (node for node in module_statements(tree) if isinstance(node, ast.ClassDef) and node.name == cls.__name__),
+            None,
+        )
 
     def _field_names(self, tree: ast.Module) -> tuple[str, ...]:
         names: set[str] = set()

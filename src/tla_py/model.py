@@ -10,11 +10,12 @@ import sys
 import types
 import typing
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from tla_py.domains import UnlistableTypeError, list_values
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.properties import DeclarationError, Declarations, read_declarations
 from tla_py.realcode import environment_of
 
 MAX_ARGUMENT_LISTS = 1_000_000
@@ -78,6 +79,7 @@ class Model:
     untracked: tuple[tuple[str, str], ...]
     raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
+    declarations: Declarations = field(default_factory=Declarations)
 
     @property
     def is_async(self) -> bool:
@@ -117,11 +119,17 @@ def load_model(path: Path) -> Model:
     writes = _writes(function_nodes, frozenset(state_names))
     written = frozenset(name for names in writes.values() for name in names)
 
+    try:
+        declarations = read_declarations(module, function_nodes, writes)
+    except DeclarationError as error:
+        raise ModelError(str(error)) from error
     exported = getattr(module, "__all__", None) or [name for name in function_nodes if not name.startswith("_")]
     actions: list[Action] = []
     properties: list[Property] = []
     skipped: list[tuple[str, str]] = []
     for name in exported:
+        if name in declarations.names:
+            continue
         function = getattr(module, name)
         if not inspect.isfunction(function):
             skipped.append((name, "it is not a plain function"))
@@ -140,6 +148,10 @@ def load_model(path: Path) -> Model:
             parameter.name for parameter in parameters.values() if parameter.kind is inspect.Parameter.KEYWORD_ONLY
         )
         actions.append(Action(name, function, argument_lists, keyword_names, is_async))
+    action_names = {action.name for action in actions}
+    for name in declarations.fairness:
+        if name not in action_names:
+            raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
     base = {name: copy.deepcopy(getattr(module, name)) for name in state_names if name not in unset_hints}
     unset_values = [list_values(hint) for hint in unset_hints.values()]
@@ -165,6 +177,7 @@ def load_model(path: Path) -> Model:
         untracked=tuple(untracked.items()),
         raise_lines=raise_lines,
         writes=writes,
+        declarations=declarations,
     )
 
 

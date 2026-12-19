@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from tla_py.fingerprint import fingerprint
+from tla_py.liveness import Tracker
 from tla_py.model import Model, State
 from tla_py.realcode import MAX_CALLS_ATTRIBUTE, environment_of
 from tla_py.tasks import check_async
@@ -50,7 +51,10 @@ def check(
             max_faults=max_faults,
             max_clock_steps=max_clock_steps,
         )
+    tracker = Tracker(model)
     seen: dict[object, _Node] = {}
+    # States a constraint excludes: their invariants held, and the search goes no further from them.
+    outside: set[object] = set()
     queue: deque[object] = deque()
     stepped: set[str] = set()
     generated = 0
@@ -60,17 +64,23 @@ def check(
         depth = max((node.depth for node in seen.values()), default=0)
         return Result(outcome, message, trace or [], generated, len(seen), depth, len(queue), silent)
 
-    def trace_to(key: object) -> list[Step]:
-        steps = []
-        current: object = key
+    def trace_from(node: _Node) -> list[Step]:
+        steps = [Step(node.label, node.state)]
+        current: object = node.parent
         while current is not None:
-            node = seen[current]
-            steps.append(Step(node.label, node.state))
-            current = node.parent
+            parent = seen[current]
+            steps.append(Step(parent.label, parent.state))
+            current = parent.parent
         return steps[::-1]
 
-    def add(key: object, node: _Node) -> Result | None:
-        seen[key] = node
+    def admit(key: object, node: _Node) -> Result | None:
+        """Check a new state's invariants; search on from it when every constraint holds, as TLC does."""
+        is_inside = True
+        if tracker.declarations.constraints:
+            model.restore(node.state)
+            is_inside = tracker.in_model()
+        if is_inside:
+            seen[key] = node
         failure = evaluate_properties(
             model,
             key,
@@ -79,14 +89,20 @@ def check(
             is_strict_throws=is_strict_throws,
         )
         if failure:
-            return finish(failure[0], failure[1], trace_to(key))
+            return finish(failure[0], failure[1], trace_from(node))
+        if not is_inside:
+            outside.add(key)
+            return None
+        if tracker.graph is not None:
+            model.restore(node.state)
+            tracker.record_state(key, is_initial=node.parent is None)
         queue.append(key)
         return None
 
     for state in model.initial_states:
         generated += 1
         key = fingerprint(state)
-        if key not in seen and (failed := add(key, _Node(None, INITIAL_LABEL, state, 1))):
+        if key not in seen and key not in outside and (failed := admit(key, _Node(None, INITIAL_LABEL, state, 1))):
             return failed
 
     while queue:
@@ -102,7 +118,7 @@ def check(
                 except Exception as error:
                     if is_strict_throws or not is_user_throw(error, model):
                         return finish(
-                            Outcome.EXCEPTION, describe_error(error, model), [*trace_to(key), Step(label, {})]
+                            Outcome.EXCEPTION, describe_error(error, model), [*trace_from(node), Step(label, {})]
                         )
                     continue
                 after = model.snapshot()
@@ -112,14 +128,42 @@ def check(
                     continue
                 has_successor = True
                 stepped.add(action.name)
-                if after_key in seen:
-                    continue
-                if failed := add(after_key, _Node(key, label, after, node.depth + 1)):
-                    return failed
-                if len(seen) >= max_states:
-                    return finish(
-                        Outcome.BOUND, f"Stopped after {max_states:,} distinct states; the search is incomplete."
-                    )
+                if after_key not in seen and after_key not in outside:
+                    if failed := admit(after_key, _Node(key, label, after, node.depth + 1)):
+                        return failed
+                    if len(seen) >= max_states:
+                        return finish(
+                            Outcome.BOUND, f"Stopped after {max_states:,} distinct states; the search is incomplete."
+                        )
+                if tracker.checks_steps:
+                    model.restore(after)
+                    broken = tracker.step_rule_failure(node.state, lambda: fingerprint(model.snapshot()), after_key)
+                    if broken is not None:
+                        result = finish(Outcome.STEP_RULE, broken[1], [*trace_from(node), Step(label, after)])
+                        result.property_name = broken[0]
+                        return result
+                tracker.record_step(
+                    key,
+                    after_key,
+                    unit=tracker.unit("call", action.name, arguments),
+                    label=label,
+                    transition=None,
+                    is_kept=after_key in seen,
+                )
         if should_check_deadlock and not has_successor:
-            return finish(Outcome.DEADLOCK, "Deadlock reached.", trace_to(key))
-    return finish(Outcome.PASSED)
+            return finish(Outcome.DEADLOCK, "Deadlock reached.", trace_from(node))
+    found = tracker.find_violation()
+    if found is not None:
+        temporal, path, back_to = found
+        result = finish(
+            Outcome.TEMPORAL,
+            f"Temporal property {temporal.name} was violated.",
+            tracker.lasso_steps(path, back_to, lambda found_key: seen[found_key].state),
+        )
+        result.lasso = tracker.lasso(path, back_to)
+        result.property_name = temporal.name
+        result.graph = tracker.graph
+        return result
+    result = finish(Outcome.PASSED)
+    result.graph = tracker.graph
+    return result

@@ -154,6 +154,82 @@ Replay it: tla-py model.py --replay 'init 0; start deliver 0; settle 1 !2; resum
 - Every trace ends with its schedule. `--replay SCHEDULE` runs exactly that behaviour against the real code, faults included, and evaluates the invariants after each step; `tla_py.replay.replay(model, schedule)` does the same from a regression test.
 - The checker replays the code from the initial state for every step it explores, so code under check must be deterministic given the schedule. When a replay reaches a different state than the recorded one (state in another module that isn't declared, randomness, the real clock), the check stops and says so. A task holding an object tla-py can't compare across an await stops the check with the local's name and line.
 
+## Properties: rules about steps and about the future
+
+An invariant says a bad state is never reached. Decorators state the rest of what TLA+ and TLA-ts check:
+
+```python
+# job.py: a job starts, then finishes
+from typing import Literal
+
+import tla_py as tla
+
+status: Literal["queued", "running", "done"] = "queued"
+
+
+@tla.fair
+def start() -> None:
+    global status
+    if status != "queued":
+        return
+    status = "running"
+
+
+@tla.fair
+def finish() -> None:
+    global status
+    if status != "running":
+        return
+    status = "done"
+
+
+@tla.eventually
+def finishes() -> bool:
+    return status == "done"
+
+
+def _is_done() -> bool:
+    return status == "done"
+
+
+@tla.leads_to(_is_done)
+def is_running() -> bool:
+    return status == "running"
+```
+
+| Decorator | Meaning |
+| --- | --- |
+| `@tla.always` | The function returns `True` for every step. It takes one parameter, the state before the step (`before.status`), and reads the state after from the module |
+| `@tla.eventually` | The function returns `True` at some point of every behaviour |
+| `@tla.always_eventually` | It returns `True` again and again, forever |
+| `@tla.eventually_always` | From some point on, it returns `True` forever |
+| `@tla.leads_to(other)` | Whenever it returns `True`, `other` returns `True` then or later. `other` can be a private helper |
+| `@tla.fair`, `@tla.strong_fair` | On an action: behaviours that neglect it are ruled out |
+| `@tla.constraint` | The search goes no further from a state where it doesn't return `True` |
+
+Take the job above without the two `@tla.fair`, and `finishes` fails:
+
+```text
+$ tla-py job.py
+Error: Temporal property finishes was violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+  status = 'queued'
+State 2: <start()>
+  status = 'running'
+State 3: Stuttering
+```
+
+- A behaviour may stop: `Stuttering` means the state stays the same forever, because nothing in the file says `finish` is ever called. A liveness property fails when the model can stall, until its actions are fair.
+- `@tla.fair` (weak fairness, TLA+'s `WF`) rules out a behaviour where the action could change state from some point on, without a break, and is never called. `@tla.strong_fair` (`SF`) also rules out one where the action can change state again and again, with breaks, and is never called: a `send` that only works while a flapping server is up needs it. Fairness holds per argument list, as TLA-ts's does: `@tla.fair` on `send(to)` makes each `send(to)` fair.
+- On an `async def`, fairness covers starting it with each argument list and each of its tasks in flight: a fair task that can run is eventually resumed. On real application code it also covers the I/O its tasks wait on being answered; logical time passing is never fair.
+- `Back to state N` ends a counterexample that loops: the behaviour repeats states N to the last forever.
+- Properties and constraints are zero-argument functions that read state and return a bool; a property holds where the function returns `True`, and an error the model raises itself counts as not holding. An interpreter error in one fails the check, as in an invariant. An `@tla.always` function that raises breaks its rule on that step.
+- A constraint cuts the search the way TLC's `CONSTRAINT` does: a state it rejects is still checked against the invariants (and the step into it against `@tla.always` rules), but not counted and not explored. A bug that needs a longer run is outside the search.
+- An `@tla.always` property is a safety rule, checked on every step during the search, so its trace is a shortest one. The liveness properties are checked once the whole state graph is built.
+
+How it is checked: the translation states each property for TLC (`PROPERTY`, `<>`, `[]<>`, `<>[]`, `~>`, `[][A]_vars`), the fairness as `WF_vars`/`SF_vars` conjuncts of `Spec`, and each constraint as a `CONSTRAINT`, and TLC checks liveness on the whole state graph (`-lncheck final`). The Python search builds the same state graph and looks for a fair loop that violates the property: it splits the states the property allows into strongly connected components, keeps a component when one loop through all of it is fair (an edge takes each fair action, or a state disables it), drops the states that enable a neglected strongly fair action and splits again, and reports the first fair component in the order TLC's depth-first search finds one, entered at its root. Which lasso a search reports depends on the order it walks the graph, so the cross-check doesn't compare the two lassos with each other: it replays TLC's on the real Python, and checks that each engine's lasso is a real, fair counterexample to the property it names in the Python state graph (`src/tla_py/liveness.py`).
+
 ## Parity with TLA-ts
 
 What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py stands. Ticked items are released; the rest are in progress.
@@ -171,10 +247,10 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 
 **Properties**
 
-- [ ] `always`: a rule over each step (the state before and after)
-- [ ] `eventually`, `always_eventually`, `eventually_always`, `leads_to`
-- [ ] Fairness: `fair`, `strong_fair`
-- [ ] State constraints: stop exploring past states a `constraint` rejects
+- [x] `always`: a rule over each step (the state before and after)
+- [x] `eventually`, `always_eventually`, `eventually_always`, `leads_to`
+- [x] Fairness: `fair`, `strong_fair`
+- [x] State constraints: stop exploring past states a `constraint` rejects
 
 **TLC and TLA+ specs**
 
@@ -235,11 +311,11 @@ Options: `--strict-throws` (fail on errors the model raises itself), `--check-de
 
 TLC runs with one worker, which searches breadth-first, so a trace it prints is a shortest one. A model that takes more than two seconds also gets a second TLC with a worker per idle core (up to 8; set `TLA_PY_WORKERS` to choose the count, `1` to turn it off): its pass ends the run sooner, and anything else is left to the single worker, so the verdict, state count and trace are the same either way.
 
-Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant or check failed.
+Exit codes: 0 pass, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant, check or `@tla.always` rule failed, 13 temporal property violated.
 
 ## Not supported yet
 
-Temporal properties (`eventually`, fairness), task cancellation and timeouts, classes and attribute access, slices, string indexing and ordering, iterating sets, and objects shared between two names (tla-py refuses to translate code that changes a shared object in place).
+Task cancellation and timeouts, classes and attribute access, slices, string indexing and ordering, iterating sets, and objects shared between two names (tla-py refuses to translate code that changes a shared object in place).
 
 ## Development
 

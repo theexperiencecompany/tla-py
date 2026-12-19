@@ -44,7 +44,7 @@ def search_workers() -> int:
     return max(1, min(idle, MAX_WORKERS))
 
 
-def search(java: str, directory: Path) -> tuple[str, dict[str, float]]:
+def search(java: str, directory: Path, options: tuple[str, ...] = ()) -> tuple[str, dict[str, float]]:
     """Run TLC on directory's module; return its output and the seconds each phase took.
 
     One worker searches breadth-first, so its counterexample is a shortest one and its state count
@@ -53,12 +53,12 @@ def search(java: str, directory: Path) -> tuple[str, dict[str, float]]:
     single worker's. The parallel run starts only once the single one has run RACE_AFTER_SECONDS.
     """
     workers = search_workers()
-    single = _Run(_command(java, directory, 1))
+    single = _Run(_command(java, directory, 1, options))
     finished: queue.Queue[_Run] = queue.Queue()
     single.notify(finished)
     if workers == 1 or _exits_within(finished, RACE_AFTER_SECONDS):
         return single.wait()
-    parallel = _Run(_command(java, directory, workers))
+    parallel = _Run(_command(java, directory, workers, options))
     parallel.notify(finished)
     first = finished.get()
     if first is parallel and PASSED_LINE in parallel.output():
@@ -76,7 +76,7 @@ def _exits_within(finished: "queue.Queue[_Run]", seconds: float) -> bool:
     return True
 
 
-def _command(java: str, directory: Path, workers: int) -> list[str]:
+def _command(java: str, directory: Path, workers: int, options: tuple[str, ...] = ()) -> list[str]:
     return [
         java,
         "-XX:+UseParallelGC",
@@ -89,6 +89,7 @@ def _command(java: str, directory: Path, workers: int) -> list[str]:
         "-noGenerateSpecTE",
         "-metadir",
         str(directory / f"states-{workers}"),
+        *options,
         str(directory / f"{MODULE_NAME}.tla"),
     ]
 

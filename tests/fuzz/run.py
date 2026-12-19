@@ -1,7 +1,9 @@
 """Check random models with TLC and with Python; every disagreement is a tla-py bug.
 
-Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env]
+Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|props|props-async]
 With async, the models' actions are async functions and up to two tasks are in flight.
+With props (props-async), sync (async) models also declare liveness properties, an always rule,
+fair actions and constraints; a liveness verdict's detail line names both lassos' lengths and shapes.
 With env, each model does I/O through a declared stand-in with faults on; the direct engine's verdict on
 it must match its desugared twin's, and the twin is cross-checked against TLC as an async model is.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
@@ -15,13 +17,14 @@ from pathlib import Path
 
 from tests.fuzz.generate import generate, generate_async
 from tests.fuzz.generate_env import generate_env
+from tests.fuzz.generate_properties import generate_with_properties
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import run_tlc
 from tla_py.translate import TranslationError, translate
-from tla_py.verdict import Outcome
+from tla_py.verdict import Outcome, Result
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
@@ -29,7 +32,12 @@ SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_stat
 def main() -> None:
     start, count, output = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
     mode = sys.argv[4] if len(sys.argv) > 4 else ""
-    make = generate_async if mode == "async" else generate
+    makers = {
+        "async": generate_async,
+        "props": generate_with_properties,
+        "props-async": lambda seed: generate_with_properties(seed, is_async=True),
+    }
+    make = makers.get(mode, generate)
     output.mkdir(parents=True, exist_ok=True)
     with (output / "results.tsv").open("a") as results:
         for seed in range(start, start + count):
@@ -78,7 +86,16 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
         return f"REFUSED-{side.upper()}-ONLY", f"{type(refused).__name__}: {refused}"[:200]
     tlc = run_tlc(model, spec, is_strict_throws=False, workdir=work, max_tasks=2).result
     differences = find_differences(direct, tlc)
-    return ("DISAGREE" if differences else "agree"), "; ".join(differences) or f"{direct.outcome} {direct.distinct}"
+    detail = f"{direct.outcome} {direct.distinct}"
+    if direct.outcome is Outcome.TEMPORAL and tlc.outcome is Outcome.TEMPORAL:
+        detail += f" lasso python {_lasso_shape(direct)} tlc {_lasso_shape(tlc)}"
+    return ("DISAGREE" if differences else "agree"), "; ".join(differences) or detail
+
+
+def _lasso_shape(result: Result) -> str:
+    """A lasso's property, length and loop: back to state N, or stuttering."""
+    back_to = result.lasso.back_to if result.lasso is not None else None
+    return f"{result.property_name}:{len(result.trace)}:{'stutter' if back_to is None else back_to}"
 
 
 def _compare_env(model: Model, twin: Model, work: Path) -> tuple[str, str]:

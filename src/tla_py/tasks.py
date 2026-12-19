@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.liveness import Tracker, Unit
 from tla_py.model import Action, Model, State
 from tla_py.realcode import (
     CLOCK_EPOCH,
@@ -704,6 +705,11 @@ class _Search:
     queue: deque[object] = field(default_factory=deque)
     stepped: set[str] = field(default_factory=set)
     generated: int = 0
+    tracker: Tracker = field(init=False)
+    outside: set[object] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.tracker = Tracker(self.model)
 
     def replay(self, node: _Node, extra: tuple[Transition, ...] = ()) -> Run:
         return Run.replay(
@@ -729,31 +735,37 @@ class _Search:
             )
         return run
 
-    def finish(self, outcome: Outcome, message: str = "", trace: list[Step] | None = None, at: object = None) -> Result:
+    def finish(
+        self, outcome: Outcome, message: str = "", trace: list[Step] | None = None, at: _Node | None = None
+    ) -> Result:
         silent = tuple(action.name for action in self.model.actions if action.name not in self.stepped)
         depth = max((node.depth for node in self.seen.values()), default=0)
-        replay = ""
-        if at is not None:
-            node = self.seen[at]
-            replay = format_schedule(node.initial, node.schedule)
+        replay = format_schedule(at.initial, at.schedule) if at is not None else ""
         return Result(
             outcome, message, trace or [], self.generated, len(self.seen), depth, len(self.queue), silent, replay
         )
 
-    def trace_to(self, key: object) -> list[Step]:
-        steps = []
-        current: object = key
+    def trace_from(self, node: _Node) -> list[Step]:
+        steps = [Step(node.label, node.state)]
+        current: object = node.parent
         while current is not None:
-            node = self.seen[current]
-            steps.append(Step(node.label, node.state))
-            current = node.parent
+            parent = self.seen[current]
+            steps.append(Step(parent.label, parent.state))
+            current = parent.parent
         return steps[::-1]
 
     def add(self, key: object, node: _Node, run: Run) -> Result | None:
-        self.seen[key] = node
+        """Check a new state's invariants; search on from it when every constraint holds, as TLC does."""
+        is_inside = self.tracker.in_model() if self.tracker.declarations.constraints else True
+        if is_inside:
+            self.seen[key] = node
         failure = evaluate_properties(self.model, key, run.key, lambda: None, is_strict_throws=self.is_strict_throws)
         if failure:
-            return self.finish(failure[0], failure[1], self.trace_to(key), at=key)
+            return self.finish(failure[0], failure[1], self.trace_from(node), at=node)
+        if not is_inside:
+            self.outside.add(key)
+            return None
+        self.tracker.record_state(key, is_initial=node.parent is None)
         self.queue.append(key)
         return None
 
@@ -819,7 +831,7 @@ def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) ->
         try:
             search.generated += 1
             key = run.key()
-            if key not in search.seen:
+            if key not in search.seen and key not in search.outside:
                 node = _Node(None, INITIAL_LABEL, run.globals(), 1, index, ())
                 if failed := search.add(key, node, run):
                     return failed
@@ -838,7 +850,7 @@ def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) ->
                 try:
                     if isinstance(outcome, Failed):
                         message = describe_error(outcome.error, model)
-                        trace = [*search.trace_to(key), Step(label + run.step_note(), {})]
+                        trace = [*search.trace_from(node), Step(label + run.step_note(), {})]
                         result = search.finish(Outcome.EXCEPTION, message, trace)
                         result.replay = format_schedule(node.initial, (*node.schedule, transition))
                         return result
@@ -851,8 +863,6 @@ def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) ->
                         continue
                     has_successor = True
                     search.stepped.add(action_name)
-                    if after_key in search.seen:
-                        continue
                     child = _Node(
                         key,
                         label + run.step_note(),
@@ -861,17 +871,70 @@ def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) ->
                         node.initial,
                         (*node.schedule, transition),
                     )
-                    if failed := search.add(after_key, child, run):
-                        return failed
-                    if len(search.seen) >= max_states:
-                        return search.finish(
-                            Outcome.BOUND, f"Stopped after {max_states:,} distinct states; the search is incomplete."
-                        )
+                    if after_key not in search.seen and after_key not in search.outside:
+                        if failed := search.add(after_key, child, run):
+                            return failed
+                        if len(search.seen) >= max_states:
+                            return search.finish(
+                                Outcome.BOUND,
+                                f"Stopped after {max_states:,} distinct states; the search is incomplete.",
+                            )
+                    tracker = search.tracker
+                    if tracker.checks_steps:
+                        broken = tracker.step_rule_failure(node.state, run.key, after_key)
+                        if broken is not None:
+                            result = search.finish(
+                                Outcome.STEP_RULE, broken[1], [*search.trace_from(node), Step(child.label, child.state)]
+                            )
+                            result.property_name = broken[0]
+                            result.replay = format_schedule(child.initial, child.schedule)
+                            return result
+                    tracker.record_step(
+                        key,
+                        after_key,
+                        unit=_fair_unit(tracker, base, action_name),
+                        label=child.label,
+                        transition=transition,
+                        is_kept=after_key in search.seen,
+                    )
                 finally:
                     run.close()
         if should_check_deadlock and not has_successor:
-            return search.finish(Outcome.DEADLOCK, "Deadlock reached.", search.trace_to(key), at=key)
-    return search.finish(Outcome.PASSED)
+            return search.finish(Outcome.DEADLOCK, "Deadlock reached.", search.trace_from(node), at=node)
+    return _liveness(search)
+
+
+def _fair_unit(tracker: Tracker, transition: Transition, action_name: str) -> Unit | None:
+    """The fair action a transition takes, as the TLA+ translation quantifies its fairness."""
+    match transition:
+        case Call(action=action, arguments=arguments):
+            return tracker.unit("call", action.name, arguments)
+        case Start(action=action, arguments=arguments):
+            return tracker.unit("start", action.name, arguments)
+        case Resume(slot=slot):
+            return tracker.unit("resume", action_name, slot)
+        case Settle(slot=slot):
+            return tracker.unit("settle", action_name, slot)
+    return None
+
+
+def _liveness(search: _Search) -> Result:
+    """After the whole state graph is built: the first liveness property a fair behaviour violates."""
+    tracker = search.tracker
+    found = tracker.find_violation()
+    if found is None:
+        result = search.finish(Outcome.PASSED)
+        result.graph = tracker.graph
+        return result
+    temporal, path, back_to = found
+    trace = tracker.lasso_steps(path, back_to, lambda key: search.seen[key].state)
+    result = search.finish(Outcome.TEMPORAL, f"Temporal property {temporal.name} was violated.", trace)
+    result.lasso = tracker.lasso(path, back_to)
+    result.property_name = temporal.name
+    result.graph = tracker.graph
+    start = search.seen[path[0]]
+    result.replay = format_schedule(start.initial, tuple(tracker.transitions(path, back_to)))  # type: ignore[arg-type]
+    return result
 
 
 SCHEDULE_SEPARATOR = "; "

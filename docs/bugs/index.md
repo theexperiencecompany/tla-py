@@ -1,5 +1,10 @@
 # Bugs
 
+- [cpython](robotparser-encoded-slash.md): urllib.robotparser decodes percent-encoded slashes when normalizing paths.
+- [cpython](robotparser-url-fragment.md): urllib.robotparser matches robots rules against URL fragments.
+- [python-multipart](python-multipart-strict-final-field.md): python-multipart's strict querystring parser accepts a final field with no equals sign.
+- [requests](requests-urldefragauth-schemeless.md): requests.utils.urldefragauth corrupts a schemeless host:port URL.
+- [requests](requests-cidr-zero-mask.md): requests.utils.is_valid_cidr rejects the valid /0 network mask.
 - [furl](furl-invalid-host-chars.md): furl accepts spaces and backslashes in hostnames without raising.
 - [furl](furl-empty-port.md): furl rejects an empty port even though RFC 3986 allows it.
 - [cpython](email-utils-trailing-comma.md): email.utils.getaddresses drops an address when a strict header has a trailing comma.

@@ -23,3 +23,13 @@ def step(key: Literal["x", "y"]) -> None:
 
 def invariant() -> bool:
     return count != -1 and count < 3
+
+
+def reraise(key: Literal["x", "y"]) -> None:
+    global count
+    try:
+        count = {"x": 2}[key]
+    except KeyError as error:
+        raise ValueError("no such key") from error
+    if count == 2:
+        raise RuntimeError("two") from None

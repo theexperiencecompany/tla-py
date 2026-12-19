@@ -13,6 +13,7 @@ count = 0
 
 def call(outcome: Literal["ok", "failed"], amount: Literal[-1, 0, 2]) -> None:
     global count
+    CALLS.labels(outcome)
     CALLS.labels(outcome).inc()
     CALLS.labels(outcome=outcome).inc(amount)
     PLAIN.inc()

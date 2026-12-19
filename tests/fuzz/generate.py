@@ -109,6 +109,12 @@ LIBRARY_STATEMENTS = [
     "n = (n ^ v) | (v & 1)",
     "n = len(json.dumps(table, sort_keys=True)) % 4",
     "items = [len(line) for line in (text + '\\n' + k).splitlines()][:3]",
+    "text = re.sub('a+', 'b' if v else '', text)",
+    "n = len(re.findall('[ab]', text)) % 4",
+    "if m := re.search('(a)(b)?', text + k):\n    text = m.group(1) + (m.group(2) or '')",
+    "flag = WORD.fullmatch(text) is not None",
+    "n = (datetime(2026, 1, 1 + v) - START).days + (START + timedelta(hours=n)).hour % 2",
+    "text = (START + timedelta(days=n)).strftime('%d')[-1:]",
 ]
 
 STATEMENTS = BASE_STATEMENTS + LIBRARY_STATEMENTS
@@ -134,7 +140,12 @@ def generate(seed: int) -> str:
     rng = random.Random(seed)
     lines = [
         "import json",
+        "import re",
+        "from datetime import datetime, timedelta",
         "from typing import Literal",
+        "",
+        "WORD = re.compile('[a-z]+')",
+        "START = datetime(2026, 1, 1)",
         "",
         "Key = Literal['a', 'b']",
         "",

@@ -182,7 +182,30 @@ CASES += ["datetime.datetime(2026, 2, 29)", "datetime.datetime(0, 1, 1)", "datet
 CASES += ["datetime.datetime(2026, 1, 1, 24)", "datetime.datetime('2026', 1, 1)", "timedelta(days='1')"]
 CASES += ["timedelta(days=1) // 0", "timedelta(days=10**9)", "datetime.datetime(9999, 12, 31) + timedelta(days=1)"]
 CASES += ["datetime.datetime(2026, 1, 1, tzinfo=1)", "str(timezone.utc)", "repr(UTC)", "timedelta(days=1) * 1.5"]
+
+
+PATTERNS = [r"a+b", r"(\w+)@(\w+)\.com", r"^\s*(\d+)-(\d+)?$", r"(?i)HELLO|wor(ld)?", r"[^,]+", r"(?P<k>\w)=(?P<v>\d*)"]
+PATTERNS += [r"a.c", r"x*?y", r"\bis\b", r"(a|ab)(c|bcd)(d*)", r"[A-Z][a-z]{1,3}", r"\$\d+(\.\d\d)?"]
+SUBJECTS = ["aab ab b", "me@site.com, you@x.com", " 12-34", "hello World", "a,b,,c", "k=1 j= m=22"]
+SUBJECTS += ["abc a\nc", "xxy y", "this is it", "abcd", "Hello Wonderful Abcde", "$5 $12.50 $"]
+for pattern in PATTERNS:
+    for subject in SUBJECTS:
+        for how in ("search", "match", "fullmatch"):
+            CASES.append(f"bool(re.{how}({pattern!r}, {subject!r}))")
+        CASES += [f"re.findall({pattern!r}, {subject!r})", f"re.sub({pattern!r}, '<\\\\g<0>>', {subject!r})"]
+        CASES += [f"re.split({pattern!r}, {subject!r})", f"re.sub({pattern!r}, '#', {subject!r}, count=1)"]
+        CASES += [f"re.search({pattern!r}, {subject!r}).group(0)", f"re.search({pattern!r}, {subject!r}).groups()"]
+        CASES += [f"re.search({pattern!r}, {subject!r}).span()", f"re.match({pattern!r}, {subject!r}).group(1)"]
+CASES += [f"re.escape({text!r})" for text in ("a.b*c", "x y\t\n", "#&~-", "plain")]
+CASES += ["re.sub(r'(\\w)(\\w)', r'\\2\\1', 'abcd')", "re.findall(r'(a)(b)?', 'ab a')", "re.search('a', 1)"]
+CASES += ["dict.fromkeys('aba')", "dict.fromkeys([1, True, 2], 0)", "dict.fromkeys([[1]])", "dict.fromkeys(3)"]
 CASES += [
     f"type({value}).__name__" for value in ("1", "True", "'a'", "None", "[1]", "(1,)", "{1: 2}", "{1}", "range(2)")
 ]
 CASES += ["type(ValueError('x')).__qualname__", "type({}.keys()).__name__", "type(frozenset()).__name__"]
+CASES += [
+    "re.sub('a+', 'b' if len('x') else '', 'caab')",
+    "re.sub('a', ''.join(['<', '>']), 'aa', 1)",
+    "re.sub('a', 3 * 'z', 'xa')",
+]
+CASES = list(dict.fromkeys(CASES))

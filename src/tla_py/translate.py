@@ -202,6 +202,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
         self.library_receivers: set[str] = set()
+        self.discarded_call: ast.expr | None = None
         # Calls translated as a stop at run time on every path through them (a library method's code).
         self.run_time_stops: list[str] = []
         self.classes = classes or Classes(model.module, self.tree, _model_values(model), set(self.exceptions))
@@ -907,6 +908,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
             case ast.Expr(value=ast.Constant()):
                 return env
             case ast.Expr(value=value):
+                self.discarded_call = value
                 return self._effect(value, function, env, renames, lambda new_env, _result: new_env)
             case ast.Return(value=None):
                 return f'[{env} EXCEPT !.ctl = "return", !.ret = PyNone]'
@@ -1405,7 +1407,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
 
     def _raise(self, node: ast.Raise, function: _Function, env: str, renames: dict[str, str]) -> str:
         if node.cause is not None:
-            raise TranslationError(f"tla-py can't translate raise ... from (line {node.lineno})")
+            return self._raise_from(node, function, env, renames)
         exc = node.exc
         if exc is None:
             return (
@@ -1435,6 +1437,31 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 lambda message: f'Raise({env}, Exc("{exc.func.id}", ExcText({message}), TRUE))',
             )
         raise TranslationError(f"tla-py can't translate this raise (line {node.lineno})")
+
+    def _raise_from(self, node: ast.Raise, function: _Function, env: str, renames: dict[str, str]) -> str:
+        """raise X from Y: Y only becomes X.__cause__, which nothing translated reads. Y is None, an exception
+        class or the exception an enclosing except clause caught, so evaluating it can't fail or change anything."""
+        cause = node.cause
+        plain = ast.copy_location(ast.Raise(exc=node.exc, cause=None), node)
+        caught = any(
+            isinstance(handler, ast.ExceptHandler)
+            and isinstance(cause, ast.Name)
+            and handler.name == cause.id
+            and any(sub is node for sub in ast.walk(handler))
+            and not any(
+                isinstance(sub, ast.Name) and sub.id == cause.id and isinstance(sub.ctx, ast.Store)
+                for statement in handler.body
+                for sub in ast.walk(statement)
+            )
+            for handler in ast.walk(function.node)
+        )
+        is_class = isinstance(cause, ast.Name) and cause.id in self.exceptions and cause.id not in function.locals
+        if node.exc is None or not (caught or is_class or (isinstance(cause, ast.Constant) and cause.value is None)):
+            raise TranslationError(
+                f"tla-py translates raise X from None, from a class or from the exception being handled "
+                f"(line {node.lineno})"
+            )
+        return self._raise(plain, function, env, renames)
 
     def _assert(
         self, test: ast.expr, message: ast.expr | None, function: _Function, env: str, renames: dict[str, str]

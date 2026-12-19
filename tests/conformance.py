@@ -25,8 +25,10 @@ from tla_py.translate import TranslationError, _Translator, runtime_modules, to_
 
 CHUNK = 400
 # The modules a case may use, imported by the probe module and given to eval alike.
-PROBE_IMPORTS = "import datetime\nimport json\nimport math\nfrom datetime import UTC, timedelta, timezone\n\n\n"
-NAMESPACE = {"datetime": datetime, "json": json, "math": math, "UTC": datetime.UTC}
+PROBE_IMPORTS = (
+    "import datetime\nimport json\nimport math\nimport re\nfrom datetime import UTC, timedelta, timezone\n\n\n"
+)
+NAMESPACE = {"datetime": datetime, "json": json, "math": math, "re": re, "UTC": datetime.UTC}
 NAMESPACE |= {"timedelta": datetime.timedelta, "timezone": datetime.timezone}
 RESULT = re.compile(r'^"(\d+)\|(\w+)\|(.*)"$')
 
@@ -132,6 +134,8 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
                     verdict, detail = "mismatch", f"python {expected(cases[index])[1]} / tla {detail}"
                 outcomes[index] = Outcome(cases[index], verdict, detail)
                 checks.pop(index, None)
+        if "Parsing or semantic analysis failed" in output:
+            raise RuntimeError("the probe module doesn't parse:\n" + "\n".join(output.splitlines()[-20:]))
         if checks:
             # TLC stops at the first case whose evaluation fails: record it and run the rest again.
             failed = next(iter(checks))

@@ -3,7 +3,7 @@ library: tinycss2
 version: 1.5.1
 stars: 194
 downloads: 129891654
-fix: "+21 −12"
+fix: "+11 −12"
 engine: python
 blocked: "tla-py can't translate the method .join (line 10)"
 found_by: idempotent
@@ -57,61 +57,52 @@ The depth of the state graph search is 2. Finished in 0.00s.
 After the fix, the same model checks all 259 distinct states and finds no violation.
 
 ## The fix
-Replace the function-only lookahead with a recursive helper shared by all four block nodes, and skip the closing delimiter whenever the last nested node is the `eof-in-string` parse error. `tinycss2/ast.py`
+Use a recursive helper to detect whether the last nested node is an `eof-in-string` parse error, and write the closing delimiter only when it is not. `tinycss2/ast.py`
 ```diff
 --- a/tinycss2/ast.py
 +++ b/tinycss2/ast.py
-@@ -8,6 +8,19 @@
- from webencodings import ascii_lower
- 
+@@ -10,6 +10,13 @@
  from .serializer import _serialize_to, serialize_identifier, serialize_name
-+
-+
-+def _ends_with_eof_in_string(nodes):
-+    if not nodes:
-+        return False
-+    last = nodes[-1]
-+    if isinstance(last, ParseError):
-+        return last.kind == 'eof-in-string'
-+    if isinstance(last, (ParenthesesBlock, SquareBracketsBlock, CurlyBracketsBlock)):
-+        return _ends_with_eof_in_string(last.content)
-+    if isinstance(last, FunctionBlock):
-+        return _ends_with_eof_in_string(last.arguments)
-+    return False
  
  
++def _open_string(nodes):
++    return bool(nodes) and (
++        (isinstance(nodes[-1], ParseError) and nodes[-1].kind == 'eof-in-string')
++        or _open_string(getattr(nodes[-1], 'content',
++                                getattr(nodes[-1], 'arguments', []))))
++
++
  class Node:
-@@ -601,7 +614,8 @@
+     """Every node type inherits from this class,
+     which is never instantiated directly.
+@@ -601,7 +608,7 @@
      def _serialize_to(self, write):
          write('(')
          _serialize_to(self.content, write)
 -        write(')')
-+        if not _ends_with_eof_in_string(self.content):
-+            write(')')
++        write('' if _open_string(self.content) else ')')
  
  
  class SquareBracketsBlock(Node):
-@@ -630,7 +644,8 @@
+@@ -630,7 +637,7 @@
      def _serialize_to(self, write):
          write('[')
          _serialize_to(self.content, write)
 -        write(']')
-+        if not _ends_with_eof_in_string(self.content):
-+            write(']')
++        write('' if _open_string(self.content) else ']')
  
  
  class CurlyBracketsBlock(Node):
-@@ -659,7 +674,8 @@
+@@ -659,7 +666,7 @@
      def _serialize_to(self, write):
          write('{')
          _serialize_to(self.content, write)
 -        write('}')
-+        if not _ends_with_eof_in_string(self.content):
-+            write('}')
++        write('' if _open_string(self.content) else '}')
  
  
  class FunctionBlock(Node):
-@@ -706,15 +722,8 @@
+@@ -706,15 +713,7 @@
          write(serialize_identifier(self.name))
          write('(')
          _serialize_to(self.arguments, write)
@@ -124,8 +115,7 @@ Replace the function-only lookahead with a recursive helper shared by all four b
 -                return
 -            function = function.arguments[-1]
 -        write(')')
-+        if not _ends_with_eof_in_string(self.arguments):
-+            write(')')
++        write('' if _open_string(self.arguments) else ')')
  
  
  class Declaration(Node):

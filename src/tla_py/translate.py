@@ -22,6 +22,7 @@ from tla_py.errors import TranslationError
 from tla_py.library_calls import LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Model
+from tla_py.walrus import has_walrus, hoist
 
 MODULE_NAME = "TlaPyModel"
 BOUND_INVARIANT = "TlaPyBound"
@@ -67,6 +68,9 @@ BINARY_OPERATORS: dict[type[ast.operator], str] = {
     ast.Mod: "Mod",
     ast.BitOr: "BitOr",
     ast.BitAnd: "BitAnd",
+    ast.BitXor: "BitXor",
+    ast.LShift: "LShift",
+    ast.RShift: "RShift",
 }
 COMPARE_OPERATORS: dict[type[ast.cmpop], str] = {
     ast.Eq: "PyEq",
@@ -669,6 +673,8 @@ class _Translator(LibraryCalls):
         return f'(LET {after} == {first} IN IF {after}.ctl # "normal" THEN {after} ELSE {rest})'
 
     def _statement(self, node: ast.stmt, function: _Function, env: str, renames: dict[str, str]) -> str:
+        if has_walrus(node) and (rewritten := hoist(node)) is not None:
+            return self._block(rewritten, function, env, renames)
         match node:
             case ast.Pass() | ast.Global():
                 return env
@@ -933,16 +939,20 @@ class _Translator(LibraryCalls):
         if isinstance(target, ast.Name):
             return f"[{env} EXCEPT !.{self._field(target.id, function, renames, line=target.lineno)} = {value}]"
         if isinstance(target, ast.Tuple | ast.List):
-            if any(isinstance(element, ast.Starred) for element in target.elts):
-                raise TranslationError(f"tla-py can't translate starred unpacking (line {target.lineno})")
+            stars = [index for index, element in enumerate(target.elts) if isinstance(element, ast.Starred)]
+            if len(stars) > 1:
+                raise TranslationError(f"multiple starred expressions in assignment (line {target.lineno})")
             count = len(target.elts)
-            unpack = f"Unpack({value}, {count})"
+            unpack = (
+                f"UnpackStar({value}, {stars[0]}, {count - stars[0] - 1})" if stars else f"Unpack({value}, {count})"
+            )
 
             def bind(items_name: str) -> str:
                 current = env
                 for index, element in enumerate(target.elts, start=1):
                     step = self._fresh("e")
-                    inner = self._assign_in(element, f"{items_name}.v[{index}]", function, current, renames)
+                    bound = element.value if isinstance(element, ast.Starred) else element
+                    inner = self._assign_in(bound, f"{items_name}.v[{index}]", function, current, renames)
                     current = f"(LET {step} == {inner} IN {step})"
                 return current
 
@@ -1236,7 +1246,7 @@ class _Translator(LibraryCalls):
                     lambda values: f"{operator}({values[0]}, {values[1]})",
                 )
             case ast.UnaryOp(op=op, operand=operand):
-                unary = {ast.USub: "Neg", ast.UAdd: "Pos", ast.Not: "Not"}.get(type(op))
+                unary = {ast.USub: "Neg", ast.UAdd: "Pos", ast.Not: "Not", ast.Invert: "Invert"}.get(type(op))
                 if unary is None:
                     raise TranslationError(f"tla-py can't translate {type(op).__name__} (line {node.lineno})")
                 return self._strict(
@@ -1261,16 +1271,16 @@ class _Translator(LibraryCalls):
                     [self._expr(value, function, env, renames), self._expr(key, function, env, renames)],
                     lambda values: f"GetItem({values[0]}, {values[1]})",
                 )
-            case ast.List(elts=elements) | ast.Tuple(elts=elements):
-                kind = "PyList" if isinstance(node, ast.List) else "PyTuple"
+            case ast.List(elts=elements) | ast.Tuple(elts=elements) | ast.Set(elts=elements):
+                kind = {ast.List: "PyList", ast.Tuple: "PyTuple", ast.Set: "ToSet"}[type(node)]
                 return self._strict(
-                    [self._expr(element, function, env, renames) for element in _no_starred(elements, node.lineno)],
-                    lambda values: f"{kind}(<<{', '.join(values)}>>)",
-                )
-            case ast.Set(elts=elements):
-                return self._strict(
-                    [self._expr(element, function, env, renames) for element in _no_starred(elements, node.lineno)],
-                    lambda values: f"ToSet(<<{', '.join(values)}>>)",
+                    [
+                        self._iterate(self._expr(element.value, function, env, renames))
+                        if isinstance(element, ast.Starred)
+                        else self._expr(element, function, env, renames)
+                        for element in elements
+                    ],
+                    lambda values: f"{kind}({_spliced(elements, values)})",
                 )
             case ast.Dict(keys=keys, values=values):
                 if any(key is None for key in keys):
@@ -1586,6 +1596,7 @@ def _is_bare_guard(node: ast.If) -> bool:
     """if test: return, with no else and nothing to evaluate in the return."""
     return (
         not node.orelse
+        and not has_walrus(node.test)
         and len(node.body) == 1
         and isinstance(node.body[0], ast.Return)
         and (node.body[0].value is None or isinstance(node.body[0].value, ast.Constant))
@@ -1613,10 +1624,12 @@ def _target_names(target: ast.expr, line: int) -> list[str]:
     raise TranslationError(f"tla-py can't translate this comprehension target (line {line})")
 
 
-def _no_starred(elements: list[ast.expr], line: int) -> list[ast.expr]:
-    if any(isinstance(element, ast.Starred) for element in elements):
-        raise TranslationError(f"tla-py can't translate starred items yet (line {line})")
-    return elements
+def _spliced(elements: list[ast.expr], values: list[str]) -> str:
+    """The items of a display: a starred element's iterated items in place, the rest one each."""
+    parts = []
+    for element, value in zip(elements, values, strict=True):
+        parts.append(f"{value}.v" if isinstance(element, ast.Starred) else f"<<{value}>>")
+    return " \\o ".join(parts) if parts else "<<>>"
 
 
 def _binary_operator(op: ast.operator, line: int) -> str:

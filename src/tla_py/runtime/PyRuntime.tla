@@ -155,6 +155,30 @@ SetUnion(a, b) == a \cup SetMinus(b, a)
 SetInter(a, b) == {x \in a : SetHas(b, x)}
 IsSet(x) == x.t = "set" \/ x.t = "frozenset"
 
+(* Bitwise operators on ints, as two's complement                          *)
+
+RECURSIVE BitsAnd(_, _), BitsOr(_, _), BitsXor(_, _)
+(* Nonnegative a and b. *)
+BitsAnd(a, b) == IF a = 0 \/ b = 0 THEN 0 ELSE 2 * BitsAnd(a \div 2, b \div 2) + (IF a % 2 = 1 /\ b % 2 = 1 THEN 1 ELSE 0)
+BitsOr(a, b) == IF a = 0 THEN b ELSE IF b = 0 THEN a ELSE 2 * BitsOr(a \div 2, b \div 2) + (IF a % 2 = 1 \/ b % 2 = 1 THEN 1 ELSE 0)
+BitsXor(a, b) == IF a = 0 THEN b ELSE IF b = 0 THEN a ELSE 2 * BitsXor(a \div 2, b \div 2) + (IF (a % 2) # (b % 2) THEN 1 ELSE 0)
+
+(* ~x = -x - 1 lets each negative operand be rewritten through its complement. *)
+IntAnd(a, b) ==
+  CASE a >= 0 /\ b >= 0 -> BitsAnd(a, b)
+    [] a >= 0 -> a - BitsAnd(a, -b - 1)
+    [] b >= 0 -> b - BitsAnd(b, -a - 1)
+    [] OTHER -> -BitsOr(-a - 1, -b - 1) - 1
+IntOr(a, b) == IF a >= 0 /\ b >= 0 THEN BitsOr(a, b) ELSE -IntAnd(-a - 1, -b - 1) - 1
+IntXor(a, b) ==
+  CASE a >= 0 /\ b >= 0 -> BitsXor(a, b)
+    [] a < 0 /\ b < 0 -> BitsXor(-a - 1, -b - 1)
+    [] a < 0 -> -BitsXor(-a - 1, b) - 1
+    [] OTHER -> -BitsXor(a, -b - 1) - 1
+
+RECURSIVE Power2(_)
+Power2(n) == IF n = 0 THEN 1 ELSE 2 * Power2(n - 1)
+
 Add(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) + Num(b))
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
@@ -187,15 +211,36 @@ Mod(a, b) ==
   ELSE IF a.t = "str" THEN Gap("% string formatting")
   ELSE BinTypeError("%", a, b)
 
+(* An int op on two bools gives a bool, as bool's own operators do. *)
+IntOrBool(a, b, n) == IF a.t = "bool" /\ b.t = "bool" THEN PyBool(n = 1) ELSE PyInt(n)
+
 BitOr(a, b) ==
   IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetUnion(a.v, b.v)]
-  ELSE IF IsNum(a) /\ IsNum(b) THEN Gap("bitwise | on integers")
+  ELSE IF a.t = "dict" /\ b.t = "dict" THEN Gap("dict | dict")
+  ELSE IF IsNum(a) /\ IsNum(b) THEN IntOrBool(a, b, IntOr(Num(a), Num(b)))
   ELSE BinTypeError("|", a, b)
 
 BitAnd(a, b) ==
   IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetInter(a.v, b.v)]
-  ELSE IF IsNum(a) /\ IsNum(b) THEN Gap("bitwise & on integers")
+  ELSE IF IsNum(a) /\ IsNum(b) THEN IntOrBool(a, b, IntAnd(Num(a), Num(b)))
   ELSE BinTypeError("&", a, b)
+
+BitXor(a, b) ==
+  IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetUnion(SetMinus(a.v, b.v), SetMinus(b.v, a.v))]
+  ELSE IF IsNum(a) /\ IsNum(b) THEN IntOrBool(a, b, IntXor(Num(a), Num(b)))
+  ELSE BinTypeError("^", a, b)
+
+LShift(a, b) ==
+  IF ~(IsNum(a) /\ IsNum(b)) THEN BinTypeError("<<", a, b)
+  ELSE IF Num(b) < 0 THEN Err("ValueError", "negative shift count")
+  ELSE PyInt(Num(a) * Power2(Num(b)))
+
+RShift(a, b) ==
+  IF ~(IsNum(a) /\ IsNum(b)) THEN BinTypeError(">>", a, b)
+  ELSE IF Num(b) < 0 THEN Err("ValueError", "negative shift count")
+  ELSE PyInt(FloorDiv(Num(a), Power2(Num(b))))
+
+Invert(a) == IF IsNum(a) THEN PyInt(-Num(a) - 1) ELSE Err("TypeError", "bad operand type for unary ~: '" \o TypeName(a) \o "'")
 
 Neg(a) == IF IsNum(a) THEN PyInt(-Num(a)) ELSE Err("TypeError", "bad operand type for unary -: '" \o TypeName(a) \o "'")
 Pos(a) == IF IsNum(a) THEN PyInt(Num(a)) ELSE Err("TypeError", "bad operand type for unary +: '" \o TypeName(a) \o "'")
@@ -318,6 +363,14 @@ Unpack(x, n) ==
     THEN Err("ValueError", "not enough values to unpack (expected " \o ToString(n) \o ", got " \o ToString(Len(it.v)) \o ")")
   ELSE IF Len(it.v) > n THEN Err("ValueError", "too many values to unpack (expected " \o ToString(n) \o ")")
   ELSE it
+
+(* a, *b, c = x: the before items, a list of the middle, the after items; or the error Python raises. *)
+UnpackStar(x, before, after) ==
+  LET it == Iter(x) IN
+  IF IsExc(it) THEN it
+  ELSE IF Len(it.v) < before + after
+    THEN Err("ValueError", "not enough values to unpack (expected at least " \o ToString(before + after) \o ", got " \o ToString(Len(it.v)) \o ")")
+  ELSE PyTuple(SubSeq(it.v, 1, before) \o <<PyList(SubSeq(it.v, before + 1, Len(it.v) - after))>> \o SubSeq(it.v, Len(it.v) - after + 1, Len(it.v)))
 
 RECURSIVE DedupeSeq(_, _)
 DedupeSeq(s, seen) ==

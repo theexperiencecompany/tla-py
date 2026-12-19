@@ -470,8 +470,13 @@ SortItems(items, F(_), rev) ==
      ELSE LET r == SortIdx(1, <<>>, ks, rev) IN
           IF IsExc(r.e) THEN r ELSE [s |-> [i \in 1..Len(items) |-> items[r.s[i]]], e |-> PyNone]
 
-PySortedBy(it, F(_), rev) ==
-  LET items == Iter(it) IN
+(* A set's items in some fixed order: sorting them without a key gives one result whatever the order. *)
+RECURSIVE SetSeq(_)
+SetSeq(S) == IF S = {} THEN <<>> ELSE LET x == CHOOSE x \in S : TRUE IN <<x>> \o SetSeq(S \ {x})
+SetItems(x) == PyTuple(SetSeq(x.v))
+
+PySortedBy(it, F(_), rev, keyed) ==
+  LET items == IF IsSet(it) /\ ~keyed THEN SetItems(it) ELSE Iter(it) IN
   IF IsExc(items) THEN items
   ELSE IF ~IsNum(rev) THEN NotInteger(rev)
   ELSE LET r == SortItems(items.v, F, Truthy(rev)) IN IF IsExc(r.e) THEN r.e ELSE PyList(r.s)
@@ -595,27 +600,5 @@ JsonDumps(x, sortKeys, separators) ==
     THEN Gap("json.dumps with these separators")
   ELSE LET r == Json(x, [item |-> seps[1].v, key |-> seps[2].v, sort |-> Truthy(sortKeys)], 0) IN
        IF IsExc(r.e) THEN r.e ELSE PyStr(r.s)
-
-----------------------------------------------------------------------------
-(* Bitwise operators on ints, as two's complement                          *)
-
-RECURSIVE BitsAnd(_, _), BitsOr(_, _), BitsXor(_, _)
-(* Nonnegative a and b. *)
-BitsAnd(a, b) == IF a = 0 \/ b = 0 THEN 0 ELSE 2 * BitsAnd(a \div 2, b \div 2) + (IF a % 2 = 1 /\ b % 2 = 1 THEN 1 ELSE 0)
-BitsOr(a, b) == IF a = 0 THEN b ELSE IF b = 0 THEN a ELSE 2 * BitsOr(a \div 2, b \div 2) + (IF a % 2 = 1 \/ b % 2 = 1 THEN 1 ELSE 0)
-BitsXor(a, b) == IF a = 0 THEN b ELSE IF b = 0 THEN a ELSE 2 * BitsXor(a \div 2, b \div 2) + (IF (a % 2) # (b % 2) THEN 1 ELSE 0)
-
-(* ~x = -x - 1 lets each negative operand be rewritten through its complement. *)
-IntAnd(a, b) ==
-  CASE a >= 0 /\ b >= 0 -> BitsAnd(a, b)
-    [] a >= 0 -> a - BitsAnd(a, -b - 1)
-    [] b >= 0 -> b - BitsAnd(b, -a - 1)
-    [] OTHER -> -BitsOr(-a - 1, -b - 1) - 1
-IntOr(a, b) == IF a >= 0 /\ b >= 0 THEN BitsOr(a, b) ELSE -IntAnd(-a - 1, -b - 1) - 1
-IntXor(a, b) ==
-  CASE a >= 0 /\ b >= 0 -> BitsXor(a, b)
-    [] a < 0 /\ b < 0 -> BitsXor(-a - 1, -b - 1)
-    [] a < 0 -> -BitsXor(-a - 1, b) - 1
-    [] OTHER -> -BitsXor(a, -b - 1) - 1
 
 =============================================================================

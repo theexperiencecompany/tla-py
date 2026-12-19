@@ -125,3 +125,11 @@ JSON_VALUES += ["{(1,): 2}", "{'a': {1}}", "{'b': 1, 2: 3}", "'a\\\\b/'", "[]", 
 CASES += [f"json.dumps({value})" for value in JSON_VALUES]
 CASES += [f"json.dumps({value}, sort_keys=True)" for value in JSON_VALUES]
 CASES += [f"json.dumps({value}, separators=(',', ':'))" for value in JSON_VALUES]
+
+INTS = ["0", "5", "-6", "True", "False", "12", "-1"]
+CASES += [f"{a} {op} {b}" for a in INTS for b in INTS for op in ("&", "|", "^", "<<", ">>")]
+CASES += [f"~{a}" for a in INTS] + ["{1, 2} ^ {2, 3}", "{1} & {1, 2}", "'a' | 1", "2 >> 40", "1 << 20"]
+CASES += [f"[1, 2] {op} {other}" for op in ("<", "<=", ">", ">=") for other in ("[1]", "[1, 'a']", "[2]", "(1,)")]
+CASES += [
+    f"{{1}} {op} {other}" for op in ("<", "<=", ">", ">=") for other in ("{1, 2}", "{1}", "set()", "frozenset({1})")
+]

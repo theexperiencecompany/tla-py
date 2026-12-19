@@ -51,6 +51,7 @@ CONSUMERS = {"list", "tuple", "set", "frozenset", "sorted", "sum", "min", "max",
 FORMAT_SPEC = re.compile(
     r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[-+ ])?(?P<zero>0)?(?P<width>\d+)?(?P<grouping>[,_])?(?P<type>[ds]?)"
 )
+IDENTITY = "LAMBDA x: x"
 SORTED = signature("iterable, /, *, key=, reverse=", "", functions="key")
 EXTREME = signature("iterable, /, *, key=, default=", "", functions="key")
 
@@ -258,7 +259,10 @@ class LibraryCalls:
             expressions.append(self._expr(reverse, function, env, renames))
         return self._strict(
             expressions,
-            lambda values: f"PySortedBy({values[0]}, {keyed}, {values[1] if reverse is not None else 'PyBool(FALSE)'})",
+            lambda values: (
+                f"PySortedBy({values[0]}, {keyed}, "
+                f"{values[1] if reverse is not None else 'PyBool(FALSE)'}, {'FALSE' if keyed == IDENTITY else 'TRUE'})"
+            ),
         )
 
     def _extreme(self, node: ast.Call, is_max: bool, function: "_Function", env: str, renames: dict[str, str]) -> str:
@@ -310,7 +314,7 @@ class LibraryCalls:
     def _key_function(self, node: ast.expr | None, function: "_Function", env: str, renames: dict[str, str]) -> str:
         """A key= argument as a TLA+ LAMBDA from a value to its key, or an exception."""
         if node is None or (isinstance(node, ast.Constant) and node.value is None):
-            return "LAMBDA x: x"
+            return IDENTITY
         if isinstance(node, ast.Lambda):
             arguments = node.args
             if (

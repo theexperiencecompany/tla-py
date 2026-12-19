@@ -1452,6 +1452,10 @@ class _Translator(ObjectTranslation):
         if isinstance(func, ast.Name) and func.id == "isinstance":
             return self._isinstance(node, function, env, renames)
         if self.is_construction(node):
+            if isinstance(function.node, ast.AsyncFunctionDef):
+                raise TranslationError(
+                    f"tla-py doesn't yet translate objects in async functions (line {node.lineno} of {function.name})"
+                )
             raise TranslationError(f"tla-py expected the construction on line {node.lineno} as a statement of its own")
         if self.is_user_method_call(node):
             if func.attr in self.effects.methods:  # type: ignore[attr-defined]

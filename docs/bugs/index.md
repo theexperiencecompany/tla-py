@@ -1,5 +1,10 @@
 # Bugs
 
+- [tinycss2](tinycss2-device-cmyk-none.md): tinycss2 crashes on valid device-cmyk() colors containing none.
+- [tinycss2](tinycss2-light-dark-comma.md): tinycss2 accepts light-dark() colors missing the required comma.
+- [tinycss2](tinycss2-empty-color-function.md): tinycss2.parse_color crashes on an empty color() function.
+- [tinycss2](tinycss2-mixed-rgb-components.md): tinycss2 rejects modern rgb() colors that mix percentages and numbers.
+- [tinycss2](tinycss2-uppercase-hue-units.md): tinycss2 rejects uppercase CSS angle units in color functions.
 - [tinycss2](tinycss2-alpha-none.md): tinycss2 rejects the valid CSS Color 4 none keyword for alpha.
 - [tinycss2](tinycss2-color-alpha-equality.md): tinycss2 Color objects compare equal while ignoring alpha, breaking hashing.
 - [pathvalidate](pathvalidate-validate-after-sanitize.md): pathvalidate.sanitize_filepath raises when validate_after_sanitize is used on a path with an empty component.

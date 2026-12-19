@@ -3,14 +3,17 @@
 import argparse
 import contextlib
 import json
+import shlex
 import sys
 import time
 from pathlib import Path
 
-from tla_py.checker import check
+from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
 from tla_py.model import Model, load_model
-from tla_py.tasks import SharedStateError, UnschedulableAwaitError
+from tla_py.realcode import EnvironmentDeclarationError
+from tla_py.replay import ScheduleError, replay
+from tla_py.tasks import ReplayDivergedError, SharedStateError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.tlc_jar import TlcJarError
 from tla_py.translate import TranslationError, explain, translate
@@ -36,6 +39,15 @@ def main() -> None:
     parser.add_argument("--check-deadlock", action="store_true", help="fail on a state where no action changes state")
     parser.add_argument("--max-states", type=int, default=1_000_000, help="stop after this many distinct states")
     parser.add_argument("--max-tasks", type=int, default=2, help="async calls in flight at once (default 2)")
+    parser.add_argument(
+        "--max-faults", type=int, default=1, help="injected I/O failures per behaviour (default 1; 0 turns faults off)"
+    )
+    parser.add_argument(
+        "--max-clock-steps", type=int, default=1, help="times logical time may jump to the next expiry (default 1)"
+    )
+    parser.add_argument(
+        "--replay", metavar="SCHEDULE", help="run one schedule a trace printed against the real code, then stop"
+    )
     parser.add_argument(
         "--engine",
         choices=("tlc", "python"),
@@ -78,6 +90,16 @@ def main() -> None:
         "max_states": options.max_states,
         "max_tasks": options.max_tasks,
     }
+    real_code = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
+    if options.replay is not None:
+        _replay(model, options, real_code, started)
+    if options.engine == "tlc" and uses_real_code_features(model):
+        print(
+            "This model declares an environment or max_calls, which TLC's translation doesn't cover: "
+            "checking it by running the Python directly."
+        )
+        options.engine = "python"
+    settings = {**settings, **real_code} if options.engine == "python" else settings
     if options.engine == "python":
         result = _check_directly(model, settings)
         _report(model, result, time.monotonic() - started)
@@ -107,13 +129,39 @@ def main() -> None:
     sys.exit(EXIT_CODES[run.result.outcome])
 
 
+UNCHECKABLE = (
+    SharedStateError,
+    UnschedulableAwaitError,
+    UnkeyableValueError,
+    ReplayDivergedError,
+    EnvironmentDeclarationError,
+)
+
+
 def _check_directly(model: Model, settings: dict[str, bool | int]) -> Result:
     """Run the Python engine; async code it can't schedule or key stops the run like untranslatable code."""
     try:
         return check(model, **settings)
-    except (SharedStateError, UnschedulableAwaitError) as error:
+    except UNCHECKABLE as error:
         print(f"tla-py can't check {model.path.name}: {error}")
         sys.exit(EXIT_UNTRANSLATABLE)
+
+
+def _replay(model: Model, options: argparse.Namespace, real_code: dict[str, int], started: float) -> None:
+    try:
+        result = replay(
+            model,
+            options.replay,
+            max_tasks=options.max_tasks,
+            is_strict_throws=options.strict_throws,
+            **real_code,
+        )
+    except (*UNCHECKABLE, ScheduleError, ValueError) as error:
+        print(f"tla-py can't replay that schedule on {model.path.name}: {error}")
+        sys.exit(EXIT_UNTRANSLATABLE)
+    print(f"Replayed {len(result.trace) - 1} steps.")
+    _report(model, result, time.monotonic() - started)
+    sys.exit(EXIT_CODES[result.outcome])
 
 
 def _explain_file(path: Path) -> dict[str, object]:
@@ -147,7 +195,12 @@ def _report(model: Model, result: Result, seconds: float) -> None:
             print(f"State {index}: <{step.label.strip('<>') if step.label == INITIAL_LABEL else step.label}>")
             for name in model.shown_names if step.state else ():
                 print(f"  {name} = {step.state[name]!r}")
+            for name, value in step.state.items():
+                if name not in model.state_names:
+                    print(f"  {name} = {value!r}")
             print("  (raised)" if not step.state else "")
+        if result.replay:
+            print(f"Replay it: tla-py {model.path.name} --replay {shlex.quote(result.replay)}")
     print(
         f"{result.generated:,} states generated, {result.distinct:,} distinct states found, "
         f"{result.queued:,} states left on queue."

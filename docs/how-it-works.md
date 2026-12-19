@@ -1,0 +1,31 @@
+# How it works
+
+You don't need to know TLA+ to use tla-py. This page is for when you're curious.
+
+## The short version
+
+```mermaid
+flowchart LR
+    M["Your Python file"] --> T["Turned into TLA+"] --> C["TLC tries every<br/>possible order of calls"] --> V["Result"]
+    M --> P["Same search, running<br/>your real Python"] --> V2["Result"]
+    V --> A{"Do they agree?"}
+    V2 --> A
+    A -->|yes| R["You get the answer"]
+    A -->|no| B["tla-py reports its own bug"]
+```
+
+1. **tla-py reads your file** and finds the state, the actions and the rules.
+2. **It translates it to TLA+**, a language built for checking every possible behaviour of a system.
+3. **TLC, the official TLA+ checker, explores everything.** It starts from the beginning, tries every action from every state it reaches, and remembers states it has already seen so it never repeats work. It checks your rules in every state.
+4. **The first broken rule it finds comes with the shortest path to it**, because it explores one step at a time.
+5. **tla-py double-checks the answer** by running the same search on your real Python. If the two disagree, tla-py tells you it has a bug instead of giving you a wrong answer.
+
+## Why not just write tests?
+
+A test checks one order of calls that you thought of. tla-py checks every order, including the ones you'd never think to write: two requests overlapping, a retry after a failure, a timeout after a write landed.
+
+## Limits
+
+- A pass means nothing broke **for the values and sizes tla-py tried** (see [Writing models](models.md)). It's not a proof for every possible input.
+- If your file uses Python tla-py can't translate yet, it stops and names the line. It never guesses. Run `tla-py --explain file.py` to see what it can and can't check.
+- Not supported yet: rules about the future ("this eventually happens"), slices, indexing into strings, looping over sets, objects in async models, and changing one list from two places (two names or two objects holding the same list).

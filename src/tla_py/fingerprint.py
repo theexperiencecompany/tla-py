@@ -15,6 +15,7 @@ import re
 import types
 import uuid
 from collections import deque
+from collections.abc import Callable
 
 PLAIN_TYPES = (bool, int, float, complex, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.timedelta, uuid.UUID, pathlib.PurePath)
@@ -25,9 +26,15 @@ class UnsupportedValueError(Exception):
     """A state value tla-py cannot compare across states."""
 
 
-def fingerprint(value: object) -> object:
-    """Return a hashable key that is equal exactly when two values behave the same."""
-    return _Walk().key(value)
+Hook = Callable[[object], object | None]
+
+
+def fingerprint(value: object, hook: Hook | None = None) -> object:
+    """Return a hashable key that is equal exactly when two values behave the same.
+
+    hook, when given, is asked first at every level and keys any value it returns a key for.
+    """
+    return _Walk(hook).key(value)
 
 
 def is_instance(value: object) -> bool:
@@ -50,12 +57,15 @@ def instance_fields(value: object) -> dict[str, object]:
 
 
 class _Walk:
-    def __init__(self) -> None:
+    def __init__(self, hook: Hook | None) -> None:
+        self.hook = hook
         self.numbers: dict[int, int] = {}
         # Keep each numbered object alive so its id can't be reused within one walk.
         self.held: list[object] = []
 
     def key(self, value: object) -> object:
+        if self.hook is not None and (hooked := self.hook(value)) is not None:
+            return hooked
         if value is None or (isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum)):
             return (type(value).__name__, value)
         if isinstance(value, re.Pattern):

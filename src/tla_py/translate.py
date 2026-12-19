@@ -57,6 +57,8 @@ BUILTIN_EXCEPTIONS: dict[str, str | None] = {
     "AssertionError": "Exception",
     "OSError": "Exception",
     "PermissionError": "OSError",
+    "ConnectionError": "OSError",
+    "TimeoutError": "OSError",
     "FrozenInstanceError": "AttributeError",
 }
 

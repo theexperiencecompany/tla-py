@@ -415,13 +415,18 @@ def _path_within(graph: StateGraph, start: Key, component: set[Key], goal: Calla
 def _loop(
     graph: StateGraph, component: set[Key], entry: Key, fairness: dict[str, Fairness], must: set[Key] | None
 ) -> list[Key] | None:
-    """A loop from entry back to it through the component that is fair; None when stuttering at entry is."""
+    """A fair loop from entry back to it through the component; None when stuttering at entry is fair.
+
+    Greedy: walk to the nearest state that meets a need not yet met (a state disabling a weakly fair
+    action, an edge taking a fair action that some edge of the component takes, a state the property
+    must fail in), counting every need the walk meets on the way, then walk back to entry.
+    """
     taken = _taken(graph, component)
-    edge_needs: list[Unit] = []
+    edge_needs: set[Unit] = set()
     state_needs: list[Callable[[Key], bool]] = []
-    for unit in sorted(_fair_units(graph, fairness), key=repr):
+    for unit in _fair_units(graph, fairness):
         if unit in taken:
-            edge_needs.append(unit)
+            edge_needs.add(unit)
         elif fairness[unit[1]] is Fairness.WEAK and unit in graph.enabled[entry]:
             state_needs.append(lambda key, unit=unit: unit not in graph.enabled[key])
     if must is not None and entry not in must:
@@ -429,23 +434,33 @@ def _loop(
     if not edge_needs and not state_needs:
         return None
     walk = [entry]
-    for need in state_needs:
-        walk += _path_within(graph, walk[-1], component, need)[1:]
-    for unit in edge_needs:
-        path = _path_within(
-            graph,
-            walk[-1],
-            component,
-            lambda key, unit=unit: any(
-                unit in edge.units for after, edge in graph.edges[key].items() if after in component
+
+    def met_by_state(key: Key) -> bool:
+        return any(need(key) for need in state_needs)
+
+    def unmet_edge_from(key: Key) -> Key | None:
+        return next(
+            (
+                after
+                for after, edge in graph.edges[key].items()
+                if after in component and edge_needs & edge.units.keys()
             ),
+            None,
+        )
+
+    while edge_needs or state_needs:
+        path = _path_within(
+            graph, walk[-1], component, lambda key: met_by_state(key) or unmet_edge_from(key) is not None
         )
         walk += path[1:]
         here = walk[-1]
-        walk.append(
-            next(after for after, edge in graph.edges[here].items() if after in component and unit in edge.units)
-        )
-    walk += _path_within(graph, walk[-1], component, lambda key: key == entry)[1:]
+        state_needs = [need for need in state_needs if not need(here)]
+        if (after := unmet_edge_from(here)) is not None:
+            edge_needs -= graph.edges[here][after].units.keys()
+            walk.append(after)
+            state_needs = [need for need in state_needs if not need(after)]
+    back = _path_within(graph, walk[-1], component, lambda key: key == entry)
+    walk += back[1:]
     if len(walk) == 1:
         raise AssertionError("a loop with an edge to take came back empty")
     return walk

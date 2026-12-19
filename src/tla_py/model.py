@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import itertools
 import math
+import re
 import sys
 import types
 import typing
@@ -242,9 +243,10 @@ def _assigned_names(statements: list[ast.stmt]) -> list[str]:
 
 
 def _is_data(value: object) -> bool:
+    # A compiled pattern never changes: code reads it as a constant, like a module or a function.
     return not (
         callable(value)
-        or isinstance(value, types.ModuleType)
+        or isinstance(value, types.ModuleType | re.Pattern)
         or typing.get_origin(value) is not None
         or type(value).__module__ == "typing"
     )

@@ -224,6 +224,8 @@ def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | No
     items = value.get("v")
     if kind in ("int", "bool", "str"):
         return items
+    if kind == "bytes":
+        return items.encode("ascii")  # type: ignore[union-attr]
     if kind == "none":
         return None
     if kind == "list":

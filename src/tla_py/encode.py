@@ -23,6 +23,10 @@ def to_tla(value: object, refer: Callable[[object], str] | None = None) -> str:
         return f"PyInt({value})"
     if isinstance(value, str):
         return f"PyStr({string_literal(value)})"
+    if isinstance(value, bytes):
+        if not value.isascii():
+            raise TranslationError(f"tla-py translates only bytes below 128, not {value!r}")
+        return f"PyBytes({string_literal(value.decode('ascii'))})"
     if isinstance(value, float):
         return float_literal(value)
     if isinstance(value, datetime.timedelta | datetime.datetime | datetime.timezone):

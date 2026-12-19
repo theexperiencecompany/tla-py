@@ -29,6 +29,7 @@ BUILTIN_TAGS: dict[type, str] = {
     bool: '{"bool"}',
     int: '{"int", "bool"}',
     str: '{"str"}',
+    bytes: '{"bytes"}',
     list: '{"list"}',
     tuple: '{"tuple"}',
     dict: '{"dict"}',

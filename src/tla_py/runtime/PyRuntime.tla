@@ -8,6 +8,8 @@ EXTENDS Integers, Sequences, FiniteSets, TLC, PyChars
 PyInt(n) == [t |-> "int", v |-> n]
 PyBool(b) == [t |-> "bool", v |-> b]
 PyStr(s) == [t |-> "str", v |-> s]
+(* bytes: a string whose characters are the bytes, so every byte is ASCII, as every str character is. *)
+PyBytes(s) == [t |-> "bytes", v |-> s]
 PyNone == [t |-> "none"]
 PyList(s) == [t |-> "list", v |-> s]
 PyTuple(s) == [t |-> "tuple", v |-> s]
@@ -214,6 +216,7 @@ Repr(x) ==
     [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
     [] x.t = "none" -> "None"
     [] x.t = "str" -> StrRepr(x.v)
+    [] x.t = "bytes" -> "b" \o StrRepr(x.v)
     [] x.t = "float" -> FloatText(x)
     [] x.t = "timedelta" -> DeltaRepr(x)
     [] x.t = "datetime" -> DateTimeRepr(x)
@@ -260,7 +263,7 @@ Eq(a, b) ==
 
 RECURSIVE Hashable(_)
 Hashable(x) ==
-  \/ x.t \in {"str", "int", "bool", "none", "frozenset", "range", "float", "timedelta", "datetime", "tz"}
+  \/ x.t \in {"str", "bytes", "int", "bool", "none", "frozenset", "range", "float", "timedelta", "datetime", "tz"}
   \/ x.t = "enum"
   \/ x.t = "ref" /\ (x.hash = "id" \/ (x.hash = "value" /\ Assert(FALSE, "tla-py-gap: hashing an object by value")))
   \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
@@ -294,7 +297,7 @@ Truthy(x) ==
     [] x.t = "float" -> x.n # 0
     [] x.t = "timedelta" -> x # [t |-> "timedelta", d |-> 0, s |-> 0, us |-> 0]
     [] x.t = "none" -> FALSE
-    [] x.t = "str" -> x.v # ""
+    [] x.t \in {"str", "bytes"} -> x.v # ""
     [] x.t \in SeqKinds -> x.v # <<>>
     [] x.t = "dict" -> x.k # <<>>
     [] x.t \in {"set", "frozenset"} -> x.v # {}
@@ -302,7 +305,7 @@ Truthy(x) ==
 
 PyLen(x) ==
   CASE x.t \in {"ref", "enum"} -> Gap("len() of an object")
-    [] x.t = "str" -> PyInt(Len(x.v))
+    [] x.t \in {"str", "bytes"} -> PyInt(Len(x.v))
     [] x.t \in SeqKinds -> PyInt(Len(x.v))
     [] x.t = "dict" -> PyInt(Len(x.k))
     [] x.t \in {"set", "frozenset"} -> PyInt(Cardinality(x.v))
@@ -354,7 +357,8 @@ Add(a, b) ==
   ELSE IF a.t \in TimeKinds /\ b.t \in TimeKinds THEN TimeAdd(a, b)
   ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a + c.b, c.k)
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
-  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN [a EXCEPT !.v = a.v \o b.v]
+  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple", "bytes"} THEN [a EXCEPT !.v = a.v \o b.v]
+  ELSE IF a.t = "bytes" /\ ~IsRef(b) /\ ~HasBase(b) THEN Err("TypeError", "can't concat " \o TypeName(b) \o " to bytes")
   ELSE BinTypeError("+", a, b)
 
 Sub(a, b) ==
@@ -486,7 +490,7 @@ RECURSIVE Order(_, _, _)
 Order(op, a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyBool(CmpInt(op, Num(a), Num(b)))
   ELSE IF IsReal(a) /\ IsReal(b) THEN PyBool(CmpInt(op, RealCmp(a, b), 0))
-  ELSE IF a.t = "str" /\ b.t = "str" THEN PyBool(CmpStr(op, a.v, b.v))
+  ELSE IF a.t = b.t /\ a.t \in {"str", "bytes"} THEN PyBool(CmpStr(op, a.v, b.v))
   ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"}
     THEN LET n == IF Len(a.v) < Len(b.v) THEN Len(a.v) ELSE Len(b.v)
              diff == {i \in 1..n : ~Eq(a.v[i], b.v[i])}
@@ -514,6 +518,10 @@ PyIn(x, c) ==
     [] IsSet(c) -> IF Hashable(x) THEN PyBool(SetHas(c.v, x)) ELSE Unhashable(x)
     [] c.t = "str" -> IF x.t # "str" THEN Err("TypeError", "'in <string>' requires string as left operand, not " \o TypeName(x))
                       ELSE PyBool(Find(c.v, x.v) > 0)
+    [] c.t = "bytes" -> CASE x.t = "bytes" -> PyBool(Find(c.v, x.v) > 0)
+                          [] IsNum(x) -> IF Num(x) < 0 \/ Num(x) > 255 THEN Err("ValueError", "byte must be in range(0, 256)")
+                                         ELSE PyBool(Num(x) < 128 /\ Find(c.v, CharOf(Num(x))) > 0)
+                          [] OTHER -> Err("TypeError", "a bytes-like object is required, not '" \o TypeName(x) \o "'")
     [] OTHER -> Err("TypeError", "argument of type '" \o TypeName(c) \o "' is not iterable")
 
 PyNotIn(x, c) == LET r == PyIn(x, c) IN IF IsExc(r) THEN r ELSE PyBool(~r.v)
@@ -546,6 +554,10 @@ GetItem(c, i) ==
          IF ~IsNum(i) THEN Err("TypeError", "string indices must be integers, not '" \o TypeName(i) \o "'")
          ELSE LET j == Position(Num(i), Len(c.v)) IN
               IF j < 0 THEN Err("IndexError", "string index out of range") ELSE PyStr(Ch(c.v, j + 1))
+    [] c.t = "bytes" ->
+         IF ~IsNum(i) THEN Err("TypeError", "byte indices must be integers or slices, not " \o TypeName(i))
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", "index out of range") ELSE PyInt(OrdTab[Ch(c.v, j + 1)])
     [] c.t \in {"ref", "enum"} -> Gap("indexing an object")
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
 
@@ -593,6 +605,7 @@ Iter(x) ==
     [] IsSet(x) -> IF Cardinality(x.v) <= 1 THEN PyTuple(IF x.v = {} THEN <<>> ELSE <<CHOOSE y \in x.v : TRUE>>)
                    ELSE Gap("iterating a set of several items, whose order is hash order")
     [] x.t = "str" -> PyTuple([i \in 1..Len(x.v) |-> PyStr(Ch(x.v, i))])
+    [] x.t = "bytes" -> PyTuple([i \in 1..Len(x.v) |-> PyInt(OrdTab[Ch(x.v, i)])])
     [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
 
 (* The n items of x for a, b = x, or the error Python raises.             *)

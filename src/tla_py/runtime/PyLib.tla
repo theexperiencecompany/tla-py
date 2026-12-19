@@ -14,6 +14,11 @@ IsIndex(x) == IsNum(x) \/ x.t = "none"
 ArgName(x) == IF x.t = "none" THEN "None" ELSE TypeName(x)
 NotInteger(x) == Err("TypeError", "'" \o TypeName(x) \o "' object cannot be interpreted as an integer")
 SliceTypeError == Err("TypeError", "slice indices must be integers or None or have an __index__ method")
+IsText(x) == x.t \in {"str", "bytes"}
+NotBytesLike(x) == Err("TypeError", "a bytes-like object is required, not '" \o TypeName(x) \o "'")
+SearchTypeError(x, sub) ==
+  IF x.t = "str" THEN Err("TypeError", "must be str, not " \o TypeName(sub))
+  ELSE Err("TypeError", "argument should be integer or bytes-like object, not '" \o TypeName(sub) \o "'")
 
 ----------------------------------------------------------------------------
 (* Characters                                                              *)
@@ -72,15 +77,15 @@ SlicePositions(l, lo, hi, st) ==
 
 (* c[lo:hi:st]; an omitted part is PyNone. Python checks the step, then the start, then the stop. *)
 GetSlice(c, lo, hi, st) ==
-  IF c.t \notin {"list", "tuple", "range", "str"}
+  IF c.t \notin {"list", "tuple", "range", "str", "bytes"}
     THEN IF c.t = "dict" THEN Gap("a dict looked up with a slice") ELSE Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
   ELSE IF ~IsIndex(st) \/ ~IsIndex(lo) \/ ~IsIndex(hi) THEN SliceTypeError
   ELSE IF st.t # "none" /\ Num(st) = 0 THEN Err("ValueError", "slice step cannot be zero")
-  ELSE IF c.t = "str"
+  ELSE IF c.t \in {"str", "bytes"}
     THEN LET ps == SlicePositions(Len(c.v), lo, hi, st) IN
          IF st.t = "none" \/ Num(st) = 1
-           THEN PyStr(IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1))
-         ELSE PyStr(Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)]))
+           THEN [c EXCEPT !.v = IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1)]
+         ELSE [c EXCEPT !.v = Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)])]
   ELSE LET ps == SlicePositions(Len(c.v), lo, hi, st) IN [c EXCEPT !.v = [i \in DOMAIN ps |-> c.v[ps[i] + 1]]]
 
 ----------------------------------------------------------------------------
@@ -89,7 +94,7 @@ GetSlice(c, lo, hi, st) ==
 RECURSIVE Showable(_)
 (* Can repr show x exactly? A set of two or more items prints in hash order. *)
 Showable(x) ==
-  CASE x.t \in {"int", "bool", "none", "str", "timedelta", "datetime", "tz"} -> TRUE
+  CASE x.t \in {"int", "bool", "none", "str", "bytes", "timedelta", "datetime", "tz"} -> TRUE
     [] x.t = "float" -> FloatShowable(x)
     [] x.t \in {"list", "tuple", "dict_keys", "dict_values", "dict_items"} -> \A i \in 1..Len(x.v) : Showable(x.v[i])
     [] x.t = "dict" -> \A i \in 1..Len(x.k) : Showable(x.k[i]) /\ Showable(x.v[i])
@@ -112,6 +117,7 @@ ReprOf(x) ==
 (* str(x): an exception the model raised shows its message; one Python raised, a text tla-py doesn't copy. *)
 StrOf(x) ==
   CASE x.t = "str" -> x
+    [] x.t = "bytes" -> PyStr(Repr(x))
     [] x.t = "timedelta" -> PyStr(DeltaText(x))
     [] x.t = "datetime" -> PyStr(IsoText(x, " "))
     [] x.t = "tz" -> PyStr("UTC")
@@ -167,15 +173,15 @@ PyIntOf(x) ==
 
 (* strip, lstrip, rstrip: which says which ends. *)
 MStrip(x, chars, name, left, right) ==
-  IF x.t # "str" THEN NoAttribute(x, name)
+  IF ~IsText(x) THEN NoAttribute(x, name)
   ELSE LET c == Opt(chars, PyNone) IN
-       IF c.t \notin {"none", "str"} THEN Err("TypeError", name \o " arg must be None or str")
-       ELSE LET cs == IF c.t = "none" THEN Whitespace ELSE CharsOf(c.v)
+       IF c.t \notin {"none", x.t} THEN (IF x.t = "str" THEN Err("TypeError", name \o " arg must be None or str") ELSE NotBytesLike(c))
+       ELSE LET cs == IF c.t # "none" THEN CharsOf(c.v) ELSE IF x.t = "str" THEN Whitespace ELSE CSpace
                 l == IF left THEN LStripChars(x.v, cs) ELSE x.v
-            IN PyStr(IF right THEN RStripChars(l, cs) ELSE l)
+            IN [x EXCEPT !.v = IF right THEN RStripChars(l, cs) ELSE l]
 
-MLower(x) == IF x.t # "str" THEN NoAttribute(x, "lower") ELSE PyStr(MapStr(x.v, LowerTab))
-MUpper(x) == IF x.t # "str" THEN NoAttribute(x, "upper") ELSE PyStr(MapStr(x.v, UpperTab))
+MLower(x) == IF ~IsText(x) THEN NoAttribute(x, "lower") ELSE [x EXCEPT !.v = MapStr(x.v, LowerTab)]
+MUpper(x) == IF ~IsText(x) THEN NoAttribute(x, "upper") ELSE [x EXCEPT !.v = MapStr(x.v, UpperTab)]
 MCasefold(x) == IF x.t # "str" THEN NoAttribute(x, "casefold") ELSE PyStr(MapStr(x.v, LowerTab))
 MSwapcase(x) == IF x.t # "str" THEN NoAttribute(x, "swapcase") ELSE PyStr(MapStr(x.v, SwapTab))
 MCapitalize(x) ==
@@ -206,8 +212,9 @@ MIsIdentifier(x) ==
 
 (* find, rfind, index, rindex over x[start:end]: the 0-based hits, or the exception in e. *)
 StrSearch(x, sub, start, end, name) ==
-  IF x.t # "str" THEN [e |-> NoAttribute(x, name), h |-> {}]
-  ELSE IF sub.t # "str" THEN [e |-> Err("TypeError", "must be str, not " \o TypeName(sub)), h |-> {}]
+  IF ~IsText(x) THEN [e |-> NoAttribute(x, name), h |-> {}]
+  ELSE IF x.t = "bytes" /\ IsNum(sub) THEN [e |-> Gap("bytes." \o name \o " of a byte value"), h |-> {}]
+  ELSE IF sub.t # x.t THEN [e |-> SearchTypeError(x, sub), h |-> {}]
   ELSE IF ~BoundsOk(start, end) THEN [e |-> SliceTypeError, h |-> {}]
   ELSE LET l == Len(x.v)
            s == AdjustStart(start, l)
@@ -230,8 +237,9 @@ CountFrom(s, sub, i, e) ==
 (* count on a str; a list's or tuple's count is MCount. *)
 MCountAny(x, sub, start, end) ==
   IF x.t \in {"list", "tuple"} /\ ~Given(start) /\ ~Given(end) THEN MCount(x, sub)
-  ELSE IF x.t # "str" THEN NoAttribute(x, "count")
-  ELSE IF sub.t # "str" THEN Err("TypeError", "must be str, not " \o TypeName(sub))
+  ELSE IF ~IsText(x) THEN NoAttribute(x, "count")
+  ELSE IF x.t = "bytes" /\ IsNum(sub) THEN Gap("bytes.count of a byte value")
+  ELSE IF sub.t # x.t THEN SearchTypeError(x, sub)
   ELSE IF ~BoundsOk(start, end) THEN SliceTypeError
   ELSE LET l == Len(x.v)
            s == AdjustStart(start, l)
@@ -263,9 +271,12 @@ MatchAny(s, ps, start, end, name) ==
   ELSE MatchAny(s, Tail(ps), start, end, name)
 
 MStartsEnds(x, prefix, start, end, name) ==
-  IF x.t # "str" THEN NoAttribute(x, name)
+  IF ~IsText(x) THEN NoAttribute(x, name)
   ELSE IF ~BoundsOk(start, end) THEN SliceTypeError
-  ELSE IF prefix.t = "str" THEN PyBool(Tailmatch(x.v, prefix.v, start, end, name = "endswith"))
+  ELSE IF prefix.t = x.t THEN PyBool(Tailmatch(x.v, prefix.v, start, end, name = "endswith"))
+  ELSE IF x.t = "bytes"
+    THEN (IF prefix.t = "tuple" THEN Gap("bytes." \o name \o " of a tuple")
+          ELSE Err("TypeError", name \o " first arg must be bytes or a tuple of bytes, not " \o TypeName(prefix)))
   ELSE IF prefix.t = "tuple" THEN MatchAny(x.v, prefix.v, start, end, name)
   ELSE Err("TypeError", name \o " first arg must be str or a tuple of str, not " \o TypeName(prefix))
 
@@ -278,11 +289,13 @@ ReplaceStr(s, old, new, m) ==
        IF p = 0 THEN s ELSE SubSeq(s, 1, p - 1) \o new \o ReplaceStr(SubSeq(s, p + Len(old), Len(s)), old, new, m - 1)
 
 MReplace(x, old, new, count) ==
-  IF x.t # "str" THEN NoAttribute(x, "replace")
-  ELSE IF old.t # "str" THEN Err("TypeError", "replace() argument 1 must be str, not " \o ArgName(old))
-  ELSE IF new.t # "str" THEN Err("TypeError", "replace() argument 2 must be str, not " \o ArgName(new))
+  IF ~IsText(x) THEN NoAttribute(x, "replace")
+  ELSE IF x.t = "bytes" /\ old.t # "bytes" THEN NotBytesLike(old)
+  ELSE IF x.t = "bytes" /\ new.t # "bytes" THEN NotBytesLike(new)
+  ELSE IF old.t # "str" /\ x.t = "str" THEN Err("TypeError", "replace() argument 1 must be str, not " \o ArgName(old))
+  ELSE IF new.t # "str" /\ x.t = "str" THEN Err("TypeError", "replace() argument 2 must be str, not " \o ArgName(new))
   ELSE LET c == Opt(count, PyInt(-1)) IN
-       IF ~IsNum(c) THEN NotInteger(c) ELSE PyStr(ReplaceStr(x.v, old.v, new.v, Num(c)))
+       IF ~IsNum(c) THEN NotInteger(c) ELSE [x EXCEPT !.v = ReplaceStr(x.v, old.v, new.v, Num(c))]
 
 RECURSIVE Word(_)
 Word(s) == IF s = "" \/ IsSpaceC(Ch(s, 1)) THEN "" ELSE Ch(s, 1) \o Word(Rest(s))
@@ -320,10 +333,31 @@ Lines(s, keep, acc) ==
                 width == IF Ch(s, i) = "\r" /\ i < Len(s) /\ Ch(s, i + 1) = "\n" THEN 2 ELSE 1
             IN Lines(SubSeq(s, i + width, Len(s)), keep, Append(acc, SubSeq(s, 1, IF keep THEN i + width - 1 ELSE i - 1)))
 
+(* str.encode and bytes.decode with a codec every ASCII text is the same bytes in; any other codec is a gap. *)
+AsciiCodecs == {"utf-8", "utf8", "utf_8", "u8", "ascii", "us-ascii", "us_ascii", "646", "latin-1", "latin1", "latin_1",
+                "iso-8859-1", "iso8859-1", "iso_8859_1", "l1"}
+MCodec(x, encoding, errors, name) ==
+  LET enc == Opt(encoding, PyStr("utf-8"))
+      err == Opt(errors, PyStr("strict"))
+  IN IF x.t # (IF name = "encode" THEN "str" ELSE "bytes") THEN NoAttribute(x, name)
+     ELSE IF enc.t # "str" THEN Err("TypeError", name \o "() argument 'encoding' must be str, not " \o TypeName(enc))
+     ELSE IF err.t # "str" THEN Err("TypeError", name \o "() argument 'errors' must be str, not " \o TypeName(err))
+     ELSE IF MapStr(enc.v, LowerTab) \notin AsciiCodecs THEN Gap(name \o "() with the codec " \o enc.v)
+     ELSE IF name = "encode" THEN PyBytes(x.v) ELSE PyStr(x.v)
+
 StrList(seq) == PyList([i \in DOMAIN seq |-> PyStr(seq[i])])
+BytesList(seq) == PyList([i \in DOMAIN seq |-> PyBytes(seq[i])])
+(* bytes.split and rsplit by a separator; on whitespace, bytes count only C's isspace, a gap here. *)
+BytesSplit(x, sp, m, name) ==
+  IF sp.t = "none" THEN Gap("bytes." \o name \o "() on whitespace")
+  ELSE IF sp.t # "bytes" THEN NotBytesLike(sp)
+  ELSE IF ~IsNum(m) THEN NotInteger(m)
+  ELSE IF sp.v = "" THEN Err("ValueError", "empty separator")
+  ELSE BytesList(IF name = "split" THEN SplitSep(x.v, sp.v, Num(m), <<>>) ELSE RSplitSep(x.v, sp.v, Num(m), <<>>))
 
 MSplit(x, sep, maxsplit, name) ==
-  IF x.t # "str" THEN NoAttribute(x, name)
+  IF ~IsText(x) THEN NoAttribute(x, name)
+  ELSE IF x.t = "bytes" THEN BytesSplit(x, Opt(sep, PyNone), Opt(maxsplit, PyInt(-1)), name)
   ELSE LET sp == Opt(sep, PyNone)
            m == Opt(maxsplit, PyInt(-1))
        IN IF sp.t \notin {"none", "str"} THEN Err("TypeError", "must be str or None, not " \o TypeName(sp))
@@ -355,13 +389,14 @@ MRemoveAffix(x, affix, name) ==
              THEN SubSeq(x.v, 1, Len(x.v) - Len(affix.v)) ELSE x.v)
 
 MJoin(x, items) ==
-  IF x.t # "str" THEN NoAttribute(x, "join")
+  IF ~IsText(x) THEN NoAttribute(x, "join")
   ELSE LET it == Iter(items) IN
-       IF IsExc(it) THEN (IF it.cls = "TypeError" THEN Err("TypeError", "can only join an iterable") ELSE it)
-       ELSE IF \E i \in 1..Len(it.v) : it.v[i].t # "str"
-         THEN LET i == CHOOSE i \in 1..Len(it.v) : it.v[i].t # "str" /\ \A j \in 1..(i - 1) : it.v[j].t = "str" IN
-              Err("TypeError", "sequence item " \o ToString(i - 1) \o ": expected str instance, " \o TypeName(it.v[i]) \o " found")
-       ELSE PyStr(StrJoin(x.v, [i \in 1..Len(it.v) |-> it.v[i].v]))
+       IF IsExc(it) THEN (IF it.cls = "TypeError" /\ x.t = "str" THEN Err("TypeError", "can only join an iterable") ELSE it)
+       ELSE IF \E i \in 1..Len(it.v) : it.v[i].t # x.t
+         THEN LET i == CHOOSE i \in 1..Len(it.v) : it.v[i].t # x.t /\ \A j \in 1..(i - 1) : it.v[j].t = x.t IN
+              Err("TypeError", "sequence item " \o ToString(i - 1) \o ": expected "
+                               \o (IF x.t = "str" THEN "str instance" ELSE "a bytes-like object") \o ", " \o TypeName(it.v[i]) \o " found")
+       ELSE [x EXCEPT !.v = StrJoin(x.v, [i \in 1..Len(it.v) |-> it.v[i].v])]
 
 RECURSIVE Pad(_, _)
 Pad(c, n) == IF n <= 0 THEN "" ELSE c \o Pad(c, n - 1)

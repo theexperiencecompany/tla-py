@@ -151,6 +151,19 @@ CONTROL_CASES = ["chr(0)", "chr(11)", "chr(127)", "'\\x00' < 'a'", "re.escape('\
 CONTROL_CASES += [case for text in CONTROLS for case in _line_cases(text)]
 CASES += [case for text in LINES for case in _line_cases(text)] + CONTROL_CASES
 
+BYTES = ["b''", "b'a/b'", "b' a,b '", "b'%41'"]
+BYTES_CASES = ["'ab'.encode()", "'a b'.encode('utf-8', 'strict')", "'a'.encode('ASCII')", "'a'.encode(1)"]
+for b in BYTES:
+    BYTES_CASES += [f"len({b})", f"not {b}", f"{b} == b'a/b'", f"{b} < b'a'", f"{b} + b'z'", f"{b}[0]", f"{b}[1:]"]
+    BYTES_CASES += [f"{b}[::-1]", f"b'a' in {b}", f"97 in {b}", f"300 in {b}", f"list({b})", f"repr({b})", f"str({b})"]
+    BYTES_CASES += [f"{b}.strip()", f"{b}.rstrip(b'b')", f"{b}.split(b',')", f"{b}.split(b'/', 1)", f"{b}.rsplit(b',')"]
+    BYTES_CASES += [f"b','.join([{b}, b'z'])", f"{b}.startswith(b'a')", f"{b}.endswith(b'b')", f"{b}.upper()"]
+    BYTES_CASES += [f"{b}.replace(b'a', b'x')", f"{b}.find(b'b')", f"{b}.count(b'a')", f"{b}.decode()", f"{b}.lower()"]
+    BYTES_CASES += [f"{b}.decode('ascii')", f"isinstance({b}, bytes)", f"isinstance({b}, str)", f"{b} + 'a'"]
+    BYTES_CASES += [f"{b}.strip('a')", f"{b}.split('a')", f"{b}.find('a')", f"{b}.startswith('a')", f"{{{b}: 1}}[{b}]"]
+    BYTES_CASES += [f"{b}[5]", f"{b}['a']", f"b','.join([{b}, 'a'])", f"{b}.replace('a', b'x')", f"{b} == '{b[2:-1]}'"]
+CASES += BYTES_CASES
+
 FLOATS = ["0.5", "-2.25", "3.0", "1e3", "0.125", "-7.5", "1/4", "5/2", "0.0", "0.375"]
 NUMBERS = [*FLOATS, "2", "-3", "True", "0"]
 for a in FLOATS:

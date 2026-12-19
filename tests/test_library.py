@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.conformance import run
-from tests.conformance_cases import CASES, CONTROL_CASES
+from tests.conformance_cases import BYTES_CASES, CASES, CONTROL_CASES
 from tla_py.library import BindingError, bind, signature
 from tla_py.model import load_model
 from tla_py.translate import explain, runtime_modules, translate
@@ -141,6 +141,12 @@ def test_builtin_calls_agree_with_cpython(tmp_path: Path):
 def test_every_ascii_control_character_is_a_str_a_model_holds(tmp_path: Path):
     """Regression: a str holding \\x00 or \\x1c stopped the translation, so urlsplit's constants couldn't load."""
     outcomes = run(CONTROL_CASES, tmp_path)
+    assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
+
+
+def test_bytes_values_and_methods_agree_with_cpython(tmp_path: Path):
+    """Regression: a bytes literal stopped the translation, so quote() and normpath() couldn't translate."""
+    outcomes = run(BYTES_CASES, tmp_path)
     assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
 
 

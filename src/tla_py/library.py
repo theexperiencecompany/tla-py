@@ -189,6 +189,8 @@ READ_METHODS: dict[str, Callee] = {
     "removeprefix": signature("prefix, /", 'MRemoveAffix({self}, {prefix}, "removeprefix")'),
     "removesuffix": signature("suffix, /", 'MRemoveAffix({self}, {suffix}, "removesuffix")'),
     "join": signature("iterable, /", "MJoin({self}, {iterable})"),
+    "encode": signature("encoding=, errors=", 'MCodec({self}, {encoding}, {errors}, "encode")'),
+    "decode": signature("encoding=, errors=", 'MCodec({self}, {encoding}, {errors}, "decode")'),
     "ljust": signature("width, fillchar=, /", 'MJustify({self}, {width}, {fillchar}, "ljust")'),
     "rjust": signature("width, fillchar=, /", 'MJustify({self}, {width}, {fillchar}, "rjust")'),
     "center": signature("width, fillchar=, /", 'MJustify({self}, {width}, {fillchar}, "center")'),

@@ -11,7 +11,7 @@ from tla_py.checker import check
 from tla_py.model import load_model
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.replay import replay
-from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.verdict import Outcome, Result
 
 REALCODE = Path(__file__).parent / "models" / "realcode"
@@ -180,3 +180,19 @@ def test_a_stand_in_that_never_answers_stops_the_check():
     with pytest.raises(EnvironmentDeclarationError, match="virtual time"):
         run("stuck_stand_in")
     assert time.monotonic() - started < 5
+
+
+def test_wait_for_on_an_environment_call_is_refused(tmp_path: Path):
+    """Regression: under an environment, asyncio's own RuntimeError counted as an application raise, so the
+    task ended silently and the check passed on a two-state space."""
+    path = tmp_path / "wait_for_io.py"
+    path.write_text(
+        "import asyncio\n\nimport fakeredis\nimport tla_py as tla\n\n"
+        "client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer())\n"
+        "tla.environment(client)\nwritten = False\n\n\n"
+        "@tla.max_calls(1)\nasync def write() -> None:\n    global written\n"
+        "    await asyncio.wait_for(client.set('k', 1), 5)\n    written = True\n\n\n"
+        "def written_implies_key() -> bool:\n    return not written or tla.peek(client.exists('k')) == 1\n"
+    )
+    with pytest.raises(UnschedulableAwaitError, match="inside an asyncio task"):
+        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)

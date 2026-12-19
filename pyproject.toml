@@ -29,7 +29,7 @@ fakeredis = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "fakeredis>=2.34"]
+dev = ["pytest>=8", "fakeredis>=2.34", "attrs>=26.1.0", "pydantic>=2.14.4"]
 
 [build-system]
 requires = ["hatchling"]

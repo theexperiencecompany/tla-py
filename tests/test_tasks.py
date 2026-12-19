@@ -8,7 +8,7 @@ import pytest
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
-from tla_py.tasks import SharedStateError, UnschedulableAwaitError
+from tla_py.tasks import SharedStateError
 from tla_py.tlc import run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome, Result
@@ -171,15 +171,6 @@ def test_untranslatable_async_code_names_the_construct(name: str, tmp_path: Path
     model = load_model(path)
     with pytest.raises(TranslationError, match=re.escape(message)):
         translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
-
-
-def test_direct_engine_refuses_an_unknown_awaitable(tmp_path: Path):
-    path = tmp_path / "unknown.py"
-    path.write_text(
-        REFUSED["unknown_awaitable"][0].replace("asyncio.wait_for(asyncio.sleep(0), 1)", "asyncio.Event().wait()")
-    )
-    with pytest.raises(UnschedulableAwaitError, match="awaits"):
-        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
 
 
 def test_direct_engine_refuses_state_shared_across_an_await(tmp_path: Path):

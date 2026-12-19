@@ -5,25 +5,11 @@ injected faults included, without searching. A regression test can call replay()
 bug the checker found, the way a hand-written test would drive the same interleaving with barriers.
 """
 
-import asyncio
-
+from tla_py.loop import CheckedLoop
 from tla_py.model import Model
-from tla_py.realcode import CLOCK_EPOCH, environment_of
-from tla_py.tasks import (
-    Applied,
-    Call,
-    Failed,
-    Resume,
-    Run,
-    Settle,
-    Start,
-    Tick,
-    format_schedule,
-    parse_schedule,
-    settle_label,
-    task_label,
-)
-from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, describe_error, evaluate_properties
+from tla_py.realcode import environment_of
+from tla_py.tasks import Applied, Failed, Run, Transition, describe_failure, format_schedule, parse_schedule
+from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, evaluate_properties
 
 
 class ScheduleError(Exception):
@@ -38,18 +24,28 @@ def replay(
     max_faults: int = 1,
     max_clock_steps: int = 1,
     is_strict_throws: bool = False,
+    crashes: bool = False,
+    expected: tuple[type[BaseException], ...] = (),
 ) -> Result:
     """Run a schedule; the result's trace is every step it took, up to the first one that breaks a rule."""
     initial, transitions = parse_schedule(model, schedule)
     environment = environment_of(model.module)
     if environment is not None:
         environment.capture()
-    loop = asyncio.new_event_loop()
-    run = Run(model, loop, max_tasks, max_faults=max_faults, max_clock_steps=max_clock_steps)
+    loop = CheckedLoop()
+    run = Run(
+        model,
+        loop,
+        max_tasks,
+        max_faults=max_faults,
+        max_clock_steps=max_clock_steps,
+        crashes=crashes,
+        expected=expected,
+    )
     try:
         run.reset(initial)
         trace = [Step(INITIAL_LABEL, run.globals())]
-        taken = []
+        taken: list[Transition] = []
         for transition in (None, *transitions):
             if transition is not None:
                 label = _label(run, transition)
@@ -57,13 +53,13 @@ def replay(
                 taken.append(transition)
                 if isinstance(outcome, Failed):
                     trace.append(Step(label + run.step_note(), {}))
-                    message = describe_error(outcome.error, model)
-                    return _result(Outcome.EXCEPTION, message, trace, initial, taken)
+                    return _result(Outcome.EXCEPTION, describe_failure(outcome, model), trace, initial, taken)
                 if outcome is not Applied.STEPPED:
                     raise ScheduleError(f"step {len(taken)} ({label}) can't be taken here: it gave {outcome.value}")
                 trace.append(Step(label + run.step_note(), run.globals()))
-            key = run.key()
-            failure = evaluate_properties(model, key, run.key, lambda: None, is_strict_throws=is_strict_throws)
+            failure = evaluate_properties(
+                model, run.state_key(), run.state_key, lambda: None, is_strict_throws=is_strict_throws
+            )
             if failure:
                 return _result(failure[0], failure[1], trace, initial, taken)
         return _result(Outcome.PASSED, "", trace, initial, taken)
@@ -75,24 +71,11 @@ def replay(
             environment.restore()
 
 
-def _label(run: Run, transition: Start | Resume | Call | Settle | Tick) -> str:
-    match transition:
-        case Start(action=action, arguments=arguments):
-            slot = next((index for index, task in enumerate(run.tasks) if task is None), len(run.tasks))
-            return task_label(action.label(arguments), slot + 1, is_resume=False)
-        case Resume(slot=slot):
-            task = run.tasks[slot - 1]
-            if task is None:
-                raise ScheduleError(f"the schedule resumes task {slot}, but no task {slot} is in flight")
-            return task_label(task.label(), slot, is_resume=True)
-        case Call(action=action, arguments=arguments):
-            return action.label(arguments)
-        case Settle(slot=slot):
-            return settle_label(slot)
-        case Tick():
-            deadline = None if run.environment is None else run.environment.next_deadline()
-            return "time passes" if deadline is None else f"time passes to +{deadline - CLOCK_EPOCH:g}s"
-    raise TypeError(f"not a transition: {transition!r}")
+def _label(run: Run, transition: Transition) -> str:
+    try:
+        return run.label(transition)
+    except LookupError as error:
+        raise ScheduleError(f"the schedule resumes a task that isn't in flight: {error}") from error
 
 
 def _result(outcome: Outcome, message: str, trace: list[Step], initial: int, taken: list) -> Result:

@@ -27,8 +27,10 @@ With more than one file, tla-py prints `Checking <file>` before each one (`Check
 | `--max-states N` | Stop after N distinct states (exit 2: the search is incomplete) |
 | `--max-tasks N` | Async calls in flight at once (default 2) |
 | `--max-faults N` | Injected I/O failures per behaviour (default 1; 0 turns faults off) |
-| `--max-clock-steps N` | Times logical time may jump to the next expiry (default 1) |
+| `--max-clock-steps N` | Times logical time may jump forward, to a key's expiry or a timeout (default 1) |
 | `--replay SCHEDULE` | Run one printed schedule against the real code, then stop |
+| `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
+| `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |
 | `--engine tlc\|python` | `tlc` translates to TLA+ and checks with TLC (default); `python` runs the Python directly |
 | `--no-cross-check` | With `--engine tlc`, skip checking TLC's verdict against Python |
 | `--emit-tla DIR` | Write the TLA+ module, its config and TLC's output to DIR |

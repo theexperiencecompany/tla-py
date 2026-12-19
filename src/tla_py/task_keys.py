@@ -1,0 +1,297 @@
+"""Key the values a suspended task holds, including what asyncio and frameworks keep in a task's frames.
+
+fingerprint keys plain values and objects by their contents. A framework's frames also hold futures,
+other tasks, the event loop, context variables, partials and loggers; this walk keys each of those by
+what decides how the code goes on (a future's state and result, a task's name and state), never by
+its address, so two replays that reach the same configuration key the same.
+"""
+
+import asyncio
+import contextvars
+import dataclasses
+import enum
+import functools
+import logging
+import threading
+import types
+import weakref
+from collections.abc import Callable
+
+from tla_py.fingerprint import Hook, _Walk, instance_fields
+
+THREAD_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
+GENERATOR_TYPES = (types.CoroutineType, types.GeneratorType, types.AsyncGeneratorType)
+PIPELINE_ITERATORS = (enumerate, zip, map, filter, reversed)
+SEQUENCE_ITERATORS = tuple(
+    type(iterator)
+    for iterator in (iter([]), iter(()), iter(range(0)), iter({}), iter({}.values()), iter({}.items()), iter(""))
+)
+
+
+class StateWalk(_Walk):
+    """fingerprint's walk, knowing asyncio's objects; task_name names a task the same on every replay."""
+
+    def __init__(self, hook: Hook | None, task_name: Callable[[asyncio.Task], str]) -> None:
+        super().__init__(hook)
+        self.task_name = task_name
+        self.addresses = False
+
+    def resolve(self, key: object) -> object:
+        """Key an int that is the address of an object this walk numbered by that number; others by value."""
+        if not self.addresses:
+            return key
+        if isinstance(key, _Address):
+            number = self.numbers.get(key.value)
+            return ("int", key.value) if number is None else ("address of", number)
+        if isinstance(key, tuple):
+            return tuple(self.resolve(item) for item in key)
+        if isinstance(key, frozenset):
+            return frozenset(self.resolve(item) for item in key)
+        return key
+
+    def key(self, value: object) -> object:
+        kind = type(value)
+        if kind in PLAIN_KINDS:
+            return (kind.__name__, value)
+        if kind is int:
+            if _looks_like_address(value):  # type: ignore[arg-type]
+                # Code that keys a cache by id(obj) holds addresses, which differ on every replay: see resolve().
+                self.addresses = True
+                return _Address(value)  # type: ignore[arg-type]
+            return ("int", value)
+        if kind is types.MethodType:
+            # The object a bound method is bound to is keyed in this walk, so what it shares is seen.
+            return ("method", value.__func__.__qualname__, self.key(value.__self__))  # type: ignore[attr-defined]
+        if self.hook is not None and (hooked := self.hook(value)) is not None:
+            return hooked
+        return _KEYERS[_kind_of(kind)](self, value)
+
+    def _plain(self, value: object) -> object:
+        return super().key(value)
+
+    def _task(self, value: asyncio.Task) -> object:
+        return ("task", self.task_name(value), self._outcome(value))
+
+    def _future(self, value: asyncio.Future) -> object:
+        return ("future", self._numbered(value, lambda: self._outcome(value)))
+
+    def _handle(self, value: asyncio.Handle) -> object:
+        callback = value._callback  # type: ignore[attr-defined]
+        return ("handle", getattr(callback, "__qualname__", type(callback).__qualname__), value.cancelled())
+
+    def _context(self, value: contextvars.Context) -> object:
+        items = sorted(value.items(), key=lambda item: item[0].name)
+        return ("context", tuple((variable.name, self.key(item)) for variable, item in items))
+
+    def _token(self, value: contextvars.Token) -> object:
+        old = value.old_value
+        return ("token", value.var.name, "missing" if old is contextvars.Token.MISSING else self.key(old))
+
+    def _set(self, value: set | frozenset) -> object:
+        if value and all(isinstance(item, asyncio.Task) for item in value):
+            # A set of tasks (a TaskGroup's) iterates in hash order, but each task keys by its stable name.
+            return (type(value).__name__, frozenset(self.key(item) for item in value))
+        return super().key(value)
+
+    def _bound_builtin(self, value: object) -> object:
+        bound = getattr(value, "__self__", None)
+        if isinstance(bound, types.ModuleType) or bound is None:
+            return super().key(value)
+        # A bound builtin (items.append, obj.__eq__) is its name and the object it is bound to.
+        return ("bound builtin", value.__qualname__, self.key(bound))  # type: ignore[attr-defined]
+
+    def _generator(self, value: object) -> object:
+        frame = next(
+            (getattr(value, name) for name in ("cr_frame", "gi_frame", "ag_frame") if getattr(value, name, None)),
+            None,
+        )
+        return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
+
+    def _iterator(self, value: object) -> object:
+        # enumerate, zip, map, a list's iterator: what they will yield is what their reduction names.
+        return ("iterator", type(value).__qualname__, self.key(value.__reduce__()[1:]))  # type: ignore[attr-defined]
+
+    def _traceback(self, value: types.TracebackType) -> object:
+        entries = []
+        current: types.TracebackType | None = value
+        while current is not None:
+            entries.append((current.tb_frame.f_code.co_qualname, current.tb_lineno))
+            current = current.tb_next
+        return ("traceback", tuple(entries))
+
+    def _function(self, value: types.FunctionType) -> object:
+        if not value.__closure__:
+            return super().key(value)
+        # A closure (a callback a framework keeps) is its code and what it captured.
+        return self._numbered(value, lambda: ("closure", value.__qualname__, tuple(map(self._cell, value.__closure__))))
+
+    def _slotted(self, value: object) -> object:
+        return self._object(value, {name: getattr(value, name) for name in _slots(type(value)) if hasattr(value, name)})
+
+    def _instance(self, value: object) -> object:
+        return self._object(value, _state_fields(value))
+
+    def _object(self, value: object, fields: dict[str, object]) -> object:
+        return self._numbered(
+            value,
+            lambda: (type(value).__qualname__, tuple((name, self.key(fields[name])) for name in sorted(fields))),
+        )
+
+    def _numbered(self, value: object, contents: Callable[[], object]) -> object:
+        """Key an object by its place in the walk, numbered before its contents so a cycle through it ends."""
+        number = self.numbers.get(id(value))
+        if number is not None:
+            return ("ref", number)
+        number = len(self.numbers) + 1
+        self.numbers[id(value)] = number
+        self.held.append(value)
+        return (number, contents())
+
+    def _cell(self, cell: types.CellType) -> object:
+        try:
+            return self.key(cell.cell_contents)
+        except ValueError:
+            return ("empty cell",)
+
+    def _outcome(self, future: asyncio.Future) -> object:
+        if not future.done():
+            return "pending"
+        if future.cancelled():
+            return "cancelled"
+        # The private fields: result() and exception() would mark an error retrieved, which crash mode reads.
+        error = future._exception  # type: ignore[attr-defined]
+        return ("raised", self.key(error)) if error is not None else ("result", self.key(future._result))  # type: ignore[attr-defined]
+
+
+def _state_fields(value: object) -> dict[str, object]:
+    """An object's attributes, less those a functools.cached_property computed: a cache, filled on first use."""
+    fields = instance_fields(value)
+    cached = _cached_properties(type(value))
+    return {name: item for name, item in fields.items() if name not in cached} if cached else fields
+
+
+@functools.cache
+def _cached_properties(cls: type) -> frozenset[str]:
+    return frozenset(
+        name for base in cls.__mro__ for name, item in vars(base).items() if isinstance(item, functools.cached_property)
+    )
+
+
+def _slots(cls: type) -> tuple[str, ...]:
+    """The slot names a class and its bases declare, for objects that have no __dict__."""
+    names: list[str] = []
+    for base in cls.__mro__:
+        declared = base.__dict__.get("__slots__", ())
+        names += [declared] if isinstance(declared, str) else [name for name in declared if name != "__weakref__"]
+    return tuple(dict.fromkeys(names))
+
+
+# CPython's objects sit at 16-byte aligned heap addresses far above any count code keeps in practice.
+ADDRESS_FLOOR = 1 << 32
+ADDRESS_ALIGNMENT = 16
+
+
+def _looks_like_address(value: int) -> bool:
+    return value >= ADDRESS_FLOOR and value % ADDRESS_ALIGNMENT == 0
+
+
+class _Address:
+    """An int that may be id(obj), until the walk knows every object it numbered."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __hash__(self) -> int:
+        return hash(self.value)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Address) and other.value == self.value
+
+
+PLAIN_KINDS = frozenset({str, bool, float, complex, bytes, type(None)})
+
+
+def _keyer(method: str, *, value: object | None = None) -> Callable[[StateWalk, object], object]:
+    if value is not None:
+        return lambda _walk, _item: value
+    return lambda walk, item: getattr(walk, method)(item)
+
+
+_KEYERS: dict[str, Callable[[StateWalk, object], object]] = {
+    "plain": _keyer("_plain"),
+    "task": _keyer("_task"),
+    "future": _keyer("_future"),
+    "loop": _keyer("", value=("loop",)),
+    "handle": _keyer("_handle"),
+    "context": _keyer("_context"),
+    "contextvar": lambda _walk, item: ("contextvar", item.name),  # type: ignore[attr-defined]
+    "token": _keyer("_token"),
+    "set": _keyer("_set"),
+    "bound builtin": _keyer("_bound_builtin"),
+    "descriptor": lambda _walk, item: ("callable", item.__qualname__),  # type: ignore[attr-defined]
+    "thread lock": lambda _walk, item: ("thread-lock", item.locked() if hasattr(item, "locked") else None),  # type: ignore[attr-defined]
+    "weakref": lambda walk, item: ("weakref", walk.key(item())),  # type: ignore[operator]
+    "generator": _keyer("_generator"),
+    "iterator": _keyer("_iterator"),
+    "traceback": _keyer("_traceback"),
+    "frame": lambda _walk, item: ("frame", item.f_code.co_qualname, item.f_lineno),  # type: ignore[attr-defined]
+    "partial": lambda walk, item: ("partial", walk.key(item.func), walk.key(item.args), walk.key(item.keywords)),  # type: ignore[attr-defined]
+    "logger": lambda _walk, item: ("logger", item.name),  # type: ignore[attr-defined]
+    "module": lambda _walk, item: ("module", item.__name__),  # type: ignore[attr-defined]
+    "mappingproxy": lambda walk, item: ("mappingproxy", walk.key(dict(item))),  # type: ignore[call-overload]
+    "typing": lambda _walk, item: ("type", repr(item)),
+    "sentinel": lambda walk, item: walk._numbered(item, lambda: "object"),
+    "function": _keyer("_function"),
+    "slotted": _keyer("_slotted"),
+    "instance": _keyer("_instance"),
+}
+
+_KINDS: tuple[tuple[type | tuple[type, ...], str], ...] = (
+    (asyncio.Task, "task"),
+    (asyncio.Future, "future"),
+    (asyncio.AbstractEventLoop, "loop"),
+    (asyncio.Handle, "handle"),
+    (contextvars.Context, "context"),
+    (contextvars.ContextVar, "contextvar"),
+    (contextvars.Token, "token"),
+    ((set, frozenset), "set"),
+    ((types.MethodWrapperType, types.BuiltinMethodType), "bound builtin"),
+    ((types.WrapperDescriptorType, types.MethodDescriptorType, types.ClassMethodDescriptorType), "descriptor"),
+    (THREAD_LOCK_TYPES, "thread lock"),
+    (weakref.ref, "weakref"),
+    (GENERATOR_TYPES, "generator"),
+    ((*PIPELINE_ITERATORS, *SEQUENCE_ITERATORS), "iterator"),
+    (types.TracebackType, "traceback"),
+    (types.FrameType, "frame"),
+    (functools.partial, "partial"),
+    (logging.Logger, "logger"),
+    (types.ModuleType, "module"),
+    (types.MappingProxyType, "mappingproxy"),
+    (types.GenericAlias, "typing"),
+    (types.FunctionType, "function"),
+)
+
+
+@functools.cache
+def _kind_of(kind: type) -> str:
+    """How the walk keys values of a type, decided once per type."""
+    for types_of, name in _KINDS:
+        if issubclass(kind, types_of):
+            return name
+    if kind is object:
+        return "sentinel"  # MISSING = object(): only its identity means anything
+    if kind.__module__ in ("typing", "typing_extensions"):
+        return "typing"
+    if issubclass(kind, BaseException | type | enum.Enum) or kind.__module__ == "builtins":
+        return "plain"
+    has_dict = kind.__dictoffset__ != 0
+    if not has_dict and _slots(kind):
+        return "slotted"
+    if has_dict or dataclasses.is_dataclass(kind):
+        # A callable object (a tool, a runnable) is still an object: its attributes are its state.
+        return "instance"
+    if kind.__module__ == "itertools":
+        return "iterator"
+    return "plain"

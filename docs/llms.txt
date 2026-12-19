@@ -42,9 +42,13 @@ def never_overdrawn() -> bool:
   - `tla.bind(module, name=obj)` replaces a dependency, before every replay.
   - `tla.environment(obj)` makes every call on `obj` a place where another task can run, and a place the call can fail. The failure is injected either before the call (`ConnectionError`) or after it ran (`TimeoutError`).
   - A `redis.asyncio` client such as `fakeredis.FakeAsyncRedis` is understood natively: the server's contents are state, and expiry runs on tla-py's logical clock (`tla.clock`).
-- `@tla.max_calls(n)` caps how often an action runs. `tla.peek(...)` reads a stand-in from inside a rule. `tla.state(obj)` declares in-memory state outside the module.
+- `@tla.max_calls(n)` caps how often an action runs. `@tla.expected(Error)` documents an exception an action may end with (for `--crashes`). `tla.peek(...)` reads a stand-in from inside a rule. `tla.state(obj)` declares in-memory state outside the module.
 - Only a dependency that holds shared state (Redis, a database, a queue) needs a stand-in. For inputs (HTTP, LLM, webhooks, time), stub the call and make each outcome a choice.
-- Real-code models are checked by running them, not by translating them. Code must be deterministic (no real clock or random). Not supported yet: `async for`, `await` inside `finally:`, and awaiting anything that isn't a declared stand-in. tla-py stops and names the line.
+- Real-code models are checked by running them, not by translating them, on real asyncio with an event loop tla-py controls. Every task the code starts (`create_task`, `gather`, `TaskGroup`, anyio task groups) is scheduled like an action's task, and every wait on a `Queue`, `Event`, `Semaphore`, `Condition` or `Lock` is a place another task can run. So whole frameworks (LangGraph `ainvoke`, openai-agents `Runner.run`) can be checked. Tasks the code starts are numbered after `--max-tasks`.
+- `asyncio.timeout` and `wait_for` run on tla-py's clock: the trace shows `time passes to +1s: timeout fires [task 1]`. A timeout never fires before a shorter sleep ends. Each firing costs a clock step (`--max-clock-steps`).
+- Inside a step, `time.time`/`monotonic`/`perf_counter`, `datetime.now`, `uuid1`/`uuid4`/`uuid6`/`uuid7`, `random` (module functions and a new `Random()`), `os.urandom` and `secrets` give the same answers on every replay, seeded per task. Anything else that differs between runs stops the check, naming the first step that came out different.
+- Starting a thread inside a step (`run_in_executor`, `to_thread`, `ThreadPoolExecutor`) stops the check and names the line; tla-py doesn't interleave threads yet. For LangGraph use `await graph.ainvoke(...)` with `async def` nodes.
+- `--crashes` reports any exception an action ends with, and any error in a task nothing awaited, even with no rules. Mark designed exceptions with `@tla.expected(ValueError)` on the action, or `--expect ValueError` on the command line. Injected stand-in failures are never crashes.
 
 ```python
 import fakeredis
@@ -70,7 +74,7 @@ Prove every check can fail before trusting a pass: break the code once (drop a g
 
 `tla-py FILE...`. Each file is a Python model (`.py`) or a TLA+ spec (`Spec.tla`, with `Spec.cfg`). Main options:
 
-- **Search:** `--max-states N`, `--max-tasks N`, `--max-faults N` (default 1; 0 turns faults off), `--max-clock-steps N`, `--check-deadlock`, `--strict-throws`.
+- **Search:** `--max-states N`, `--max-tasks N`, `--max-faults N` (default 1; 0 turns faults off), `--max-clock-steps N`, `--check-deadlock`, `--strict-throws`, `--crashes` (with `--expect EXCEPTION`).
 - **Engine:** `--engine tlc|python` (python runs the model directly, without TLC). `--no-cross-check`.
 - **Output:** `--emit-tla DIR` writes the TLA+ module, its config and TLC's output. `--frame` prints the model's TLA+ outline. `--explain` prints, as JSON, which functions can be checked and why not.
 - **Other:** `--replay SCHEDULE`; TLC's own options pass through. `tla-py tlapm Module.tla` runs the TLA+ proof system.
@@ -85,7 +89,7 @@ Exit codes:
 | 4 | TLC and Python disagree (a tla-py bug; please report it) |
 | 5 | no Java |
 | 11 | deadlock |
-| 12 | invariant violated |
+| 12 | invariant violated, or an exception (a crash, with `--crashes`) |
 
 ## Python API
 

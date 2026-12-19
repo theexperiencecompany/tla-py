@@ -122,7 +122,7 @@ def test_state_another_module_keeps_must_be_declared():
 
 
 def test_a_task_holding_an_uncomparable_object_names_it():
-    with pytest.raises(UnkeyableValueError, match=r"local guard in write \(unkeyable.py:15\)"):
+    with pytest.raises(UnkeyableValueError, match=r"local guard in write \(unkeyable.py:13\)"):
         run("unkeyable")
 
 

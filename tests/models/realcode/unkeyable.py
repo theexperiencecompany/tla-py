@@ -1,6 +1,4 @@
-"""A task holds an object tla-py can't compare (a thread lock) across an await."""
-
-import threading
+"""A task holds an object tla-py can't compare (a memoryview) across an await."""
 
 import fakeredis
 
@@ -11,7 +9,7 @@ tla.environment(redis)
 
 
 async def write() -> None:
-    guard = threading.Lock()
+    guard = memoryview(b"guard")
     await redis.set("k", "1")
     del guard
 

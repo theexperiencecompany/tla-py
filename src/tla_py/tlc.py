@@ -1,6 +1,5 @@
 """Run the official TLC model checker on a translated model and read its verdict."""
 
-import asyncio
 import dataclasses
 import itertools
 import re
@@ -11,6 +10,7 @@ from pathlib import Path
 
 from tla_py.fingerprint import fingerprint
 from tla_py.liveness import Tracker
+from tla_py.loop import CheckedLoop
 from tla_py.model import Model, State
 from tla_py.objects import HEAP_FIELD, Decoder
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
@@ -362,7 +362,7 @@ class _AsyncTrace:
         self.model = model
         self.max_tasks = max_tasks
         self.is_strict_throws = is_strict_throws
-        self.loop = asyncio.new_event_loop()
+        self.loop = CheckedLoop()
         self.labelled: list[Step] = []
         self.transitions: list[Transition] = []
         self.keys: list[object] = []

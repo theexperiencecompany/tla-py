@@ -110,12 +110,141 @@ The Redis write landed, the reply timed out, and the claim was left behind forev
 | `tla.bind(module, name=obj)` | Make your code use the stand-in |
 | `@tla.max_calls(n)` | This action happens at most n times |
 | `tla.peek(...)` | Read a stand-in's value inside a rule |
-| `tla.clock` | Time only moves when tla-py moves it, so keys expire at a chosen moment |
+| `tla.clock` | Time only moves when tla-py moves it, so keys expire and timeouts fire at a chosen moment |
+| `@tla.expected(Error)` | With `--crashes`, this action may end with this exception |
 | `--max-faults N` | How many calls may fail in one run (default 1; 0 turns failures off) |
 | `--replay '<schedule>'` | Re-run one printed trace against your real code |
+| `--crashes` | Report any exception the model doesn't expect, even with no rules |
+
+## Frameworks that start their own tasks
+
+Real async code rarely awaits one thing at a time. It calls `asyncio.gather`, opens a `TaskGroup`, starts background work with `create_task`, and passes items over a `Queue`. Agent frameworks (LangGraph, openai-agents, pydantic-ai, llama-index workflows) do all of this inside one call.
+
+tla-py runs your code on real asyncio, on an event loop it controls. Every task the code starts, yours or the framework's, is a task tla-py schedules. Whenever more than one task could run next, tla-py tries each one.
+
+```python
+# fan_out.py
+import asyncio
+import tla_py as tla
+
+count = 0
+finished = False
+
+
+async def bump() -> None:
+    global count
+    seen = count
+    await asyncio.sleep(0)
+    count = seen + 1
+
+
+@tla.max_calls(1)
+async def fan_out() -> None:
+    global finished
+    await asyncio.gather(bump(), bump())
+    finished = True
+
+
+def counts_both() -> bool:
+    return not finished or count == 2
+```
+
+```text
+$ tla-py fan_out.py
+Error: Invariant counts_both is violated.
+State 2: <fan_out() [task 1]>
+State 3: <bump() [task 3]>
+State 4: <bump() [task 4]>
+State 5: <bump() resumes [task 3]>
+State 6: <bump() resumes [task 4]>
+State 7: <fan_out() resumes [task 1]>     count = 1, finished = True
+Replay it: tla-py fan_out.py --replay 'init 0; start fan_out 0; resume 3; resume 4; resume 3; resume 4; resume 1'
+```
+
+Tasks your actions start are numbered after the ones tla-py starts (`--max-tasks`), in the order they were created. The same works for:
+
+- `asyncio.gather`, `asyncio.TaskGroup`, `create_task`, `ensure_future`, and anyio task groups on the asyncio backend
+- waiting on an `asyncio.Queue`, `Event`, `Semaphore`, `Condition` or `Lock`
+- cancelling: `task.cancel()`, and a `TaskGroup` cancelling the other tasks when one fails
+- `async for` over an async generator
+
+A call to a stand-in from any of these tasks can still pause and fail, as above.
+
+### Timeouts
+
+`asyncio.timeout` and `asyncio.wait_for` run on tla-py's clock, which only moves when tla-py moves it. When a timeout is waiting, tla-py tries letting the time run out at each point, so you see both outcomes: the call finishes, or it times out.
+
+```text
+State 2: <slow() [task 1]>
+State 3: <time passes to +1s: timeout fires [task 1]>
+State 4: <slow() resumes [task 1]>     result = 'timed out', time = '+1s'
+```
+
+A timeout never fires before a shorter `asyncio.sleep` has ended, so `wait_for(sleep(0.5), timeout=1)` never times out. Each timeout that fires costs one clock step: `--max-clock-steps` (default 1) says how many may happen in one run.
+
+## The same result every time
+
+To replay a trace, tla-py must get the same result each time it runs the same steps. So while your code runs, tla-py makes these calls give the same answers every time:
+
+| Call | What it returns |
+| --- | --- |
+| `time.time()`, `time_ns()`, `datetime.now()`, `utcnow()`, `today()` | tla-py's clock, which starts at 2026-01-01 00:00 UTC |
+| `time.monotonic()`, `perf_counter()` | Seconds since that start |
+| `uuid.uuid4()`, `random.random()` and the other `random` functions, a new `random.Random()`, `os.urandom()`, `secrets` | Numbers from a fixed seed. Each task has its own seed, so one task's numbers don't depend on when another task ran |
+| `uuid.uuid1()`, and any `uuid6()` or `uuid7()` (the `uuid6` package, LangGraph's own copy) | Ids that still go up in the order they were made |
+
+This works however the code imported the function (`from time import time` included).
+
+Anything else that changes between runs, such as a counter at module level in a library, still stops the check. tla-py says which step first came out different and where each task was:
+
+```text
+tla-py can't check model.py: replaying the schedule init 0; start take 0; resume 1 reached a different
+state than recording it did, first after step 1 (start take 0): take() [task 1] at model.py:14. ...
+```
+
+Declare that state with `tla.state(...)`, or keep it out of the code under check.
+
+## Crash mode: any exception is a finding
+
+Sometimes you don't have a rule to write yet. You just want to know whether the code can crash. `--crashes` runs every order of every task, like a normal check, and reports any exception an action ends with, even when the model has no rules:
+
+```text
+$ tla-py close.py --crashes
+Error: Crash: RuntimeError: closed twice at close.py:19, which the model doesn't expect
+State 2: <close() [task 1]>
+State 3: <close() [task 2]>
+State 4: <close() resumes [task 1]>
+State 5: <close() resumes [task 2]>
+```
+
+It also reports an exception in a task nothing ever awaited, which plain asyncio only logs.
+
+Some exceptions are part of the design, like a `ValueError` for bad input. Tell tla-py about them, and it won't report them:
+
+```python
+@tla.expected(ValueError)       # this action may end with a ValueError
+async def submit(...) -> None:
+    ...
+```
+
+or on the command line: `tla-py model.py --crashes --expect ValueError --expect app.errors.Conflict`.
+
+Failures tla-py injected at a stand-in (and errors your code raised while handling one) are never crashes: the stand-in failing is the point.
+
+## Threads
+
+tla-py doesn't interleave threads yet. When code under check starts a thread inside a step (`run_in_executor`, `asyncio.to_thread`, a `ThreadPoolExecutor`), the check stops and names the line:
+
+```text
+tla-py can't check model.py: config.py:707 starts a thread (ThreadPoolExecutor.submit of Context.run),
+called from model.py:31; tla-py doesn't interleave threads yet, so it can't check this step.
+```
+
+Many frameworks have an async path that stays on one thread. For LangGraph, call `await graph.ainvoke(...)` and write the nodes as `async def`.
 
 ### Good to know
 
 - Real code is checked by running it, not by translating it to TLA+. tla-py picks this for you.
-- Your code has to behave the same way every time it runs the same steps. If it reads the real clock or random numbers, tla-py stops and tells you.
-- Not supported yet: `async for`, an `await` inside `finally:`, and awaiting anything that isn't a declared stand-in. tla-py stops and names the line.
+- Checking a whole framework run is slower than checking a small model: expect tens of states per second, not thousands. Keep the run small (two or three tool calls), and turn off failures you don't need with `--max-faults 0`.
+- A task cancelled before it ever ran never starts its body, exactly as in asyncio.
+- Not supported yet: threads (see above), and awaiting something that isn't an asyncio future. tla-py stops and names the line.

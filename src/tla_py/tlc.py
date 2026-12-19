@@ -23,7 +23,7 @@ COUNTS = re.compile(r"^([\d,]+) states generated, ([\d,]+) distinct states found
 DEPTH = re.compile(r"^The depth of the complete state graph search is (\d+)\.$")
 INVARIANT = re.compile(r"^Error: Invariant (\S+) is violated")
 STEP_RULE = re.compile(r"^Error: Action property Prop_(\w+) is violated\.$")
-TEMPORAL = re.compile(r"^Error: Temporal propert(?:y|ies) (.+?) (?:was|were) violated\.$")
+TEMPORAL = re.compile(r"^Error: Temporal propert(?:y|ies)(.*) (?:was|were) violated\.$")
 BACK_TO = re.compile(r"^Back to state (\d+): ")
 STUTTERING = re.compile(r"^State \d+: Stuttering$")
 ASSERT_MESSAGE = re.compile(r'^"(tla-py-(?:exception|gap)): (.*)"$')
@@ -95,8 +95,11 @@ def _verdict(output: str, lines: list[str], reader: "_SyncTrace | _AsyncTrace", 
             message = reader.confirm_step_rule_fails(name)
             return Result(Outcome.STEP_RULE, message, reader.steps(), **counts, property_name=name)
         if match := TEMPORAL.match(line):
-            # TLC names each property the lasso violates; the first is the one reported.
-            name = match.group(1).split(",")[0].strip().removeprefix("Prop_")
+            # TLC names each property the lasso violates ("A, B, and C"); the first is the one reported.
+            names = re.findall(r"Prop_(\w+)", match.group(1))
+            if not names:
+                raise TlcError("TLC reported a temporal property violation without naming it:\n" + output)
+            name = names[0]
             steps, lasso = reader.lasso(_back_to(lines[index:]))
             message = f"Temporal property {name} was violated."
             return Result(Outcome.TEMPORAL, message, steps, **counts, lasso=lasso, property_name=name)
@@ -127,13 +130,17 @@ def _verdict(output: str, lines: list[str], reader: "_SyncTrace | _AsyncTrace", 
 
 
 def _back_to(lines: list[str]) -> int | None:
-    """Where a liveness counterexample loops back to, from TLC's last line about it; None when it stutters."""
+    """Where a liveness counterexample loops back to, from TLC's last line about it; None when it stutters.
+
+    A violation TLC finds while it builds the graph (a property it can refute on a finite prefix)
+    is printed with no marker; TLC reads it as the last state stuttering forever, and so does this.
+    """
     for line in lines:
         if match := BACK_TO.match(line):
             return int(match.group(1))
         if STUTTERING.match(line):
             return None
-    raise TlcError("TLC printed a liveness counterexample without its loop or stuttering:\n" + "\n".join(lines))
+    return None
 
 
 def _trace_states(model: Model, lines: list[str]) -> list[tuple[State, dict[str, object] | None]]:

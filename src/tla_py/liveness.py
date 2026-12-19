@@ -13,8 +13,9 @@ rules out loops where a fair action is neglected. The search, per property:
    loop inside it neglects the action too. A strongly fair action enabled somewhere and taken nowhere is
    avoided by dropping the states that enable it and splitting the rest again (Emerson and Lei's
    algorithm for fair cycles, which is what TLC's tableau search decides on these formulas).
-3. The counterexample is the shortest path to the nearest fair component, then a loop through it that
-   visits what fairness needs (an edge taking each action, a state disabling it) and returns.
+3. The counterexample enters the first fair component in the order TLC's depth-first search finds one,
+   at its root, by a shortest path, then follows a loop through it that visits what fairness needs (an
+   edge taking each action, a state disabling it) and returns; with nothing to visit it stutters.
 """
 
 import copy
@@ -373,9 +374,9 @@ def _shortest_path(
         node = queue.popleft()
         key, phase = node
         if phase == 0 and key in triggers and (key, 1) not in parents:
+            # Switching costs no step; the path may also go on before switching, to a later trigger.
             parents[(key, 1)] = node
             queue.appendleft((key, 1))
-            continue
         if phase == 1 and key in targets:
             path = []
             current: tuple[Key, int] | None = node

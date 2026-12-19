@@ -25,6 +25,8 @@ EXPECTED: dict[str, tuple[Outcome, str, list[str], int | None]] = {
     "never_decreases": (Outcome.STEP_RULE, "never_decreases", ["step(1)", "step(2)", "step(2)", "reset()"], None),
     "boundary": (Outcome.INVARIANT, "", ["increment()", "increment()", "increment()"], None),
     "async_job": (Outcome.TEMPORAL, "finishes", ["work() [task 1]"], None),
+    # Regression: the prefix must pass the first trigger (x = 0) to reach the one that breaks leads_to (x = 2).
+    "late_trigger": (Outcome.TEMPORAL, "is_even", ["advance()", "advance()", "advance()"], None),
 }
 PASSING = {
     "job_fair": 3,
@@ -186,3 +188,28 @@ def test_tlc_prints_the_counterexample_tla_ts_documents(name: str, tmp_path: Pat
     assert tlc.property_name == prop
     assert [step.label for step in tlc.trace[1:]] == labels
     assert (tlc.lasso.back_to if tlc.lasso else None) == back_to
+
+
+REALCODE = Path(__file__).parent / "models" / "realcode"
+
+
+def _check_real_code(name: str, max_faults: int) -> Result:
+    model = load_model(REALCODE / f"{name}.py")
+    return check(model, **SETTINGS, max_tasks=2, max_faults=max_faults, max_clock_steps=1)
+
+
+def test_real_code_delivery_runs_when_io_never_fails():
+    assert _check_real_code("dispatch_eventually_runs", max_faults=0).outcome is Outcome.PASSED
+
+
+def test_real_code_fault_strands_the_claim_so_the_call_never_runs():
+    result = _check_real_code("dispatch_eventually_runs", max_faults=1)
+    assert result.outcome is Outcome.TEMPORAL
+    assert result.property_name == "runs"
+    assert result.lasso is not None
+    assert lasso_differences(result.graph, "runs", result.lasso) == ""
+    assert any("injected" in step.label for step in result.trace)
+
+
+def test_real_code_releasing_the_claim_lets_the_retry_run_it():
+    assert _check_real_code("dispatch_releasing_eventually_runs", max_faults=1).outcome is Outcome.PASSED

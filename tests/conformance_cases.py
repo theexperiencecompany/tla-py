@@ -203,3 +203,4 @@ CASES += [
     f"type({value}).__name__" for value in ("1", "True", "'a'", "None", "[1]", "(1,)", "{1: 2}", "{1}", "range(2)")
 ]
 CASES += ["type(ValueError('x')).__qualname__", "type({}.keys()).__name__", "type(frozenset()).__name__"]
+CASES = list(dict.fromkeys(CASES))

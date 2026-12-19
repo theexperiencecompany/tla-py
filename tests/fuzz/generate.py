@@ -274,3 +274,152 @@ def generate_async(seed: int) -> str:
     if rng.random() < 0.3:
         lines += ["", "def check() -> int:", f"    return {rng.choice(CHECKS)}", ""]
     return "\n".join(lines)
+
+
+OBJECT_STATEMENTS = [
+    "if box.count < 3:\n    box.add(Item(v))",
+    "if box.items:\n    box.items.pop()",
+    "first.v = (first.v + v) % 3",
+    "box.count = (box.count + 1) % 3",
+    "box.count += v\nbox.count = box.count % 3",
+    "n = box.total() % 4",
+    "n = box.size % 4",
+    "other.count = 0",
+    "if item.v == v:\n    first = item",
+    "item.v = v\nn = (n + item.v) % 4",
+    "if len(first.tags) < 2:\n    first.tags.append(v)",
+    "if len(box.items) < 2:\n    box.items.append(first)",
+    "n = _helper(v, scale=2, extra=n) % 4",
+    "n = _helper(scale=1, x=v) % 4",
+    "n = _spread(v, 1, 2, w=v) % 4",
+    "flag = isinstance(first, Item) and not isinstance(box, Item)",
+    "flag = bool(box.items) and box.items[-1] is first",
+    "flag = first == Item(v)",
+    "flag = box.items == [first]",
+    "try:\n    n = box.items[v].v\nexcept IndexError:\n    n = 0",
+    "color = Color.RED if v else Color.BLUE",
+    "flag = color == Color.RED",
+    "n = color.value % 4",
+    "if box.bump(v):\n    flag = not flag",
+    "n = (n + len(box.items)) % 4",
+    "first = Item(n % 2)\nfirst.tags.append(v)",
+    "n = (box.count + _helper(first.v)) % 4",
+    "try:\n    frozen.k = v\nexcept AttributeError:\n    flag = not flag",
+    "if k == 'a':\n    other = box\nelse:\n    other = Box()",
+]
+
+OBJECT_INVARIANTS = [
+    "box.count < 3",
+    "n != 3",
+    "all(i.v < 2 for i in box.items)",
+    "not (flag and n == 2)",
+    "first.v < 2",
+    "len(box.items) <= 2",
+    "box is other or other.count == 0",
+    "color == Color.RED or n != 1",
+    "len(first.tags) < 2",
+]
+OBJECT_CHECKS = [
+    "box.items[n - 1].v if n else 0",
+    "first.tags[n - 1] if n else 0",
+    "frozen.k // (2 - n)",
+    "box.total() // (1 - first.v) if box.items else 0",
+]
+
+
+def generate_objects(seed: int) -> str:
+    """Return the source of one random model over classes, dataclasses, Enums, keywords and decorators."""
+    rng = random.Random(seed)
+    lines = [
+        "import enum",
+        "import functools",
+        "from dataclasses import dataclass, field",
+        "from typing import Literal",
+        "",
+        "Key = Literal['a', 'b']",
+        "",
+        "",
+        "class Color(enum.Enum):",
+        "    RED = 1",
+        "    BLUE = 2",
+        "",
+        "",
+        "@dataclass",
+        "class Item:",
+        "    v: Literal[0, 1]",
+        "    tags: list[int] = field(default_factory=list, init=False)",
+        "",
+        "",
+        "@dataclass(frozen=True)",
+        "class Frozen:",
+        "    k: int",
+        "",
+        "",
+        "class Box:",
+        "    limit = 3",
+        "",
+        "    def __init__(self) -> None:",
+        "        self.items = []",
+        "        self.count = 0",
+        "",
+        "    def add(self, item: Item) -> None:",
+        "        if len(self.items) < 2:",
+        "            self.items.append(item)",
+        "",
+        "    def total(self) -> int:",
+        "        return sum(i.v for i in self.items)",
+        "",
+        "    @property",
+        "    def size(self) -> int:",
+        "        return len(self.items)",
+        "",
+        "    def bump(self, by: int) -> bool:",
+        "        if self.count + by >= self.limit:",
+        "            return False",
+        "        self.count += by",
+        "        return True",
+        "",
+        "",
+        f"box = {rng.choice(['Box()', 'Box()'])}",
+        f"other = {rng.choice(['box', 'Box()'])}",
+        f"first = Item({rng.choice([0, 1])})",
+        "frozen = Frozen(1)",
+        f"color = {rng.choice(['Color.RED', 'Color.BLUE'])}",
+        "n = 0",
+        "flag = False",
+        "",
+        "",
+        "def _helper(x: int, *, scale: int = 1, **extra: int) -> int:",
+        "    return (x * scale + sum(extra.values())) % 3",
+        "",
+        "",
+        "def _spread(*values: int, w: int = 0) -> int:",
+        "    return (sum(values) + w) % 4",
+        "",
+        "",
+        "def _same(func):",
+        "    @functools.wraps(func)",
+        "    def wrapper(*args, **kwargs):",
+        "        return func(*args, **kwargs)",
+        "",
+        "    return wrapper",
+        "",
+    ]
+    for index in range(rng.randint(1, 3)):
+        decorated = rng.random() < 0.3
+        signature = rng.choice(
+            [
+                "k: Key, v: Literal[0, 1, 2], item: Item",
+                "k: Key, *, v: Literal[0, 1] = 0, item: Item = Item(0)",
+                "item: Item, v: Literal[0, 1], k: Key = 'a'",
+            ]
+        )
+        lines += [""] + (["@_same"] if decorated else [])
+        lines += [f"def act{index}({signature}) -> None:", "    global n, flag, first, color, other"]
+        for statement in rng.sample(OBJECT_STATEMENTS, rng.randint(1, 4)):
+            lines += ["    " + line for line in statement.split("\n")]
+        lines.append("")
+    lines += ["", "def invariant() -> bool:", f"    return {rng.choice(OBJECT_INVARIANTS)}", ""]
+    if rng.random() < 0.4:
+        lines += ["", "def check() -> int:", f"    return {rng.choice(OBJECT_CHECKS)}", ""]
+    return "\n".join(lines)

@@ -6,7 +6,6 @@ and binds a call's arguments by the signatures in tla_py.library, refusing any c
 
 import ast
 import builtins
-import datetime
 import re
 import string
 import types
@@ -43,24 +42,6 @@ from tla_py.regex import compile_pattern, template
 if TYPE_CHECKING:
     from tla_py.translate import _Function
 
-# The PyRuntime kinds an isinstance test against a built-in type accepts.
-ISINSTANCE_KINDS: dict[object, tuple[str, ...]] = {
-    builtins.int: ("int", "bool"),
-    builtins.bool: ("bool",),
-    builtins.str: ("str",),
-    builtins.list: ("list",),
-    builtins.tuple: ("tuple",),
-    builtins.dict: ("dict",),
-    builtins.set: ("set",),
-    builtins.frozenset: ("frozenset",),
-    builtins.float: ("float",),
-    datetime.datetime: ("datetime",),
-    datetime.date: ("datetime",),
-    datetime.timedelta: ("timedelta",),
-    datetime.timezone: ("tz",),
-    datetime.tzinfo: ("tz",),
-    type(None): ("none",),
-}
 # Calls that make a one-pass iterator: translated only where they are consumed at once.
 ITERATORS = {builtins.enumerate, builtins.zip, builtins.reversed}
 # Builtins that consume their iterable argument whole, so an iterator made in place is never seen twice.
@@ -129,20 +110,31 @@ class LibraryCalls:
                 return getattr(owner, node.attr)
         return UNRESOLVED
 
+    def _type_name(self, node: ast.Attribute, function: "_Function", env: str, renames: dict[str, str]) -> str | None:
+        """type(x).__name__ (or __qualname__), the one use of type() tla-py translates; None for other attributes."""
+        call = node.value
+        if not (
+            node.attr in ("__name__", "__qualname__")
+            and isinstance(call, ast.Call)
+            and self._static(call.func, function, renames) is builtins.type
+            and len(call.args) == 1
+            and not call.keywords
+        ):
+            return None
+        return self._strict([self._expr(call.args[0], function, env, renames)], lambda v: f"PyTypeName({v[0]})")
+
     def _attribute_value(self, node: ast.Attribute, function: "_Function", renames: dict[str, str]) -> object:
-        """A constant read through a module or class, such as math.pi or re.IGNORECASE; UNRESOLVED if not one."""
+        """A constant read through modules, such as math.pi, re.IGNORECASE or datetime.timezone.utc; UNRESOLVED
+        for anything else, which the object translation reads."""
+        root: ast.expr = node
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(self._static(root, function, renames), types.ModuleType):
+            return UNRESOLVED
         value = self._static(node, function, renames)
-        if value is not UNRESOLVED and (callable(value) or isinstance(value, types.ModuleType)):
+        if callable(value) or isinstance(value, types.ModuleType):
             raise TranslationError(f"tla-py can't translate the attribute .{node.attr} (line {node.lineno})")
         return value
-
-    def _value_attribute(self, node: ast.Attribute, function: "_Function", env: str, renames: dict[str, str]) -> str:
-        """x.attr of a value the model computes: dt.year, td.days; any other attribute stops the check."""
-        return self._strict(
-            [self._expr(node.value, function, env, renames)], lambda values: f'GetAttr({values[0]}, "{node.attr}")'
-        )
-
-    # ---------------------------------------------------------------- calls
 
     def _library_call(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         """A call that is not to one of the model's own functions."""
@@ -153,9 +145,6 @@ class LibraryCalls:
                 raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
             return self._function_call(target, node, function, env, renames)
         owner = self._static(func.value, function, renames)
-        held = self._state_value(func.value, function, renames)
-        if held is not UNRESOLVED and func.attr in no_effect_methods(self.model.path, held):
-            return self._no_effect_call(node, function, env, renames)
         metric = self._metric_target(func.value, function, renames)
         if metric is not None:
             return self._metric_call(node, metric, function, env, renames)
@@ -166,13 +155,11 @@ class LibraryCalls:
             if kind is not None:
                 self._note_receiver(func.value)
                 return self._log_call(node, kind, function, env, renames)
-            if func.attr in no_effect_methods(self.model.path, owner):
-                self._note_receiver(func.value)
-                return self._no_effect_call(node, function, env, renames)
             raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
-        if isinstance(owner, re.Pattern):
+        pattern = owner if owner is not UNRESOLVED else self._unchanged_state(func.value, function, renames)
+        if isinstance(pattern, re.Pattern):
             self._note_receiver(func.value)
-            return self._regex_call(func.attr, owner, node, node.args, function, env, renames)
+            return self._regex_call(func.attr, pattern, node, node.args, function, env, renames)
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
             return self._str_format(func.value.value, node, function, env, renames)
         if func.attr == "group":
@@ -204,7 +191,7 @@ class LibraryCalls:
                 f"or list(), dict(), sorted() and the like (line {node.lineno})"
             )
         if target is builtins.isinstance:
-            return self._isinstance(node, function, env, renames)
+            return self._isinstance(node, function, env, renames)  # type: ignore[attr-defined]
         if target is typing.cast:
             return self._cast(node, function, env, renames)
         if getattr(target, "__module__", None) == "re" and getattr(target, "__name__", "") in REGEX_FUNCTIONS:
@@ -283,6 +270,19 @@ class LibraryCalls:
         if isinstance(node, ast.Name) and node.id in self.state and node.id not in function.locals | set(renames):
             return self.model.initial_states[0].get(node.id, UNRESOLVED)
         return UNRESOLVED
+
+    def _declared_no_effect(self, node: ast.Call, function: "_Function", renames: dict[str, str]) -> bool:
+        """Is this a call of a method the project declares free of effects, on a module-level object?"""
+        func = node.func
+        if not isinstance(func, ast.Attribute):
+            return False
+        owner = self._static(func.value, function, renames)
+        if owner is UNRESOLVED:
+            owner = self._state_value(func.value, function, renames)
+        if owner is UNRESOLVED or func.attr not in no_effect_methods(self.model.path, owner):
+            return False
+        self._note_receiver(func.value)
+        return True
 
     def _note_receiver(self, receiver: ast.expr) -> None:
         if isinstance(receiver, ast.Name):
@@ -365,40 +365,6 @@ class LibraryCalls:
         return self._strict(values, lambda _evaluated: "PyNone")
 
     # ------------------------------------------------------ special builtins
-
-    def _isinstance(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
-        if len(node.args) != 2 or node.keywords:
-            raise TranslationError(f"tla-py translates isinstance(value, types) only (line {node.lineno})")
-        classes = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
-        kinds: set[str] = set()
-        for cls in classes:
-            target = type(None) if self._is_none_type(cls, function, renames) else self._static(cls, function, renames)
-            if target is builtins.object:
-                kinds.add("*")
-                continue
-            found = _lookup(ISINSTANCE_KINDS, target)
-            if found is None:
-                raise TranslationError(
-                    f"tla-py translates isinstance against built-in types only, not {ast.unparse(cls)} "
-                    f"(line {node.lineno})"
-                )
-            kinds |= set(found)
-        test = "TRUE" if "*" in kinds else "{value}.t \\in {{" + ", ".join(f'"{k}"' for k in sorted(kinds)) + "}}"
-        return self._strict(
-            [self._expr(node.args[0], function, env, renames)],
-            lambda values: f"PyBool({test.format(value=values[0])})",
-        )
-
-    def _is_none_type(self, node: ast.expr, function: "_Function", renames: dict[str, str]) -> bool:
-        """type(None), the usual spelling of NoneType in an isinstance test."""
-        return (
-            isinstance(node, ast.Call)
-            and self._static(node.func, function, renames) is builtins.type
-            and len(node.args) == 1
-            and isinstance(node.args[0], ast.Constant)
-            and node.args[0].value is None
-            and not node.keywords
-        )
 
     def _cast(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         """typing.cast(T, value) is value: T is a type, or a string naming one, which evaluates without effect."""

@@ -30,7 +30,11 @@ Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable refe
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) ==
   CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
-    [] x.t = "tz" -> "datetime.timezone" [] OTHER -> x.t
+    [] x.t = "tz" -> "datetime.timezone" [] x.t \in {"ref", "enum"} -> x.cls [] OTHER -> x.t
+(* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
+IsRef(x) == x.t = "ref"
+(* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
+HasBase(x) == x.t = "enum" /\ x.b.t # "none"
 IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 FloorDiv(x, y) == IF y > 0 THEN x \div y ELSE (-x) \div (-y)
@@ -150,19 +154,19 @@ YMD(o) ==
 DateTime(o, s, us, tz) ==
   IF o < 1 \/ o > MaxOrdinal THEN Err("OverflowError", "date value out of range") ELSE [t |-> "datetime", o |-> o, s |-> s, us |-> us, tz |-> tz]
 (* dt shifted by a signed timedelta. *)
-Shift(dt, td, sign) ==
+DtShift(dt, td, sign) ==
   LET us == dt.us + sign * td.us
       s == dt.s + sign * td.s + FloorDiv(us, 1000000)
   IN DateTime(dt.o + sign * td.d + FloorDiv(s, 86400), s % 86400, us % 1000000, dt.tz)
 
 TimeAdd(a, b) ==
   CASE a.t = "timedelta" /\ b.t = "timedelta" -> Delta(a.d + b.d, a.s + b.s, a.us + b.us)
-    [] a.t = "datetime" /\ b.t = "timedelta" -> Shift(a, b, 1)
-    [] a.t = "timedelta" /\ b.t = "datetime" -> Shift(b, a, 1)
+    [] a.t = "datetime" /\ b.t = "timedelta" -> DtShift(a, b, 1)
+    [] a.t = "timedelta" /\ b.t = "datetime" -> DtShift(b, a, 1)
     [] OTHER -> Err("TypeError", "unsupported operand type(s) for +: '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 TimeSub(a, b) ==
   CASE a.t = "timedelta" /\ b.t = "timedelta" -> Delta(a.d - b.d, a.s - b.s, a.us - b.us)
-    [] a.t = "datetime" /\ b.t = "timedelta" -> Shift(a, b, -1)
+    [] a.t = "datetime" /\ b.t = "timedelta" -> DtShift(a, b, -1)
     [] a.t = "datetime" /\ b.t = "datetime" ->
          IF a.tz # b.tz THEN Err("TypeError", "can't subtract offset-naive and offset-aware datetimes")
          ELSE Delta(a.o - b.o, a.s - b.s, a.us - b.us)
@@ -215,15 +219,29 @@ Repr(x) ==
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
+    [] x.t = "enum" -> "<" \o x.cls \o "." \o x.n \o ": " \o Repr(x.v) \o ">"
+    [] x.t = "ref" -> "<" \o x.cls \o " object>"
     [] OTHER -> "<" \o x.t \o ">"
 
 ExcText(x) == IF x.t = "str" THEN x.v ELSE Repr(x)
 
-RECURSIVE Eq(_, _)
+RECURSIVE Eq(_, _), EnumEq(_, _)
+(* Python's == between an Enum member and anything: a str or int mixin compares by its value. *)
+EnumEq(a, b) ==
+  IF a.t = "enum" /\ b.t = "enum" /\ a.cls = b.cls THEN a.n = b.n
+  ELSE LET x == IF a.t = "enum" THEN a.b ELSE a
+           y == IF b.t = "enum" THEN b.b ELSE b
+       IN ~(a.t = "enum" /\ a.b.t = "none") /\ ~(b.t = "enum" /\ b.b.t = "none") /\ Eq(x, y)
+
 (* The first two arms are fast paths for the common kinds; the rest is the general rule. *)
 Eq(a, b) ==
-  IF a.t = "str" THEN b.t = "str" /\ a.v = b.v
+  IF a.t = "str" /\ b.t # "enum" THEN b.t = "str" /\ a.v = b.v
   ELSE IF a.t = "int" /\ b.t = "int" THEN a.v = b.v
+  ELSE IF a.t = "enum" \/ b.t = "enum" THEN EnumEq(a, b)
+  ELSE IF a.t = "ref" /\ b.t = "ref"
+    THEN a.id = b.id
+         \/ (a.cls = b.cls /\ a.eq = "value"
+             /\ Assert(FALSE, "tla-py-gap: comparing two objects by value inside a container"))
   ELSE IF IsNum(a) /\ IsNum(b) THEN Num(a) = Num(b)
   ELSE IF IsReal(a) /\ IsReal(b) THEN RealCmp(a, b) = 0
   ELSE IF a.t \in {"set", "frozenset"} /\ b.t \in {"set", "frozenset"}
@@ -241,24 +259,35 @@ Eq(a, b) ==
 RECURSIVE Hashable(_)
 Hashable(x) ==
   \/ x.t \in {"str", "int", "bool", "none", "frozenset", "range", "float", "timedelta", "datetime", "tz"}
+  \/ x.t = "enum"
+  \/ x.t = "ref" /\ (x.hash = "id" \/ (x.hash = "value" /\ Assert(FALSE, "tla-py-gap: hashing an object by value")))
   \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
 
 Unhashable(x) == Err("TypeError", "unhashable type: '" \o TypeName(x) \o "'")
 
+(* Eq(k, str s) and Eq(k, int n) for a dict key k: a str or int mixin Enum member equals its value. *)
+StrKeyIs(k, s) == (k.t = "str" /\ k.v = s) \/ (k.t = "enum" /\ k.b.t = "str" /\ k.b.v = s)
+IntKeyIs(k, n) ==
+  \/ IsNum(k) /\ Num(k) = n
+  \/ k.t = "float" /\ k.k = 0 /\ k.n = n
+  \/ k.t = "enum" /\ IsNum(k.b) /\ Num(k.b) = n
+
 (* A str or int key inlines what Eq does for its kind, a hot path.         *)
 KeyIndex(ks, key) ==
   IF key.t = "str"
-    THEN IF \E i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v
-         THEN CHOOSE i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v ELSE 0
+    THEN IF \E i \in 1..Len(ks) : StrKeyIs(ks[i], key.v)
+         THEN CHOOSE i \in 1..Len(ks) : StrKeyIs(ks[i], key.v) ELSE 0
   ELSE IF key.t = "int"
-    THEN IF \E i \in 1..Len(ks) : IsReal(ks[i]) /\ Rat(ks[i]) = [n |-> key.v, k |-> 0]
-         THEN CHOOSE i \in 1..Len(ks) : IsReal(ks[i]) /\ Rat(ks[i]) = [n |-> key.v, k |-> 0] ELSE 0
+    THEN IF \E i \in 1..Len(ks) : IntKeyIs(ks[i], key.v)
+         THEN CHOOSE i \in 1..Len(ks) : IntKeyIs(ks[i], key.v) ELSE 0
   ELSE IF \E i \in 1..Len(ks) : Eq(ks[i], key) THEN CHOOSE i \in 1..Len(ks) : Eq(ks[i], key) ELSE 0
 
 SetHas(s, x) == \E y \in s : Eq(y, x)
 
+RECURSIVE Truthy(_)
 Truthy(x) ==
-  CASE x.t = "bool" -> x.v
+  CASE x.t = "enum" -> x.b.t = "none" \/ Truthy(x.b)
+    [] x.t = "bool" -> x.v
     [] x.t = "int" -> x.v # 0
     [] x.t = "float" -> x.n # 0
     [] x.t = "timedelta" -> x # [t |-> "timedelta", d |-> 0, s |-> 0, us |-> 0]
@@ -270,7 +299,8 @@ Truthy(x) ==
     [] OTHER -> TRUE
 
 PyLen(x) ==
-  CASE x.t = "str" -> PyInt(Len(x.v))
+  CASE x.t \in {"ref", "enum"} -> Gap("len() of an object")
+    [] x.t = "str" -> PyInt(Len(x.v))
     [] x.t \in SeqKinds -> PyInt(Len(x.v))
     [] x.t = "dict" -> PyInt(Len(x.k))
     [] x.t \in {"set", "frozenset"} -> PyInt(Cardinality(x.v))
@@ -280,7 +310,8 @@ PyLen(x) ==
 (* Arithmetic                                                              *)
 
 BinTypeError(op, a, b) ==
-  Err("TypeError", "unsupported operand type(s) for " \o op \o ": '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  IF HasBase(a) \/ HasBase(b) \/ IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
+  ELSE Err("TypeError", "unsupported operand type(s) for " \o op \o ": '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
 RECURSIVE Repeat(_, _)
 Repeat(s, n) == IF n <= 0 THEN <<>> ELSE s \o Repeat(s, n - 1)
@@ -438,7 +469,8 @@ Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE IF
 (* Comparison                                                              *)
 
 CompareTypeError(op, a, b) ==
-  Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  IF HasBase(a) \/ HasBase(b) \/ IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
+  ELSE Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
 CmpInt(op, x, y) == CASE op = "<" -> x < y [] op = "<=" -> x <= y [] op = ">" -> x > y [] OTHER -> x >= y
 CmpStr(op, x, y) == CASE op = "<" -> StrLt(x, y) [] op = "<=" -> ~StrLt(y, x) [] op = ">" -> StrLt(y, x) [] OTHER -> ~StrLt(x, y)
@@ -474,7 +506,8 @@ PyGt(a, b) == Order(">", a, b)
 PyGe(a, b) == Order(">=", a, b)
 
 PyIn(x, c) ==
-  CASE c.t \in SeqKinds -> PyBool(\E i \in 1..Len(c.v) : Eq(c.v[i], x))
+  CASE c.t \in {"ref", "enum"} -> Gap("in on an object")
+    [] c.t \in SeqKinds -> PyBool(\E i \in 1..Len(c.v) : Eq(c.v[i], x))
     [] c.t = "dict" -> IF Hashable(x) THEN PyBool(KeyIndex(c.k, x) > 0) ELSE Unhashable(x)
     [] IsSet(c) -> IF Hashable(x) THEN PyBool(SetHas(c.v, x)) ELSE Unhashable(x)
     [] c.t = "str" -> IF x.t # "str" THEN Err("TypeError", "'in <string>' requires string as left operand, not " \o TypeName(x))
@@ -494,8 +527,8 @@ Position(n, l) == LET j == IF n < 0 THEN n + l ELSE n IN IF j < 0 \/ j >= l THEN
 
 (* d[k] for a str k, the hottest read in most models: Hashable and KeyIndex inlined. *)
 GetStrKey(c, i) ==
-  IF \E j \in 1..Len(c.k) : c.k[j].t = "str" /\ c.k[j].v = i.v
-    THEN c.v[CHOOSE j \in 1..Len(c.k) : c.k[j].t = "str" /\ c.k[j].v = i.v]
+  IF \E j \in 1..Len(c.k) : StrKeyIs(c.k[j], i.v)
+    THEN c.v[CHOOSE j \in 1..Len(c.k) : StrKeyIs(c.k[j], i.v)]
   ELSE Err("KeyError", Repr(i))
 
 GetItem(c, i) ==
@@ -511,6 +544,7 @@ GetItem(c, i) ==
          IF ~IsNum(i) THEN Err("TypeError", "string indices must be integers, not '" \o TypeName(i) \o "'")
          ELSE LET j == Position(Num(i), Len(c.v)) IN
               IF j < 0 THEN Err("IndexError", "string index out of range") ELSE PyStr(Ch(c.v, j + 1))
+    [] c.t \in {"ref", "enum"} -> Gap("indexing an object")
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
 
 SetItem(c, i, x) ==
@@ -535,11 +569,24 @@ DelItem(c, i) ==
               IF j = 0 THEN Err("KeyError", Repr(i)) ELSE [c EXCEPT !.k = RemoveAt(@, j), !.v = RemoveAt(@, j)]
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object doesn't support item deletion")
 
-GetField(x, name) == Gap("attribute access ." \o name)
+(* x.name of a value that isn't an object: dt.year and the like; any other attribute of a built-in value is a gap, never a guess. *)
+GetField(x, name) ==
+  CASE x.t = "datetime" /\ name \in {"year", "month", "day"} -> PyInt(YMD(x.o)[CASE name = "year" -> "y" [] name = "month" -> "m" [] OTHER -> "d"])
+    [] x.t = "datetime" /\ name = "hour" -> PyInt(x.s \div 3600)
+    [] x.t = "datetime" /\ name = "minute" -> PyInt((x.s % 3600) \div 60)
+    [] x.t = "datetime" /\ name = "second" -> PyInt(x.s % 60)
+    [] x.t = "datetime" /\ name = "microsecond" -> PyInt(x.us)
+    [] x.t = "datetime" /\ name = "tzinfo" -> IF x.tz = "utc" THEN [t |-> "tz"] ELSE PyNone
+    [] x.t = "timedelta" /\ name = "days" -> PyInt(x.d)
+    [] x.t = "timedelta" /\ name = "seconds" -> PyInt(x.s)
+    [] x.t = "timedelta" /\ name = "microseconds" -> PyInt(x.us)
+    [] OTHER -> Gap("the attribute ." \o name \o " of " \o TypeName(x))
+
 
 (* The items a for loop visits, or an exception.                           *)
 Iter(x) ==
-  CASE x.t \in SeqKinds -> PyTuple(x.v)
+  CASE x.t \in {"ref", "enum"} -> Gap("iterating an object")
+    [] x.t \in SeqKinds -> PyTuple(x.v)
     [] x.t = "dict" -> PyTuple(x.k)
     [] IsSet(x) -> IF Cardinality(x.v) <= 1 THEN PyTuple(IF x.v = {} THEN <<>> ELSE <<CHOOSE y \in x.v : TRUE>>)
                    ELSE Gap("iterating a set of several items, whose order is hash order")

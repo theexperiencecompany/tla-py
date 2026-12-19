@@ -649,19 +649,6 @@ TimeDeltaNew(days, seconds, micros, millis, minutes, hours, weeks) ==
          ELSE Err("TypeError", "unsupported type for timedelta " \o DeltaNames[i] \o " component: " \o TypeName(args[i]))
   ELSE Delta(Num(days) + Num(weeks) * 7, Num(seconds) + Num(minutes) * 60 + Num(hours) * 3600, Num(micros) + Num(millis) * 1000)
 
-(* dt.year and the like; any other attribute of a built-in value is a gap, never a guess. *)
-GetAttr(x, name) ==
-  CASE x.t = "datetime" /\ name \in {"year", "month", "day"} -> PyInt(YMD(x.o)[CASE name = "year" -> "y" [] name = "month" -> "m" [] OTHER -> "d"])
-    [] x.t = "datetime" /\ name = "hour" -> PyInt(x.s \div 3600)
-    [] x.t = "datetime" /\ name = "minute" -> PyInt((x.s % 3600) \div 60)
-    [] x.t = "datetime" /\ name = "second" -> PyInt(x.s % 60)
-    [] x.t = "datetime" /\ name = "microsecond" -> PyInt(x.us)
-    [] x.t = "datetime" /\ name = "tzinfo" -> IF x.tz = "utc" THEN [t |-> "tz"] ELSE PyNone
-    [] x.t = "timedelta" /\ name = "days" -> PyInt(x.d)
-    [] x.t = "timedelta" /\ name = "seconds" -> PyInt(x.s)
-    [] x.t = "timedelta" /\ name = "microseconds" -> PyInt(x.us)
-    [] OTHER -> Gap("the attribute ." \o name \o " of " \o TypeName(x))
-
 NotDateTime(x, name) == IF x.t \in {"datetime", "timedelta"} THEN Gap("." \o name \o " of " \o TypeName(x)) ELSE NoAttribute(x, name)
 
 MIsoformat(x, sep, timespec) ==
@@ -745,6 +732,18 @@ MStrftime(x, f) ==
   IF x.t # "datetime" THEN NotDateTime(x, "strftime")
   ELSE IF f.t # "str" THEN Err("TypeError", "strftime() argument 1 must be str, not " \o TypeName(f))
   ELSE LET r == Strftime(x, f.v) IN IF r.ok THEN PyStr(r.s) ELSE Gap("a strftime directive tla-py doesn't print exactly")
+(* type(x).__name__                                                        *)
+
+PyTypeName(x) ==
+  CASE x.t = "exc" -> PyStr(x.cls)
+    [] x.t \in {"ref", "enum"} ->
+         (* tla-py renames a second class of one name with a trailing _, so such a name may not be Python's. *)
+         IF SubSeq(x.cls, Len(x.cls), Len(x.cls)) = "_" THEN Gap("type(x).__name__ of a class named with a trailing _")
+         ELSE PyStr(x.cls)
+    [] x.t = "none" -> PyStr("NoneType")
+    [] x.t = "tz" -> PyStr("timezone")
+    [] x.t = "match" -> PyStr("Match")
+    [] OTHER -> PyStr(x.t)
 
 ----------------------------------------------------------------------------
 (* Regular expressions. A pattern is a node list from regex.py; ReMatch    *)

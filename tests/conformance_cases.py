@@ -199,3 +199,7 @@ for pattern in PATTERNS:
 CASES += [f"re.escape({text!r})" for text in ("a.b*c", "x y\t\n", "#&~-", "plain")]
 CASES += ["re.sub(r'(\\w)(\\w)', r'\\2\\1', 'abcd')", "re.findall(r'(a)(b)?', 'ab a')", "re.search('a', 1)"]
 CASES += ["dict.fromkeys('aba')", "dict.fromkeys([1, True, 2], 0)", "dict.fromkeys([[1]])", "dict.fromkeys(3)"]
+CASES += [
+    f"type({value}).__name__" for value in ("1", "True", "'a'", "None", "[1]", "(1,)", "{1: 2}", "{1}", "range(2)")
+]
+CASES += ["type(ValueError('x')).__qualname__", "type({}.keys()).__name__", "type(frozenset()).__name__"]

@@ -10,8 +10,9 @@ from tests.conformance import run
 from tests.conformance_cases import CASES
 from tla_py.library import BindingError, bind, signature
 from tla_py.model import load_model
-from tla_py.translate import explain
+from tla_py.translate import explain, translate
 
+SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
 # Every seventh case keeps the suite to one TLC run a chunk; tests.conformance runs them all.
 SAMPLE = CASES[::7]
 
@@ -80,7 +81,7 @@ def test_logging_calls_translate_and_change_nothing(tmp_path: Path):
         ("logger.info('x', extra={'a': 1})", "logging keywords"),
         ("logger.addHandler(None)", "logger method .addHandler"),
         ("pairs = enumerate([1])", "consumed at once"),
-        ("flag = isinstance(count, logging.Logger)", "built-in types only"),
+        ("flag = isinstance(count, int | str)", "isinstance against"),
         ("words = 'a b'.split(*['x'])", "*args"),
     ],
 )
@@ -104,10 +105,7 @@ def test_calls_without_exact_semantics_are_refused(tmp_path: Path, call: str, re
 
 
 DECLARED_LOGGER = """
-class Recorder:
-    def note(self, message: str, **fields: object) -> None:
-        print(message, fields)
-
+from recorders import Recorder
 
 recorder = Recorder()
 count = 0
@@ -120,10 +118,18 @@ def step() -> None:
 """
 
 
-def test_a_project_declares_its_own_calls_free_of_effects(tmp_path: Path):
-    assert _explain(tmp_path, DECLARED_LOGGER)["step"] is not None
-    declared = '[tool.tla-py.no-effect]\n"tla_py_model_model.Recorder" = ["note"]\n'
-    assert _explain(tmp_path, DECLARED_LOGGER, pyproject=declared) == {"step": None}
+def test_a_project_declares_its_own_calls_free_of_effects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "recorders.py").write_text(
+        "import sys\n\n\nclass Recorder:\n    def note(self, message: str, **fields: object) -> None:\n"
+        "        sys.stderr.write(message)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "model.py").write_text(DECLARED_LOGGER)
+    undeclared = translate(load_model(tmp_path / "model.py"), **SETTINGS).module
+    assert 'Gap("the library method .note")' in undeclared.split("F_step(e) ==")[1]
+    (tmp_path / "pyproject.toml").write_text('[tool.tla-py.no-effect]\n"recorders.Recorder" = ["note"]\n')
+    declared = translate(load_model(tmp_path / "model.py"), **SETTINGS).module
+    assert "the library method .note" not in declared.split("F_step(e) ==")[1]
 
 
 def test_builtin_calls_agree_with_cpython(tmp_path: Path):

@@ -1,0 +1,106 @@
+"""Functions a model imports from other modules are translated from their own source."""
+
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from tla_py.checker import check
+from tla_py.crosscheck import find_differences
+from tla_py.model import load_model
+from tla_py.tlc import run_tlc
+from tla_py.translate import explain, translate
+
+SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
+
+
+def _model(tmp_path: Path, source: str) -> Path:
+    path = tmp_path / "model.py"
+    path.write_text(textwrap.dedent(source))
+    return path
+
+
+def _agrees(path: Path, workdir: Path) -> None:
+    model = load_model(path)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=workdir).result
+    assert find_differences(check(model, **SETTINGS), tlc) == []
+
+
+def test_a_standard_library_function_is_translated_from_its_source(tmp_path: Path):
+    """Regression: html.escape stopped the translation as "imported from html, and is checked there"."""
+    path = _model(
+        tmp_path,
+        """
+        import html
+        from typing import Literal
+
+        shown = ""
+
+
+        def render(text: Literal["a<b", "x & 'y'", ""]) -> None:
+            global shown
+            shown = html.escape(text)
+
+
+        def escaped() -> bool:
+            return "<" not in shown and "'" not in shown
+        """,
+    )
+    assert explain(load_model(path)) == {"render": None, "escaped": None}
+    _agrees(path, tmp_path / "tlc")
+
+
+def test_a_library_function_refused_on_one_branch_stops_only_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "helpers.py").write_text(
+        "CACHE = None\n\n\ndef slow():\n    global CACHE\n    CACHE = 1\n    return 'z'\n\n\n"
+        "def pick(x):\n    return x.upper() if x != 'z' else slow()\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        from helpers import pick
+
+        last = ""
+
+
+        def choose(x: Literal["a", "b"]) -> None:
+            global last
+            last = pick(x)
+
+
+        def upper() -> bool:
+            return last in ("", "A", "B")
+        """,
+    )
+    reasons = explain(load_model(path))
+    assert reasons["choose"] == "in helpers.slow: it changes a module global"
+    _agrees(path, tmp_path / "tlc")
+
+
+@pytest.mark.parametrize(
+    ("call", "reason"),
+    [
+        ("quote(text)", "in urllib.parse.quote: tla-py can't translate the method .encode"),
+        ("normpath(text)", "_path_normpath is implemented in C"),
+    ],
+)
+def test_explain_names_where_library_code_stops(tmp_path: Path, call: str, reason: str):
+    path = _model(
+        tmp_path,
+        f"""
+        from posixpath import normpath
+        from typing import Literal
+        from urllib.parse import quote
+
+        out = ""
+
+
+        def act(text: Literal["a b", "c"]) -> None:
+            global out
+            out = {call}
+        """,
+    )
+    assert reason in (explain(load_model(path))["act"] or "")

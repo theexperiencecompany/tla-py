@@ -206,7 +206,7 @@ class LibraryCalls:
         if callee is None and isinstance(owner, type) and owner.__module__ == "builtins":
             callee = CLASS_METHODS.get(f"{owner.__name__}.{getattr(target, '__name__', '')}")
         if callee is None:
-            raise TranslationError(f"tla-py can't translate the call to {name} (line {node.lineno})")
+            raise TranslationError(f"tla-py can't translate the call to {name}{_why_not(target)} (line {node.lineno})")
         return self._apply(callee, node, None, function, env, renames)
 
     def _apply(
@@ -283,6 +283,12 @@ class LibraryCalls:
             return False
         self._note_receiver(func.value)
         return True
+
+    def _is_modeled(self, target: object) -> bool:
+        """Does a library table or a special case translate calls to this function, instead of its source?"""
+        if _lookup(BUILTIN_FUNCTIONS, target) is not None or target in ITERATORS or target is typing.cast:
+            return True
+        return getattr(target, "__module__", None) == "re" and getattr(target, "__name__", "") in REGEX_FUNCTIONS
 
     def _note_receiver(self, receiver: ast.expr) -> None:
         if isinstance(receiver, ast.Name):
@@ -753,6 +759,16 @@ class LibraryCalls:
                 [self._expr(bound["sequence"], function, env, renames)], lambda values: f"PyReversed({values[0]})"
             )
         return None
+
+
+def _why_not(target: object) -> str:
+    """Why a library callable isn't translated from its source, when there is a reason to give."""
+    if isinstance(target, types.BuiltinFunctionType | types.BuiltinMethodType):
+        name = getattr(target, "__qualname__", target)
+        return f": {name} is implemented in C, which tla-py models only for the calls it lists"
+    if isinstance(target, type):
+        return f": {target.__module__}.{target.__qualname__} is a class from another module, not translated yet"
+    return ""
 
 
 def _is_data(value: object) -> bool:

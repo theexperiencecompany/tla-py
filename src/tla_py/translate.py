@@ -27,8 +27,9 @@ from tla_py.effects import find_effects
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import is_instance
+from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
-from tla_py.library import READ_METHODS
+from tla_py.library import READ_METHODS, string_literal
 from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
@@ -202,6 +203,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
         self.library_receivers: set[str] = set()
+        # Functions from other modules the model calls, translated from their own source.
+        self.grafter = Grafter(model.module, self._is_modeled)
         self.discarded_call: ast.expr | None = None
         # Calls translated as a stop at run time on every path through them (a library method's code).
         self.run_time_stops: list[str] = []
@@ -419,14 +422,36 @@ class _Translator(ObjectTranslation, LibraryCalls):
         while any(function.name not in self.compiled for function in list(self.functions.values())):
             function = next(function for function in self.functions.values() if function.name not in self.compiled)
             self.compiled.add(function.name)
-            if isinstance(function.node, ast.AsyncFunctionDef):
-                try:
-                    self.lowering.lower(function)
-                except LoweringError as error:
-                    raise TranslationError(str(error)) from error
-            else:
-                operators.append(self._function_operator(function))
+            built = (len(self.definitions), len(self.recursive))
+            if function.name in self.grafter.refusals:
+                operators.append(self._refused_graft(function, self.grafter.refusals[function.name]))
+                continue
+            try:
+                if isinstance(function.node, ast.AsyncFunctionDef):
+                    try:
+                        self.lowering.lower(function)
+                    except LoweringError as error:
+                        raise TranslationError(str(error)) from error
+                else:
+                    operators.append(self._function_operator(function))
+            except TranslationError as error:
+                if function.name not in self.grafter.nodes:
+                    raise
+                # Drop what the half-translated function left, so the module stays well-formed.
+                del self.definitions[built[0] :], self.recursive[built[1] :]
+                reason = self.grafter.plain(f"in {self.grafter.origin(function.name)}: {error}")
+                operators.append(self._refused_graft(function, reason))
         return operators
+
+    def _refused_graft(self, function: _Function, reason: str) -> str:
+        """A library function tla-py can't translate stops the check when, and only when, a call reaches it:
+        code that calls it on one branch translates. --explain names it, as such a stop may be reached."""
+        self.run_time_stops.append(reason)
+        operator = f"F_{function.name}(e) == Raise(e, Gap({string_literal(reason)}))"
+        function.code[:] = [operator]
+        if f"F_{function.name}(_)" not in self.recursive:
+            self.recursive.append(f"F_{function.name}(_)")
+        return operator
 
     def _init(self, variables: list[str]) -> list[str]:
         if not self.state:
@@ -746,6 +771,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
             node = self.method_nodes.get(current) or self.function_nodes.get(current)
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 raise TranslationError(f"tla-py translates only plain def functions, and {current} is not one")
+            if current not in self.grafter.nodes and current not in self.method_nodes:
+                self.grafter.rewrite_calls(node, vars(self.model.module))
+            self.function_nodes.update(self.grafter.nodes)
             if isinstance(node, ast.FunctionDef):
                 node = self.hoister.function(node)
             self.functions[current] = self._describe_function(node, current)  # type: ignore[arg-type]
@@ -1090,6 +1118,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
 
     def _definition(self, name: str, *, as_callee: bool) -> Callable[..., object]:
         """Return the def a module name runs; refuse a decorator whose own code would run instead."""
+        if name in self.grafter.nodes:
+            # A function from another module, grafted undecorated: its own def runs.
+            return getattr(self.model.module, name)
         try:
             target = resolve(name, getattr(self.model.module, name), self.model.module)
         except NotAFunctionError as error:

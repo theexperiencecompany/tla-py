@@ -17,6 +17,12 @@ def to_tla(value: object, refer: Callable[[object], str] | None = None) -> str:
     """Return the TLA+ literal for a Python value; refer encodes an object as a reference to its heap entry."""
     if value is None:
         return "PyNone"
+    if value is NotImplemented:
+        return "PyNotImplemented"
+    if isinstance(value, type) and value.__module__ == "builtins":
+        return f'PyType("{"NoneType" if value is type(None) else value.__name__}")'
+    if value in (datetime.datetime, datetime.timedelta):
+        return f'PyType("datetime.{value.__name__}")'
     if isinstance(value, bool):
         return f"PyBool({'TRUE' if value else 'FALSE'})"
     if isinstance(value, int):

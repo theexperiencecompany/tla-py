@@ -167,6 +167,7 @@ def test_fingerprint_tells_one_shared_object_from_two_equal_copies():
         ("methods_and_kwargs", Outcome.INVARIANT),
         ("hoisted", Outcome.PASSED),
         ("super_calls", Outcome.INVARIANT),
+        ("dunders", Outcome.INVARIANT),
     ],
 )
 def test_tlc_agrees_with_python_on_objects(name: str, outcome: Outcome, tmp_path: Path):
@@ -307,19 +308,6 @@ def test_a_validator_that_changes_an_argument_does_not_change_the_next_combinati
 
     values = list_values(Tagged)
     assert Tagged.model_construct(tags=[True], flag=True) in values
-
-
-def test_a_class_with_its_own_ne_is_refused(tmp_path: Path):
-    model = load_model(
-        _write(
-            tmp_path,
-            "ne",
-            "class Box:\n    def __ne__(self, other: object) -> bool:\n        return True\n\n\nbox = Box()\n"
-            "n = 0\n\n\ndef step() -> None:\n    global n\n    if n < 1 and not (box != box):\n        n += 1\n",
-        )
-    )
-    with pytest.raises(TranslationError, match="defines __ne__"):
-        translate(model, **SETTINGS)
 
 
 def test_changing_an_attribute_whose_container_escaped_is_refused(tmp_path: Path):

@@ -144,11 +144,8 @@ def test_conformance_reports_a_planted_runtime_bug(tmp_path: Path, monkeypatch: 
     planted = runtime.read_text().replace("CharOf(OrdTab[c] - 32)", "CharOf(OrdTab[c] - 31)")
     assert planted != runtime.read_text()
 
-    def write_planted(directory: Path) -> None:
-        (directory / "PyRuntime.tla").write_text((runtime.parent / "PyRuntime.tla").read_text())
-        (directory / "PyLib.tla").write_text(planted)
-
-    monkeypatch.setattr("tests.conformance.write_runtime", write_planted)
+    planted_modules = {"PyRuntime": (runtime.parent / "PyRuntime.tla").read_text(), "PyLib": planted}
+    monkeypatch.setattr("tests.conformance.runtime_modules", lambda: planted_modules)
     outcomes = run(["'ab'.upper()", "'ab'.lower()"], tmp_path)
     assert [outcome.verdict for outcome in outcomes] == ["mismatch", "agree"]
 

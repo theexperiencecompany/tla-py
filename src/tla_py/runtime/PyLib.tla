@@ -744,6 +744,126 @@ MStrftime(x, f) ==
   ELSE LET r == Strftime(x, f.v) IN IF r.ok THEN PyStr(r.s) ELSE Gap("a strftime directive tla-py doesn't print exactly")
 
 ----------------------------------------------------------------------------
+(* Regular expressions. A pattern is a node list from regex.py; ReMatch    *)
+(* tries its ways of matching in sre's order and keeps the first. A group  *)
+(* is [o, s, e]: where its open was seen, and its last capture (0: none).  *)
+
+ReFail == [ok |-> FALSE, i |-> 0, caps |-> <<>>]
+ReAt(kind, word, s, i) ==
+  CASE kind = "bos" -> i = 1
+    [] kind = "eos" -> i = Len(s) + 1
+    [] kind = "eosnl" -> i = Len(s) + 1 \/ (i = Len(s) /\ Ch(s, i) = "\n")
+    [] kind = "bol" -> i = 1 \/ Ch(s, i - 1) = "\n"
+    [] kind = "eol" -> i = Len(s) + 1 \/ Ch(s, i) = "\n"
+    [] OTHER -> LET before == i > 1 /\ Ch(s, i - 1) \in word
+                    after == i <= Len(s) /\ Ch(s, i) \in word
+                IN IF kind = "b" THEN before # after ELSE before = after
+
+RECURSIVE ReMatch(_, _, _, _, _), ReAlt(_, _, _, _, _, _, _)
+(* The first way node list K matches s from 1-based position i: [ok, i (where it ends), caps]. *)
+ReMatch(K, s, i, caps, word) ==
+  IF K = <<>> THEN [ok |-> TRUE, i |-> i, caps |-> caps]
+  ELSE LET n == Head(K) rest == Tail(K) IN
+  CASE n.op = "c" -> IF i <= Len(s) /\ Ch(s, i) \in n.cs THEN ReMatch(rest, s, i + 1, caps, word) ELSE ReFail
+    [] n.op = "at" -> IF ReAt(n.kind, word, s, i) THEN ReMatch(rest, s, i, caps, word) ELSE ReFail
+    [] n.op = "open" -> ReMatch(rest, s, i, [caps EXCEPT ![n.g].o = i], word)
+    [] n.op = "close" -> ReMatch(rest, s, i, [caps EXCEPT ![n.g].s = caps[n.g].o, ![n.g].e = i], word)
+    [] n.op = "alt" -> ReAlt(n.alts, 1, rest, s, i, caps, word)
+    [] OTHER ->
+         LET again == n.body \o <<[n EXCEPT !.k = n.k + 1]>> \o rest
+             more == n.max < 0 \/ n.k < n.max
+         IN IF n.k < n.min THEN ReMatch(again, s, i, caps, word)
+            ELSE IF n.greedy
+              THEN IF more THEN LET r == ReMatch(again, s, i, caps, word) IN IF r.ok THEN r ELSE ReMatch(rest, s, i, caps, word)
+                   ELSE ReMatch(rest, s, i, caps, word)
+            ELSE LET r == ReMatch(rest, s, i, caps, word) IN
+                 IF r.ok \/ ~more THEN r ELSE ReMatch(again, s, i, caps, word)
+ReAlt(alts, j, rest, s, i, caps, word) ==
+  IF j > Len(alts) THEN ReFail
+  ELSE LET r == ReMatch(alts[j] \o rest, s, i, caps, word) IN IF r.ok THEN r ELSE ReAlt(alts, j + 1, rest, s, i, caps, word)
+
+NoCaps(p) == [g \in 1..p.groups |-> [o |-> 0, s |-> 0, e |-> 0]]
+MatchAt(p, s, i, nodes) ==
+  LET r == ReMatch(nodes, s, i, NoCaps(p), p.word) IN
+  IF r.ok THEN [t |-> "match", str |-> s, b |-> i, e |-> r.i, caps |-> r.caps, names |-> p.names] ELSE PyNone
+RECURSIVE SearchFrom(_, _, _)
+SearchFrom(p, s, i) ==
+  IF i > Len(s) + 1 THEN PyNone
+  ELSE LET m == MatchAt(p, s, i, p.nodes) IN IF m.t = "match" THEN m ELSE SearchFrom(p, s, i + 1)
+
+ReArgs(p, x) == IF x.t # "str" THEN Err("TypeError", "expected string or bytes-like object, got '" \o TypeName(x) \o "'") ELSE PyNone
+ReSearch(p, x, how) ==
+  IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)
+  ELSE CASE how = "search" -> SearchFrom(p, x.v, 1)
+         [] how = "match" -> MatchAt(p, x.v, 1, p.nodes)
+         [] OTHER -> MatchAt(p, x.v, 1, p.nodes \o <<[op |-> "at", kind |-> "eos"]>>)
+
+(* The text of group g of a match, or None when it took no part. *)
+GroupText(m, g) ==
+  IF g = 0 THEN PyStr(SubSeq(m.str, m.b, m.e - 1))
+  ELSE IF m.caps[g].s = 0 THEN PyNone ELSE PyStr(SubSeq(m.str, m.caps[g].s, m.caps[g].e - 1))
+GroupIndex(m, g) ==
+  IF IsNum(g) /\ Num(g) >= 0 /\ Num(g) <= Len(m.caps) THEN Num(g)
+  ELSE IF g.t = "str" /\ m.names # <<>> /\ g.v \in DOMAIN m.names THEN m.names[g.v]
+  ELSE -1
+MGroup(m, gs) ==
+  IF m.t # "match" THEN NoAttribute(m, "group")
+  ELSE IF \E i \in 1..Len(gs) : GroupIndex(m, gs[i]) < 0 THEN Err("IndexError", "no such group")
+  ELSE IF gs = <<>> THEN GroupText(m, 0)
+  ELSE IF Len(gs) = 1 THEN GroupText(m, GroupIndex(m, gs[1]))
+  ELSE PyTuple([i \in 1..Len(gs) |-> GroupText(m, GroupIndex(m, gs[i]))])
+MGroups(m, default) ==
+  IF m.t # "match" THEN NoAttribute(m, "groups")
+  ELSE PyTuple([g \in 1..Len(m.caps) |-> IF m.caps[g].s = 0 THEN Opt(default, PyNone) ELSE GroupText(m, g)])
+MSpan(m, g, part) ==
+  IF m.t # "match" THEN NoAttribute(m, part)
+  ELSE LET i == GroupIndex(m, Opt(g, PyInt(0))) IN
+       IF i < 0 THEN Err("IndexError", "no such group")
+       ELSE LET b == IF i = 0 THEN m.b - 1 ELSE IF m.caps[i].s = 0 THEN -1 ELSE m.caps[i].s - 1
+                e == IF i = 0 THEN m.e - 1 ELSE IF m.caps[i].s = 0 THEN -1 ELSE m.caps[i].e - 1
+            IN CASE part = "start" -> PyInt(b) [] part = "end" -> PyInt(e) [] OTHER -> PyTuple(<<PyInt(b), PyInt(e)>>)
+
+RECURSIVE AllMatches(_, _, _)
+(* Every match of a pattern that can't match empty, left to right, without overlap. *)
+AllMatches(p, s, i) ==
+  LET m == SearchFrom(p, s, i) IN IF m.t # "match" THEN <<>> ELSE <<m>> \o AllMatches(p, s, m.e)
+
+Expand(m, pieces) == Concat([i \in DOMAIN pieces |-> IF pieces[i].k = "lit" THEN pieces[i].lit
+                                                      ELSE LET g == GroupText(m, pieces[i].g) IN IF g.t = "none" THEN "" ELSE g.v])
+RECURSIVE SubFrom(_, _, _, _, _)
+SubFrom(p, s, i, pieces, n) ==
+  LET m == IF n = 0 THEN PyNone ELSE SearchFrom(p, s, i) IN
+  IF m.t # "match" THEN SubSeq(s, i, Len(s))
+  ELSE SubSeq(s, i, m.b - 1) \o Expand(m, pieces) \o SubFrom(p, s, m.e, pieces, n - 1)
+ReSub(p, pieces, x, count) ==
+  IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)
+  ELSE IF ~IsNum(count) THEN NotInteger(count)
+  ELSE PyStr(SubFrom(p, x.v, 1, pieces, IF Num(count) <= 0 THEN -1 ELSE Num(count)))
+
+ReFindall(p, x) ==
+  IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)
+  ELSE LET ms == AllMatches(p, x.v, 1)
+           Item(m) == IF p.groups = 0 THEN GroupText(m, 0)
+                      ELSE IF p.groups = 1 THEN (IF m.caps[1].s = 0 THEN PyStr("") ELSE GroupText(m, 1))
+                      ELSE PyTuple([g \in 1..p.groups |-> IF m.caps[g].s = 0 THEN PyStr("") ELSE GroupText(m, g)])
+       IN PyList([i \in DOMAIN ms |-> Item(ms[i])])
+ReFinditer(p, x) == IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x) ELSE PyTuple(AllMatches(p, x.v, 1))
+
+RECURSIVE SplitFrom(_, _, _, _)
+SplitFrom(p, s, i, n) ==
+  LET m == IF n = 0 THEN PyNone ELSE SearchFrom(p, s, i) IN
+  IF m.t # "match" THEN <<PyStr(SubSeq(s, i, Len(s)))>>
+  ELSE <<PyStr(SubSeq(s, i, m.b - 1))>> \o [g \in 1..p.groups |-> GroupText(m, g)] \o SplitFrom(p, s, m.e, n - 1)
+ReSplit(p, x, maxsplit) ==
+  IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)
+  ELSE IF ~IsNum(maxsplit) THEN NotInteger(maxsplit)
+  ELSE PyList(SplitFrom(p, x.v, 1, IF Num(maxsplit) <= 0 THEN -1 ELSE Num(maxsplit)))
+
+ReSpecial == {"(", ")", "[", "]", "{", "}", "?", "*", "+", "-", "|", "^", "$", "\\", ".", "&", "~", "#", " ", "\t", "\n", "\r", "\f"}
+ReEscapeTab == [c \in Chars |-> IF c \in ReSpecial THEN "\\" \o c ELSE c]
+ReEscape(x) == IF x.t # "str" THEN Gap("re.escape of " \o TypeName(x)) ELSE PyStr(MapStr(x.v, ReEscapeTab))
+
+----------------------------------------------------------------------------
 (* json.dumps, for the values a model holds: every str is printable ASCII, *)
 (* so ensure_ascii escapes only the quote and the backslash.               *)
 

@@ -193,6 +193,10 @@ READ_METHODS: dict[str, Callee] = {
     "weekday": signature("", "MWeekday({self}, FALSE)"),
     "isoweekday": signature("", "MWeekday({self}, TRUE)"),
     "astimezone": signature("tz=", "MAstimezone({self}, {tz})"),
+    "groups": signature("default=", "MGroups({self}, {default})"),
+    "start": signature("group=, /", 'MSpan({self}, {group}, "start")'),
+    "end": signature("group=, /", 'MSpan({self}, {group}, "end")'),
+    "span": signature("group=, /", 'MSpan({self}, {group}, "span")'),
     "keys": signature("", "MKeys({self})"),
     "values": signature("", "MValues({self})"),
     "items": signature("", "MItems({self})"),
@@ -229,6 +233,28 @@ BUILTIN_FUNCTIONS: dict[object, Callee] = {
         "JsonDumps({obj}, {sort_keys}, {separators})",
         defaults={"sort_keys": "PyBool(FALSE)", "separators": "PyNone"},
     ),
+}
+
+# re's module functions and a compiled pattern's methods tla-py translates, with their parameters.
+REGEX_FUNCTIONS = {
+    "search": "pattern, string, flags=",
+    "match": "pattern, string, flags=",
+    "fullmatch": "pattern, string, flags=",
+    "sub": "pattern, repl, string, count=, flags=",
+    "findall": "pattern, string, flags=",
+    "finditer": "pattern, string, flags=",
+    "split": "pattern, string, maxsplit=, flags=",
+    "escape": "pattern",
+    "compile": "pattern, flags=",
+}
+PATTERN_METHODS = {
+    "search": "string",
+    "match": "string",
+    "fullmatch": "string",
+    "sub": "repl, string, count=",
+    "findall": "string",
+    "finditer": "string",
+    "split": "string, maxsplit=",
 }
 
 # dt.replace(...) with keywords; str.replace takes none, so keywords pick this one.

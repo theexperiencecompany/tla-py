@@ -23,7 +23,9 @@ from tla_py.library import (
     METRIC_METHODS,
     NO_ARG,
     OUTSIDE_INPUTS,
+    PATTERN_METHODS,
     READ_METHODS,
+    REGEX_FUNCTIONS,
     STDLIB_LOG_KEYWORDS,
     BindingError,
     Callee,
@@ -35,6 +37,7 @@ from tla_py.library import (
     signature,
     string_literal,
 )
+from tla_py.regex import compile_pattern, template
 
 if TYPE_CHECKING:
     from tla_py.translate import _Function
@@ -161,8 +164,13 @@ class LibraryCalls:
                 self._note_receiver(func.value)
                 return self._no_effect_call(node, function, env, renames)
             raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
+        if isinstance(owner, re.Pattern):
+            self._note_receiver(func.value)
+            return self._regex_call(func.attr, owner, node, node.args, function, env, renames)
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
             return self._str_format(func.value.value, node, function, env, renames)
+        if func.attr == "group":
+            return self._match_group(node, function, env, renames)
         if func.attr == "format" and isinstance(owner, str):
             # A module-level template nothing reassigns: its fields are known before the model runs.
             return self._str_format(owner, node, function, env, renames)
@@ -192,6 +200,8 @@ class LibraryCalls:
             return self._isinstance(node, function, env, renames)
         if target is typing.cast:
             return self._cast(node, function, env, renames)
+        if getattr(target, "__module__", None) == "re" and getattr(target, "__name__", "") in REGEX_FUNCTIONS:
+            return self._regex_function(target.__name__, node, function, env, renames)  # type: ignore[attr-defined]
         if target is builtins.sorted:
             return self._sorted(node, function, env, renames)
         if target in (builtins.min, builtins.max):
@@ -385,6 +395,108 @@ class LibraryCalls:
         ):
             raise TranslationError(f"tla-py translates cast with a type it can name, line {node.lineno}")
         return self._expr(node.args[1], function, env, renames)
+
+    # --------------------------------------------------------- regular expressions
+
+    def _static_text(self, node: ast.expr, function: "_Function", renames: dict[str, str]) -> object:
+        """A str or int fixed before the model runs: a literal, or a module-level name or constant."""
+        if isinstance(node, ast.Constant):
+            return node.value
+        value = self._static(node, function, renames)
+        return value if isinstance(value, str | int | re.Pattern) else UNRESOLVED
+
+    def _regex_function(
+        self,
+        name: str,
+        node: ast.Call,
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        *,
+        consumed: bool = False,
+    ) -> str:
+        """re.search(pattern, string, flags), re.sub(pattern, repl, string, count, flags) and the rest."""
+        params = REGEX_FUNCTIONS[name]
+        bound = self._named(signature(params, ""), node)
+        pattern = self._static_text(bound["pattern"], function, renames)  # type: ignore[arg-type]
+        flags = 0 if bound.get("flags") is None else self._static_text(bound["flags"], function, renames)  # type: ignore[arg-type]
+        if name == "escape":
+            return self._strict([self._expr(bound["pattern"], function, env, renames)], lambda v: f"ReEscape({v[0]})")  # type: ignore[arg-type]
+        if isinstance(pattern, re.Pattern) and not flags:
+            compiled = pattern
+        elif isinstance(pattern, str) and isinstance(flags, int):
+            compiled = re.compile(pattern, flags)
+        else:
+            raise TranslationError(
+                f"tla-py translates re.{name} with a pattern and flags fixed in the code (line {node.lineno})"
+            )
+        if name == "compile":
+            raise TranslationError(f"tla-py translates re.compile only at module level (line {node.lineno})")
+        arguments = [
+            bound[param.name] for param in signature(params, "").params if param.name not in ("pattern", "flags")
+        ]
+        call = ast.Call(func=node.func, args=[a for a in arguments if a is not None], keywords=[], lineno=node.lineno)
+        return self._regex_call(name, compiled, call, call.args, function, env, renames, consumed=consumed)
+
+    def _regex_call(
+        self,
+        method: str,
+        pattern: re.Pattern[str],
+        node: ast.Call,
+        arguments: list[ast.expr],
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        *,
+        consumed: bool = False,
+    ) -> str:
+        """pattern.search(string), pattern.sub(repl, string, count) and the rest, on a pattern fixed in the code."""
+        if method not in PATTERN_METHODS:
+            raise TranslationError(f"tla-py can't translate the pattern method .{method} (line {node.lineno})")
+        if node.keywords and arguments is node.args:
+            bound = self._named(signature(PATTERN_METHODS[method], ""), node)
+            arguments = [value for value in bound.values() if value is not None]
+        compiled = compile_pattern(pattern.pattern, pattern.flags & ~re.UNICODE, node.lineno)
+        if compiled.nullable and method in ("sub", "findall", "finditer", "split"):
+            raise TranslationError(
+                f"tla-py doesn't translate .{method} with a pattern that can match nothing, line {node.lineno}"
+            )
+        pieces = ""
+        if method == "sub":
+            repl = self._static_text(arguments[0], function, renames)
+            if not isinstance(repl, str):
+                raise TranslationError(
+                    f"tla-py translates re.sub with a replacement str fixed in the code (line {node.lineno})"
+                )
+            pieces = template(repl, pattern, node.lineno)
+            arguments = arguments[1:]
+        values = [self._expr(argument, function, env, renames) for argument in arguments]
+        record = compiled.tla
+
+        def build(evaluated: list[str]) -> str:
+            text = evaluated[0]
+            extra = evaluated[1] if len(evaluated) > 1 else "PyInt(0)"
+            return {
+                "search": f'ReSearch({record}, {text}, "search")',
+                "match": f'ReSearch({record}, {text}, "match")',
+                "fullmatch": f'ReSearch({record}, {text}, "fullmatch")',
+                "sub": f"ReSub({record}, {pieces}, {text}, {extra})",
+                "findall": f"ReFindall({record}, {text})",
+                "finditer": f"ReFinditer({record}, {text})",
+                "split": f"ReSplit({record}, {text}, {extra})",
+            }[method]
+
+        if method == "finditer" and not consumed:
+            raise TranslationError(f"tla-py translates finditer(...) only where a loop uses it up (line {node.lineno})")
+        return self._strict(values, build)
+
+    def _match_group(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
+        """m.group(), m.group(1), m.group("name", 2) on a match."""
+        if node.keywords or any(isinstance(a, ast.Starred) for a in node.args):
+            raise TranslationError(f"tla-py can't translate this call to .group (line {node.lineno})")
+        values = [self._expr(node.func.value, function, env, renames)]  # type: ignore[attr-defined]
+        values += [self._expr(argument, function, env, renames) for argument in node.args]
+        return self._strict(values, lambda v: f"MGroup({v[0]}, <<{', '.join(v[1:])}>>)")
 
     def _sorted(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         bound = self._named(SORTED, node)
@@ -625,6 +737,13 @@ class LibraryCalls:
                     f"PyZip(<<{', '.join(values[:count])}>>, {'Truthy(' + values[count] + ')' if strict else 'FALSE'})"
                 ),
             )
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "finditer":
+            owner = self._static(node.func.value, function, renames)
+            if isinstance(owner, re.Pattern):
+                self._note_receiver(node.func.value)
+                return self._regex_call("finditer", owner, node, node.args, function, env, renames, consumed=True)
+            if owner is re:
+                return self._regex_function("finditer", node, function, env, renames, consumed=True)
         if target is builtins.reversed:
             bound = self._named(signature("sequence, /", ""), node)
             return self._strict(

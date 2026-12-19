@@ -85,7 +85,7 @@ GetSlice(c, lo, hi, st) ==
 RECURSIVE Showable(_)
 (* Can repr show x exactly? A set of two or more items prints in hash order. *)
 Showable(x) ==
-  CASE x.t \in {"int", "bool", "none", "str"} -> TRUE
+  CASE x.t \in {"int", "bool", "none", "str", "timedelta", "datetime", "tz"} -> TRUE
     [] x.t = "float" -> FloatShowable(x)
     [] x.t \in {"list", "tuple", "dict_keys", "dict_values", "dict_items"} -> \A i \in 1..Len(x.v) : Showable(x.v[i])
     [] x.t = "dict" -> \A i \in 1..Len(x.k) : Showable(x.k[i]) /\ Showable(x.v[i])
@@ -108,6 +108,9 @@ ReprOf(x) ==
 (* str(x): an exception the model raised shows its message; one Python raised, a text tla-py doesn't copy. *)
 StrOf(x) ==
   CASE x.t = "str" -> x
+    [] x.t = "timedelta" -> PyStr(DeltaText(x))
+    [] x.t = "datetime" -> PyStr(IsoText(x, " "))
+    [] x.t = "tz" -> PyStr("UTC")
     [] x.t = "exc" -> IF x.user THEN PyStr(x.msg) ELSE Gap("str() of an error Python raised, whose message tla-py doesn't copy exactly")
     [] OTHER -> ReprOf(x)
 
@@ -612,6 +615,127 @@ DictFrom(x) ==
   IF x.t = "dict" THEN x
   ELSE LET items == Iter(x) IN IF IsExc(items) THEN items ELSE DictPairs(PyDict(<<>>, <<>>), items.v, 1)
 DictSet(d, k, v) == IF IsExc(d) THEN d ELSE SetItem(d, k, v)
+
+----------------------------------------------------------------------------
+(* datetime and timedelta construction, methods and attributes             *)
+
+FirstNonInt(args) == CHOOSE i \in 1..Len(args) : ~IsNum(args[i]) /\ \A j \in 1..(i - 1) : IsNum(args[j])
+(* datetime(year, month, day, hour, minute, second, microsecond, tzinfo), checked in CPython's order. *)
+DateTimeNew(y, mo, d, h, mi, sec, us, tz) ==
+  LET args == <<y, mo, d, h, mi, sec, us>> IN
+  IF \E i \in 1..7 : ~IsNum(args[i])
+    THEN LET bad == args[FirstNonInt(args)] IN
+         IF bad.t = "float" THEN Gap("datetime() of a float") ELSE NotInteger(bad)
+  ELSE IF tz.t \notin {"none", "tz"} THEN Err("TypeError", "tzinfo argument must be None or of a tzinfo subclass, not type '" \o TypeName(tz) \o "'")
+  ELSE IF Num(y) < 1 \/ Num(y) > 9999 THEN Err("ValueError", "year " \o ToString(Num(y)) \o " is out of range")
+  ELSE IF Num(mo) < 1 \/ Num(mo) > 12 THEN Err("ValueError", "month must be in 1..12")
+  ELSE IF Num(d) < 1 \/ Num(d) > MonthDays(Num(y), Num(mo)) THEN Err("ValueError", "day is out of range for month")
+  ELSE IF Num(h) < 0 \/ Num(h) > 23 THEN Err("ValueError", "hour must be in 0..23")
+  ELSE IF Num(mi) < 0 \/ Num(mi) > 59 THEN Err("ValueError", "minute must be in 0..59")
+  ELSE IF Num(sec) < 0 \/ Num(sec) > 59 THEN Err("ValueError", "second must be in 0..59")
+  ELSE IF Num(us) < 0 \/ Num(us) > 999999 THEN Err("ValueError", "microsecond must be in 0..999999")
+  ELSE [t |-> "datetime", o |-> Ordinal(Num(y), Num(mo), Num(d)), s |-> Num(h) * 3600 + Num(mi) * 60 + Num(sec),
+        us |-> Num(us), tz |-> IF tz.t = "tz" THEN "utc" ELSE "none"]
+
+DeltaNames == <<"days", "seconds", "microseconds", "milliseconds", "minutes", "hours", "weeks">>
+TimeDeltaNew(days, seconds, micros, millis, minutes, hours, weeks) ==
+  LET args == <<days, seconds, micros, millis, minutes, hours, weeks>> IN
+  IF \E i \in 1..7 : ~IsNum(args[i])
+    THEN LET i == FirstNonInt(args) IN
+         IF args[i].t = "float" THEN Gap("a timedelta from a float")
+         ELSE Err("TypeError", "unsupported type for timedelta " \o DeltaNames[i] \o " component: " \o TypeName(args[i]))
+  ELSE Delta(Num(days) + Num(weeks) * 7, Num(seconds) + Num(minutes) * 60 + Num(hours) * 3600, Num(micros) + Num(millis) * 1000)
+
+(* dt.year and the like; any other attribute of a built-in value is a gap, never a guess. *)
+GetAttr(x, name) ==
+  CASE x.t = "datetime" /\ name \in {"year", "month", "day"} -> PyInt(YMD(x.o)[CASE name = "year" -> "y" [] name = "month" -> "m" [] OTHER -> "d"])
+    [] x.t = "datetime" /\ name = "hour" -> PyInt(x.s \div 3600)
+    [] x.t = "datetime" /\ name = "minute" -> PyInt((x.s % 3600) \div 60)
+    [] x.t = "datetime" /\ name = "second" -> PyInt(x.s % 60)
+    [] x.t = "datetime" /\ name = "microsecond" -> PyInt(x.us)
+    [] x.t = "datetime" /\ name = "tzinfo" -> IF x.tz = "utc" THEN [t |-> "tz"] ELSE PyNone
+    [] x.t = "timedelta" /\ name = "days" -> PyInt(x.d)
+    [] x.t = "timedelta" /\ name = "seconds" -> PyInt(x.s)
+    [] x.t = "timedelta" /\ name = "microseconds" -> PyInt(x.us)
+    [] OTHER -> Gap("the attribute ." \o name \o " of " \o TypeName(x))
+
+NotDateTime(x, name) == IF x.t \in {"datetime", "timedelta"} THEN Gap("." \o name \o " of " \o TypeName(x)) ELSE NoAttribute(x, name)
+
+MIsoformat(x, sep, timespec) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "isoformat")
+  ELSE LET c == Opt(sep, PyStr("T")) IN
+       IF Given(timespec) THEN Gap("isoformat with a timespec")
+       ELSE IF c.t # "str" \/ Len(c.v) # 1 THEN Gap("isoformat with this separator")
+       ELSE PyStr(IsoText(x, c.v))
+
+MTotalSeconds(x) ==
+  IF x.t # "timedelta" THEN NotDateTime(x, "total_seconds")
+  ELSE IF x.us % 15625 # 0 THEN Gap("total_seconds() of a timedelta whose microseconds make an inexact float")
+  ELSE Norm((x.d * 86400 + x.s) * 64 + x.us \div 15625, 6)
+
+MTimestamp(x) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "timestamp")
+  ELSE IF x.tz = "none" THEN Gap("timestamp() of a naive datetime, which depends on the local time zone")
+  ELSE IF x.us % 15625 # 0 THEN Gap("timestamp() whose microseconds make an inexact float")
+  ELSE Norm(((x.o - 719163) * 86400 + x.s) * 64 + x.us \div 15625, 6)
+
+MWeekday(x, iso) ==
+  IF x.t # "datetime" THEN NotDateTime(x, IF iso THEN "isoweekday" ELSE "weekday")
+  ELSE PyInt(((x.o + 6) % 7) + (IF iso THEN 1 ELSE 0))
+
+MAstimezone(x, tz) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "astimezone")
+  ELSE IF x.tz = "utc" /\ Given(tz) /\ tz.t = "tz" THEN x
+  ELSE Gap("astimezone, which reads the local time zone")
+
+(* dt.replace(...): each omitted field keeps its value; the result is checked as datetime() checks it. *)
+MReplaceTime(x, y, mo, d, h, mi, sec, us, tz) ==
+  IF x.t # "datetime" THEN Gap(".replace with keywords on " \o TypeName(x))
+  ELSE LET ymd == YMD(x.o) IN
+       DateTimeNew(Opt(y, PyInt(ymd.y)), Opt(mo, PyInt(ymd.m)), Opt(d, PyInt(ymd.d)), Opt(h, PyInt(x.s \div 3600)),
+                   Opt(mi, PyInt((x.s % 3600) \div 60)), Opt(sec, PyInt(x.s % 60)), Opt(us, PyInt(x.us)),
+                   Opt(tz, IF x.tz = "utc" THEN [t |-> "tz"] ELSE PyNone))
+
+DayNames == <<"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday">>
+MonthNames == <<"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December">>
+(* One %x directive of strftime in the C locale; "" marks one tla-py doesn't print. *)
+Directive(dt, c) ==
+  LET ymd == YMD(dt.o) h == dt.s \div 3600 wd == (dt.o + 6) % 7 IN
+  CASE c = "Y" -> IF ymd.y < 1000 THEN "" ELSE ToString(ymd.y)
+    [] c = "m" -> Pad0Str(ToString(ymd.m), 2)
+    [] c = "d" -> Pad0Str(ToString(ymd.d), 2)
+    [] c = "H" -> Pad0Str(ToString(h), 2)
+    [] c = "M" -> Pad0Str(ToString((dt.s % 3600) \div 60), 2)
+    [] c = "S" -> Pad0Str(ToString(dt.s % 60), 2)
+    [] c = "f" -> Pad0Str(ToString(dt.us), 6)
+    [] c = "y" -> Pad0Str(ToString(ymd.y % 100), 2)
+    [] c = "j" -> Pad0Str(ToString(dt.o - Ordinal(ymd.y, 1, 1) + 1), 3)
+    [] c = "A" -> DayNames[wd + 1]
+    [] c = "a" -> SubSeq(DayNames[wd + 1], 1, 3)
+    [] c = "B" -> MonthNames[ymd.m]
+    [] c = "b" -> SubSeq(MonthNames[ymd.m], 1, 3)
+    [] c = "p" -> IF h < 12 THEN "AM" ELSE "PM"
+    [] c = "I" -> Pad0Str(ToString(IF h % 12 = 0 THEN 12 ELSE h % 12), 2)
+    [] c = "z" -> IF dt.tz = "utc" THEN "+0000" ELSE "-"
+    [] c = "Z" -> IF dt.tz = "utc" THEN "UTC" ELSE "-"
+    [] c = "%" -> "%"
+    [] OTHER -> ""
+
+RECURSIVE Strftime(_, _)
+(* [ok, s]: the text, or ok FALSE at a directive tla-py doesn't print exactly. *)
+Strftime(dt, f) ==
+  IF f = "" THEN [ok |-> TRUE, s |-> ""]
+  ELSE IF Ch(f, 1) # "%" THEN LET r == Strftime(dt, Rest(f)) IN [r EXCEPT !.s = Ch(f, 1) \o @]
+  ELSE IF Len(f) = 1 THEN [ok |-> FALSE, s |-> ""]
+  ELSE LET d == Directive(dt, Ch(f, 2)) IN
+       IF d = "" THEN [ok |-> FALSE, s |-> ""]
+       ELSE LET r == Strftime(dt, SubSeq(f, 3, Len(f))) IN
+            [r EXCEPT !.s = (IF d = "-" THEN "" ELSE d) \o @]
+
+MStrftime(x, f) ==
+  IF x.t # "datetime" THEN NotDateTime(x, "strftime")
+  ELSE IF f.t # "str" THEN Err("TypeError", "strftime() argument 1 must be str, not " \o TypeName(f))
+  ELSE LET r == Strftime(x, f.v) IN IF r.ok THEN PyStr(r.s) ELSE Gap("a strftime directive tla-py doesn't print exactly")
 
 ----------------------------------------------------------------------------
 (* json.dumps, for the values a model holds: every str is printable ASCII, *)

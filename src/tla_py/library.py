@@ -8,6 +8,7 @@ to when the module is loaded, never by the name the code happens to give it.
 
 import ast
 import builtins
+import datetime
 import functools
 import json
 import logging
@@ -48,6 +49,25 @@ def float_literal(value: float) -> str:
             f"tla-py can't hold the float {value!r} exactly: it is {numerator}/2^{places}, past TLC's 32-bit integers"
         )
     return f'[t |-> "float", n |-> {numerator}, k |-> {places}]'
+
+
+def time_literal(value: datetime.timedelta | datetime.datetime | datetime.timezone) -> str:
+    """The TLA+ of a timedelta, a naive or UTC datetime, or timezone.utc, in PyRuntime's encoding."""
+    if isinstance(value, datetime.timedelta):
+        return f'[t |-> "timedelta", d |-> {value.days}, s |-> {value.seconds}, us |-> {value.microseconds}]'
+    if isinstance(value, datetime.timezone):
+        if value is not datetime.UTC:
+            raise TranslationError(f"tla-py translates only timezone.utc, not {value!r}")
+        return '[t |-> "tz"]'
+    if value.tzinfo is not None and value.tzinfo is not datetime.UTC:
+        raise TranslationError(f"tla-py translates naive and UTC datetimes only, not {value!r}")
+    if value.fold:
+        raise TranslationError(f"tla-py doesn't translate a datetime with fold=1: {value!r}")
+    seconds = value.hour * 3600 + value.minute * 60 + value.second
+    zone = "utc" if value.tzinfo is not None else "none"
+    return (
+        f'[t |-> "datetime", o |-> {value.toordinal()}, s |-> {seconds}, us |-> {value.microsecond}, tz |-> "{zone}"]'
+    )
 
 
 class BindingError(Exception):
@@ -166,6 +186,13 @@ READ_METHODS: dict[str, Callee] = {
     "center": signature("width, fillchar=, /", 'MJustify({self}, {width}, {fillchar}, "center")'),
     "zfill": signature("width, /", "MZfill({self}, {width})"),
     "get": signature("key, default=, /", "MGet({self}, {key}, {default})", defaults={"default": "PyNone"}),
+    "isoformat": signature("sep=, timespec=", "MIsoformat({self}, {sep}, {timespec})"),
+    "strftime": signature("format, /", "MStrftime({self}, {format})"),
+    "total_seconds": signature("", "MTotalSeconds({self})"),
+    "timestamp": signature("", "MTimestamp({self})"),
+    "weekday": signature("", "MWeekday({self}, FALSE)"),
+    "isoweekday": signature("", "MWeekday({self}, TRUE)"),
+    "astimezone": signature("tz=", "MAstimezone({self}, {tz})"),
     "keys": signature("", "MKeys({self})"),
     "values": signature("", "MValues({self})"),
     "items": signature("", "MItems({self})"),
@@ -183,6 +210,16 @@ BUILTIN_FUNCTIONS: dict[object, Callee] = {
     builtins.divmod: signature("a, b, /", "PyDivmod({a}, {b})"),
     builtins.pow: signature("base, exp, /", "PyPow({base}, {exp})"),
     builtins.round: signature("number, /", "PyRound({number})"),
+    datetime.datetime: signature(
+        "year, month, day, hour=, minute=, second=, microsecond=, tzinfo=",
+        "DateTimeNew({year}, {month}, {day}, Opt({hour}, PyInt(0)), Opt({minute}, PyInt(0)), Opt({second}, PyInt(0)), "
+        "Opt({microsecond}, PyInt(0)), Opt({tzinfo}, PyNone))",
+    ),
+    datetime.timedelta: signature(
+        "days=, seconds=, microseconds=, milliseconds=, minutes=, hours=, weeks=",
+        "TimeDeltaNew(Opt({days}, PyInt(0)), Opt({seconds}, PyInt(0)), Opt({microseconds}, PyInt(0)), "
+        "Opt({milliseconds}, PyInt(0)), Opt({minutes}, PyInt(0)), Opt({hours}, PyInt(0)), Opt({weeks}, PyInt(0)))",
+    ),
     math.floor: signature("x, /", 'MathInt({x}, "floor")'),
     math.ceil: signature("x, /", 'MathInt({x}, "ceil")'),
     math.trunc: signature("x, /", 'MathInt({x}, "trunc")'),
@@ -192,6 +229,20 @@ BUILTIN_FUNCTIONS: dict[object, Callee] = {
         "JsonDumps({obj}, {sort_keys}, {separators})",
         defaults={"sort_keys": "PyBool(FALSE)", "separators": "PyNone"},
     ),
+}
+
+# dt.replace(...) with keywords; str.replace takes none, so keywords pick this one.
+DATETIME_REPLACE = signature(
+    "*, year=, month=, day=, hour=, minute=, second=, microsecond=, tzinfo=",
+    "MReplaceTime({self}, {year}, {month}, {day}, {hour}, {minute}, {second}, {microsecond}, {tzinfo})",
+)
+# Calls whose result depends on something outside the model, so no translation can be exact.
+OUTSIDE_INPUTS = {
+    "datetime.now": "the current time",
+    "datetime.utcnow": "the current time",
+    "datetime.today": "the current time",
+    "date.today": "the current date",
+    "datetime.fromtimestamp": "the local time zone",
 }
 
 # Logging methods: each returns None and writes only to log handlers, which no model reads.

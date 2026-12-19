@@ -28,7 +28,9 @@ Raise(e, x) == [e EXCEPT !.ctl = "raise", !.exc = x]
 Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable referenced before assignment") ELSE x
 
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
-TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE x.t
+TypeName(x) ==
+  CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
+    [] x.t = "tz" -> "datetime.timezone" [] OTHER -> x.t
 IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 FloorDiv(x, y) == IF y > 0 THEN x \div y ELSE (-x) \div (-y)
@@ -109,6 +111,97 @@ FloatText(x) ==
 RECURSIVE Join(_)
 Join(s) == IF s = <<>> THEN "" ELSE IF Len(s) = 1 THEN Head(s) ELSE Head(s) \o ", " \o Join(Tail(s))
 
+----------------------------------------------------------------------------
+(* datetime.timedelta: days, seconds in 0..86399, microseconds in         *)
+(* 0..999999, normalized as CPython does. datetime.datetime: an ordinal   *)
+(* day (0001-01-01 is 1), seconds and microseconds of the day, and a      *)
+(* zone: "utc" for timezone.utc, "none" for a naive datetime.             *)
+
+MaxDays == 999999999
+TimeKinds == {"timedelta", "datetime"}
+(* A timedelta from any days, seconds and microseconds, carried into range. *)
+Delta(d, s, us) ==
+  LET s1 == s + FloorDiv(us, 1000000)
+      d1 == d + FloorDiv(s1, 86400)
+  IN IF d1 > MaxDays \/ d1 < -MaxDays THEN Err("OverflowError", "days=" \o ToString(d1) \o "; must have magnitude <= " \o ToString(MaxDays))
+     ELSE [t |-> "timedelta", d |-> d1, s |-> s1 % 86400, us |-> us % 1000000]
+
+DaysBeforeYear(y) == LET y1 == y - 1 IN y1 * 365 + y1 \div 4 - y1 \div 100 + y1 \div 400
+IsLeap(y) == y % 4 = 0 /\ (y % 100 # 0 \/ y % 400 = 0)
+MonthDays(y, m) == IF m = 2 THEN (IF IsLeap(y) THEN 29 ELSE 28) ELSE IF m \in {4, 6, 9, 11} THEN 30 ELSE 31
+DaysBeforeMonth(y, m) == LET before == <<0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334>> IN before[m] + (IF m > 2 /\ IsLeap(y) THEN 1 ELSE 0)
+Ordinal(y, m, d) == DaysBeforeYear(y) + DaysBeforeMonth(y, m) + d
+MaxOrdinal == 3652059
+(* CPython's _ord2ymd: the year, month and day of an ordinal. *)
+YMD(o) ==
+  LET n0 == o - 1
+      n400 == n0 \div 146097  r400 == n0 % 146097
+      n100 == r400 \div 36524  r100 == r400 % 36524
+      n4 == r100 \div 1461     r4 == r100 % 1461
+      n1 == r4 \div 365        n == r4 % 365
+      year == n400 * 400 + 1 + n100 * 100 + n4 * 4 + n1
+  IN IF n1 = 4 \/ n100 = 4 THEN [y |-> year - 1, m |-> 12, d |-> 31]
+     ELSE LET leap == n1 = 3 /\ (n4 # 24 \/ n100 = 3)
+              guess == (n + 50) \div 32
+              before(m) == <<0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334>>[m] + (IF m > 2 /\ leap THEN 1 ELSE 0)
+              month == IF before(guess) > n THEN guess - 1 ELSE guess
+          IN [y |-> year, m |-> month, d |-> n - before(month) + 1]
+
+DateTime(o, s, us, tz) ==
+  IF o < 1 \/ o > MaxOrdinal THEN Err("OverflowError", "date value out of range") ELSE [t |-> "datetime", o |-> o, s |-> s, us |-> us, tz |-> tz]
+(* dt shifted by a signed timedelta. *)
+Shift(dt, td, sign) ==
+  LET us == dt.us + sign * td.us
+      s == dt.s + sign * td.s + FloorDiv(us, 1000000)
+  IN DateTime(dt.o + sign * td.d + FloorDiv(s, 86400), s % 86400, us % 1000000, dt.tz)
+
+TimeAdd(a, b) ==
+  CASE a.t = "timedelta" /\ b.t = "timedelta" -> Delta(a.d + b.d, a.s + b.s, a.us + b.us)
+    [] a.t = "datetime" /\ b.t = "timedelta" -> Shift(a, b, 1)
+    [] a.t = "timedelta" /\ b.t = "datetime" -> Shift(b, a, 1)
+    [] OTHER -> Err("TypeError", "unsupported operand type(s) for +: '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+TimeSub(a, b) ==
+  CASE a.t = "timedelta" /\ b.t = "timedelta" -> Delta(a.d - b.d, a.s - b.s, a.us - b.us)
+    [] a.t = "datetime" /\ b.t = "timedelta" -> Shift(a, b, -1)
+    [] a.t = "datetime" /\ b.t = "datetime" ->
+         IF a.tz # b.tz THEN Err("TypeError", "can't subtract offset-naive and offset-aware datetimes")
+         ELSE Delta(a.o - b.o, a.s - b.s, a.us - b.us)
+    [] OTHER -> Err("TypeError", "unsupported operand type(s) for -: '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+TimeMul(td, n) == Delta(td.d * n, td.s * n, td.us * n)
+(* Order of two timedeltas or two datetimes: -1, 0 or 1. *)
+TimeCmp(a, b) ==
+  LET x == IF a.t = "timedelta" THEN <<a.d, a.s, a.us>> ELSE <<a.o, a.s, a.us>>
+      y == IF b.t = "timedelta" THEN <<b.d, b.s, b.us>> ELSE <<b.o, b.s, b.us>>
+  IN IF x = y THEN 0
+     ELSE IF x[1] < y[1] \/ (x[1] = y[1] /\ (x[2] < y[2] \/ (x[2] = y[2] /\ x[3] < y[3]))) THEN -1 ELSE 1
+
+Pad0Str(t, w) == IF Len(t) >= w THEN t ELSE SubSeq("000000000", 1, w - Len(t)) \o t
+
+DeltaText(td) ==
+  LET hh == td.s \div 3600 mm == (td.s % 3600) \div 60 ss == td.s % 60
+      clock == ToString(hh) \o ":" \o Pad0Str(ToString(mm), 2) \o ":" \o Pad0Str(ToString(ss), 2)
+               \o (IF td.us # 0 THEN "." \o Pad0Str(ToString(td.us), 6) ELSE "")
+  IN IF td.d = 0 THEN clock
+     ELSE ToString(td.d) \o " day" \o (IF td.d = 1 \/ td.d = -1 THEN "" ELSE "s") \o ", " \o clock
+DeltaRepr(td) ==
+  LET parts == <<IF td.d # 0 THEN "days=" \o ToString(td.d) ELSE "", IF td.s # 0 THEN "seconds=" \o ToString(td.s) ELSE "",
+                 IF td.us # 0 THEN "microseconds=" \o ToString(td.us) ELSE "">>
+      shown == SelectSeq(parts, LAMBDA p : p # "")
+  IN "datetime.timedelta(" \o (IF shown = <<>> THEN "0" ELSE Join(shown)) \o ")"
+
+IsoText(dt, sep) ==
+  LET ymd == YMD(dt.o) IN
+  Pad0Str(ToString(ymd.y), 4) \o "-" \o Pad0Str(ToString(ymd.m), 2) \o "-" \o Pad0Str(ToString(ymd.d), 2) \o sep
+  \o Pad0Str(ToString(dt.s \div 3600), 2) \o ":" \o Pad0Str(ToString((dt.s % 3600) \div 60), 2) \o ":" \o Pad0Str(ToString(dt.s % 60), 2)
+  \o (IF dt.us # 0 THEN "." \o Pad0Str(ToString(dt.us), 6) ELSE "") \o (IF dt.tz = "utc" THEN "+00:00" ELSE "")
+DateTimeRepr(dt) ==
+  LET ymd == YMD(dt.o)
+      fields == <<ymd.y, ymd.m, ymd.d, dt.s \div 3600, (dt.s % 3600) \div 60>>
+                \o (IF dt.s % 60 # 0 \/ dt.us # 0 THEN <<dt.s % 60>> ELSE <<>>) \o (IF dt.us # 0 THEN <<dt.us>> ELSE <<>>)
+  IN "datetime.datetime(" \o Join([i \in DOMAIN fields |-> ToString(fields[i])])
+     \o (IF dt.tz = "utc" THEN ", tzinfo=datetime.timezone.utc" ELSE "") \o ")"
+
+
 RECURSIVE Repr(_)
 Repr(x) ==
   CASE x.t = "int" -> ToString(x.v)
@@ -116,6 +209,9 @@ Repr(x) ==
     [] x.t = "none" -> "None"
     [] x.t = "str" -> StrRepr(x.v)
     [] x.t = "float" -> FloatText(x)
+    [] x.t = "timedelta" -> DeltaRepr(x)
+    [] x.t = "datetime" -> DateTimeRepr(x)
+    [] x.t = "tz" -> "datetime.timezone.utc"
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
@@ -144,7 +240,7 @@ Eq(a, b) ==
 
 RECURSIVE Hashable(_)
 Hashable(x) ==
-  \/ x.t = "str" \/ x.t = "int" \/ x.t = "bool" \/ x.t = "none" \/ x.t = "frozenset" \/ x.t = "range" \/ x.t = "float"
+  \/ x.t \in {"str", "int", "bool", "none", "frozenset", "range", "float", "timedelta", "datetime", "tz"}
   \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
 
 Unhashable(x) == Err("TypeError", "unhashable type: '" \o TypeName(x) \o "'")
@@ -165,6 +261,7 @@ Truthy(x) ==
   CASE x.t = "bool" -> x.v
     [] x.t = "int" -> x.v # 0
     [] x.t = "float" -> x.n # 0
+    [] x.t = "timedelta" -> x # [t |-> "timedelta", d |-> 0, s |-> 0, us |-> 0]
     [] x.t = "none" -> FALSE
     [] x.t = "str" -> x.v # ""
     [] x.t \in SeqKinds -> x.v # <<>>
@@ -221,6 +318,7 @@ IntXor(a, b) ==
 
 Add(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) + Num(b))
+  ELSE IF a.t \in TimeKinds /\ b.t \in TimeKinds THEN TimeAdd(a, b)
   ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a + c.b, c.k)
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
   ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN [a EXCEPT !.v = a.v \o b.v]
@@ -228,12 +326,16 @@ Add(a, b) ==
 
 Sub(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) - Num(b))
+  ELSE IF a.t \in TimeKinds /\ b.t \in TimeKinds THEN TimeSub(a, b)
   ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a - c.b, c.k)
   ELSE IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetMinus(a.v, b.v)]
   ELSE BinTypeError("-", a, b)
 
 Mul(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) * Num(b))
+  ELSE IF a.t = "timedelta" /\ IsNum(b) THEN TimeMul(a, Num(b))
+  ELSE IF IsNum(a) /\ b.t = "timedelta" THEN TimeMul(b, Num(a))
+  ELSE IF (a.t = "timedelta" /\ b.t = "float") \/ (a.t = "float" /\ b.t = "timedelta") THEN Gap("a timedelta times a float")
   ELSE IF IsReal(a) /\ IsReal(b)
     THEN LET ra == Rat(a) rb == Rat(b) IN
          IF ra.n * rb.n = 0 /\ (ra.n < 0 \/ rb.n < 0) THEN NegZero ELSE Norm(ra.n * rb.n, ra.k + rb.k)
@@ -243,8 +345,18 @@ Mul(a, b) ==
   ELSE IF IsNum(a) /\ b.t = "str" THEN PyStr(RepeatStr(b.v, Num(a)))
   ELSE BinTypeError("*", a, b)
 
+(* td // n for n > 0, by long division over days, seconds and microseconds. *)
+DeltaFloorDiv(td, n) ==
+  IF n = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
+  ELSE IF n < 0 \/ n > 2000 THEN Gap("a timedelta divided by this int")
+  ELSE LET seconds == (td.d % n) * 86400 + td.s
+           micros == (seconds % n) * 1000000 + td.us
+       IN Delta(td.d \div n, seconds \div n, micros \div n)
+
 Div(a, b) ==
-  IF IsNum(a) /\ IsNum(b)
+  IF a.t = "timedelta" /\ IsNum(b) THEN DeltaFloorDiv(a, Num(b))
+  ELSE IF a.t = "timedelta" /\ b.t = "timedelta" THEN Gap("a timedelta divided by a timedelta")
+  ELSE IF IsNum(a) /\ IsNum(b)
     THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
          ELSE PyInt(FloorDiv(Num(a), Num(b)))
   ELSE IF IsReal(a) /\ IsReal(b)
@@ -262,7 +374,8 @@ Log2(n) == IF n = 1 THEN 0 ELSE IF n % 2 = 1 THEN -1 ELSE LET l == Log2(n \div 2
 
 (* a / b: a float, exact when the quotient is dyadic. *)
 TrueDiv(a, b) ==
-  IF ~(IsReal(a) /\ IsReal(b)) THEN BinTypeError("/", a, b)
+  IF a.t = "timedelta" THEN Gap("a timedelta divided with /")
+  ELSE IF ~(IsReal(a) /\ IsReal(b)) THEN BinTypeError("/", a, b)
   ELSE IF Rat(b).n = 0 THEN Err("ZeroDivisionError", IF IsNum(a) /\ IsNum(b) THEN "division by zero" ELSE "float division by zero")
   ELSE LET c == Common(a, b)
            p == IF c.b < 0 THEN -c.a ELSE c.a
@@ -316,10 +429,10 @@ RShift(a, b) ==
 
 Invert(a) == IF IsNum(a) THEN PyInt(-Num(a) - 1) ELSE Err("TypeError", "bad operand type for unary ~: '" \o TypeName(a) \o "'")
 
-Neg(a) == IF IsNum(a) THEN PyInt(-Num(a)) ELSE IF a.t = "float" THEN (IF a.n = 0 THEN NegZero ELSE [a EXCEPT !.n = -a.n]) ELSE Err("TypeError", "bad operand type for unary -: '" \o TypeName(a) \o "'")
-Pos(a) == IF IsNum(a) THEN PyInt(Num(a)) ELSE IF a.t = "float" THEN a ELSE Err("TypeError", "bad operand type for unary +: '" \o TypeName(a) \o "'")
+Neg(a) == IF IsNum(a) THEN PyInt(-Num(a)) ELSE IF a.t = "timedelta" THEN Delta(-a.d, -a.s, -a.us) ELSE IF a.t = "float" THEN (IF a.n = 0 THEN NegZero ELSE [a EXCEPT !.n = -a.n]) ELSE Err("TypeError", "bad operand type for unary -: '" \o TypeName(a) \o "'")
+Pos(a) == IF IsNum(a) THEN PyInt(Num(a)) ELSE IF a.t \in {"float", "timedelta"} THEN a ELSE Err("TypeError", "bad operand type for unary +: '" \o TypeName(a) \o "'")
 Not(a) == PyBool(~Truthy(a))
-Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE IF a.t = "float" THEN [a EXCEPT !.n = IF a.n < 0 THEN -a.n ELSE a.n] ELSE Err("TypeError", "bad operand type for abs(): '" \o TypeName(a) \o "'")
+Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE IF a.t = "timedelta" THEN (IF a.d < 0 THEN Delta(-a.d, -a.s, -a.us) ELSE a) ELSE IF a.t = "float" THEN [a EXCEPT !.n = IF a.n < 0 THEN -a.n ELSE a.n] ELSE Err("TypeError", "bad operand type for abs(): '" \o TypeName(a) \o "'")
 
 ----------------------------------------------------------------------------
 (* Comparison                                                              *)
@@ -345,6 +458,9 @@ Order(op, a, b) ==
              diff == {i \in 1..n : ~Eq(a.v[i], b.v[i])}
          IN IF diff = {} THEN PyBool(CmpInt(op, Len(a.v), Len(b.v))) ELSE Order(op, a.v[SetMin(diff)], b.v[SetMin(diff)])
   ELSE IF IsSet(a) /\ IsSet(b) THEN PyBool(CmpSet(op, a.v, b.v))
+  ELSE IF a.t = b.t /\ a.t \in TimeKinds
+    THEN IF a.t = "datetime" /\ a.tz # b.tz THEN Err("TypeError", "can't compare offset-naive and offset-aware datetimes")
+         ELSE PyBool(CmpInt(op, TimeCmp(a, b), 0))
   ELSE CompareTypeError(op, a, b)
 
 Lt(a, b) == Order("<", a, b)

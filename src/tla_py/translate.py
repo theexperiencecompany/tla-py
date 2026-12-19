@@ -10,6 +10,7 @@ TranslationError naming the construct, never a silent approximation.
 import ast
 import asyncio
 import builtins
+import datetime
 import inspect
 import itertools
 import re
@@ -19,8 +20,8 @@ from dataclasses import dataclass, field
 
 from tla_py.domains import list_values
 from tla_py.errors import TranslationError
-from tla_py.library import float_literal, string_literal
-from tla_py.library_calls import LibraryCalls
+from tla_py.library import float_literal, string_literal, time_literal
+from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Model
 from tla_py.walrus import has_walrus, hoist
@@ -129,6 +130,8 @@ def to_tla(value: object) -> str:
         return f"PyStr({string_literal(value)})"
     if isinstance(value, float):
         return float_literal(value)
+    if isinstance(value, datetime.timedelta | datetime.datetime | datetime.timezone):
+        return time_literal(value)
     if isinstance(value, list | tuple):
         kind = "PyList" if isinstance(value, list) else "PyTuple"
         return f"{kind}(<<{', '.join(to_tla(item) for item in value)}>>)"
@@ -1305,7 +1308,10 @@ class _Translator(LibraryCalls):
             case ast.Call():
                 return self._call(node, function, env, renames)
             case ast.Attribute():
-                return to_tla(self._attribute_value(node, function, renames))
+                value = self._attribute_value(node, function, renames)
+                if value is UNRESOLVED:
+                    return self._value_attribute(node, function, env, renames)
+                return to_tla(value)
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
                 kind = "set" if isinstance(node, ast.SetComp) else "list"
                 return self._comprehension(node, kind, function, env, renames)

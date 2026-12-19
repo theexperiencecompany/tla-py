@@ -6,6 +6,7 @@ and binds a call's arguments by the signatures in tla_py.library, refusing any c
 
 import ast
 import builtins
+import datetime
 import re
 import string
 import types
@@ -15,10 +16,12 @@ from typing import TYPE_CHECKING, Any
 from tla_py.errors import TranslationError
 from tla_py.library import (
     BUILTIN_FUNCTIONS,
+    DATETIME_REPLACE,
     LOG_METHODS,
     METRIC_AMOUNT_CHECKS,
     METRIC_METHODS,
     NO_ARG,
+    OUTSIDE_INPUTS,
     READ_METHODS,
     STDLIB_LOG_KEYWORDS,
     BindingError,
@@ -46,6 +49,11 @@ ISINSTANCE_KINDS: dict[object, tuple[str, ...]] = {
     builtins.set: ("set",),
     builtins.frozenset: ("frozenset",),
     builtins.float: ("float",),
+    datetime.datetime: ("datetime",),
+    datetime.date: ("datetime",),
+    datetime.timedelta: ("timedelta",),
+    datetime.timezone: ("tz",),
+    datetime.tzinfo: ("tz",),
     type(None): ("none",),
 }
 # Calls that make a one-pass iterator: translated only where they are consumed at once.
@@ -115,11 +123,17 @@ class LibraryCalls:
         return UNRESOLVED
 
     def _attribute_value(self, node: ast.Attribute, function: "_Function", renames: dict[str, str]) -> object:
-        """A constant read through a module or class, such as math.pi or re.IGNORECASE."""
+        """A constant read through a module or class, such as math.pi or re.IGNORECASE; UNRESOLVED if not one."""
         value = self._static(node, function, renames)
-        if value is UNRESOLVED or callable(value) or isinstance(value, types.ModuleType):
+        if value is not UNRESOLVED and (callable(value) or isinstance(value, types.ModuleType)):
             raise TranslationError(f"tla-py can't translate the attribute .{node.attr} (line {node.lineno})")
         return value
+
+    def _value_attribute(self, node: ast.Attribute, function: "_Function", env: str, renames: dict[str, str]) -> str:
+        """x.attr of a value the model computes: dt.year, td.days; any other attribute stops the check."""
+        return self._strict(
+            [self._expr(node.value, function, env, renames)], lambda values: f'GetAttr({values[0]}, "{node.attr}")'
+        )
 
     # ---------------------------------------------------------------- calls
 
@@ -149,6 +163,8 @@ class LibraryCalls:
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
             return self._str_format(func.value.value, node, function, env, renames)
         callee = READ_METHODS.get(func.attr)
+        if func.attr == "replace" and node.keywords and not node.args:
+            callee = DATETIME_REPLACE
         if callee is None:
             raise TranslationError(f"tla-py can't translate the method .{func.attr} (line {node.lineno})")
         return self._apply(callee, node, func.value, function, env, renames)
@@ -157,6 +173,12 @@ class LibraryCalls:
         self, target: object, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]
     ) -> str:
         name = ast.unparse(node.func)
+        owner = getattr(target, "__self__", None)
+        outside = OUTSIDE_INPUTS.get(f"{getattr(owner, '__name__', '')}.{getattr(target, '__name__', '')}")
+        if outside is not None and isinstance(owner, type) and owner.__module__ == "datetime":
+            raise TranslationError(
+                f"tla-py can't translate {name}(): it reads {outside}, which a model doesn't fix (line {node.lineno})"
+            )
         if target in ITERATORS:
             raise TranslationError(
                 f"tla-py translates {name}(...) only where it is consumed at once: a for loop, a comprehension, "

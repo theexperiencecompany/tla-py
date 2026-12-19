@@ -8,6 +8,7 @@ refuses at run time) counts only where the case expects one.
 Usage: python -m tests.conformance CASES_MODULE OUTPUT_DIR, or through tests/test_conformance.py.
 """
 
+import datetime
 import importlib
 import json
 import math
@@ -24,6 +25,10 @@ from tla_py.tlc_jar import find_jar
 from tla_py.translate import TranslationError, _Translator, to_tla
 
 CHUNK = 400
+# The modules a case may use, imported by the probe module and given to eval alike.
+PROBE_IMPORTS = "import datetime\nimport json\nimport math\nfrom datetime import UTC, timedelta, timezone\n\n\n"
+NAMESPACE = {"datetime": datetime, "json": json, "math": math, "UTC": datetime.UTC}
+NAMESPACE |= {"timedelta": datetime.timedelta, "timezone": datetime.timezone}
 RESULT = re.compile(r'^"(\d+)\|(\w+)\|(.*)"$')
 
 
@@ -42,7 +47,7 @@ def expected(expression: str) -> tuple[str, str]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         try:
-            value = eval(expression, {"json": json, "math": math})  # noqa: S307 - this repo's own literals
+            value = eval(expression, dict(NAMESPACE))  # noqa: S307 - this repo's own literals
         except Exception as error:  # noqa: BLE001 - every exception is a result to compare
             return "raise", f"{type(error).__name__}|{error}"
     try:

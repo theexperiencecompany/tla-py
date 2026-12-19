@@ -96,6 +96,7 @@ Exit codes:
 - [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/)
 - [Writing models](https://theexperiencecompany.github.io/tla-py/models/)
 - [Async and real code](https://theexperiencecompany.github.io/tla-py/async-and-real-code/)
+- [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/): the method for scanning a codebase, alone or with agents
 - [Command line](https://theexperiencecompany.github.io/tla-py/cli/)
 - [Python API](https://theexperiencecompany.github.io/tla-py/api/)
 - [How it works](https://theexperiencecompany.github.io/tla-py/how-it-works/)

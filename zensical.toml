@@ -19,6 +19,7 @@ nav = [
   { "Writing models" = "models.md" },
   { "Properties" = "properties.md" },
   { "Async and real code" = "async-and-real-code.md" },
+  { "Finding bugs" = "finding-bugs.md" },
   { "How it works" = "how-it-works.md" },
   { "CLI reference" = "cli.md" },
   { "Python API" = "api.md" },

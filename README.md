@@ -4,7 +4,7 @@ Formally verify Python with [TLA+](https://lamport.azurewebsites.net/tla/tla.htm
 
 tla-py translates a Python module into a TLA+ spec and checks it with TLC, the official TLA+ model checker. It tries every action, with every argument, from every reachable state, and prints the shortest sequence of calls that breaks a rule you wrote down. It is a Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts).
 
-**Docs:** https://theexperiencecompany.github.io/tla-py/ · **For AI agents:** [llms.txt](https://theexperiencecompany.github.io/tla-py/llms.txt), the whole tool on one page
+**Docs:** https://theexperiencecompany.github.io/tla-py/ · **For AI agents:** [llms.txt](https://theexperiencecompany.github.io/tla-py/llms.txt), the whole tool on one page · **Finding bugs:** [the method](https://theexperiencecompany.github.io/tla-py/finding-bugs/), plus an agent skill in `skills/finding-bugs/`
 
 ## How a module becomes a model
 

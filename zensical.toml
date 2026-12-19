@@ -21,6 +21,7 @@ nav = [
   { "Async and real code" = "async-and-real-code.md" },
   { "How it works" = "how-it-works.md" },
   { "CLI reference" = "cli.md" },
+  { "Python API" = "api.md" },
 ]
 
 # extra_css = ["stylesheets/extra.css"]

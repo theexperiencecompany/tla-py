@@ -196,6 +196,7 @@ class _Translator(LibraryCalls):
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
         self.library_receivers: set[str] = set()
+        self.discarded_call: ast.expr | None = None
         # Reads of a field that can't hold an exception: state, and parameters no except clause rebinds.
         self.plain_reads: set[str] = set()
 
@@ -672,6 +673,7 @@ class _Translator(LibraryCalls):
             case ast.Expr(value=ast.Constant()):
                 return env
             case ast.Expr(value=value):
+                self.discarded_call = value
                 return self._effect(value, function, env, renames, lambda new_env, _result: new_env)
             case ast.Return(value=None):
                 return f'[{env} EXCEPT !.ctl = "return", !.ret = PyNone]'

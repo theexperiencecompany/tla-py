@@ -86,6 +86,8 @@ class LibraryCalls:
 
     # Module-level names translated code uses only to call a logger, metric or declared no-effect method.
     library_receivers: set[str]
+    # The call a statement of its own makes, whose value nothing reads.
+    discarded_call: ast.expr | None
 
     model: Any
     state: list[str]
@@ -174,9 +176,10 @@ class LibraryCalls:
             return self._str_format(func.value.value, node, function, env, renames)
         if func.attr == "group":
             return self._match_group(node, function, env, renames)
-        if func.attr == "format" and isinstance(owner, str):
+        fixed = self._static_text(func.value, function, renames)
+        if func.attr == "format" and isinstance(fixed, str):
             # A module-level template nothing reassigns: its fields are known before the model runs.
-            return self._str_format(owner, node, function, env, renames)
+            return self._str_format(fixed, node, function, env, renames)
         callee = READ_METHODS.get(func.attr)
         if func.attr == "replace" and node.keywords and not node.args:
             callee = DATETIME_REPLACE
@@ -313,6 +316,9 @@ class LibraryCalls:
         names: tuple[str, ...] = tuple(getattr(metric, "_labelnames", ()))
         kind = metric_kind(metric)
         amounts = METRIC_METHODS.get((kind, method))
+        if method == "labels" and labels is None and node is self.discarded_call:
+            # A statement of its own: it makes the labelled series and drops it; only its checks remain.
+            labels, amounts = node, ""
         if amounts is None or (labels is None) != (not names):
             raise TranslationError(f"tla-py can't translate the metric call .{method} (line {node.lineno})")
         expressions: list[str] = []
@@ -332,12 +338,12 @@ class LibraryCalls:
             order = [keywords.index(name) + len(labels.args) for name in names] if keywords else range(len(given))
             # The client turns each label value into a str, in label-name order.
             checks += [f"StrOf({{{index}}})" for index in order]
-        bound = self._named(signature(amounts, ""), node)
+        bound = self._named(signature(amounts, ""), node) if labels is not node else {}
         amount = bound.get("amount") or bound.get("value")
         first_amount = len(expressions)
         if amount is not None:
             expressions.append(self._expr(amount, function, env, renames))
-        check = METRIC_AMOUNT_CHECKS[(kind, method)]
+        check = METRIC_AMOUNT_CHECKS.get((kind, method), "PyNone")
 
         def build(values: list[str]) -> str:
             steps = [step.format(*values) for step in checks]
@@ -412,7 +418,18 @@ class LibraryCalls:
         if isinstance(node, ast.Constant):
             return node.value
         value = self._static(node, function, renames)
+        if value is UNRESOLVED:
+            value = self._unchanged_state(node, function, renames)
         return value if isinstance(value, str | int | re.Pattern) else UNRESOLVED
+
+    def _unchanged_state(self, node: ast.expr, function: "_Function", renames: dict[str, str]) -> object:
+        """A module variable no function writes and every initial state agrees on: a constant, in effect."""
+        held = self._state_value(node, function, renames)
+        if held is UNRESOLVED or any(node.id in written for written in self.model.writes.values()):  # type: ignore[attr-defined]
+            return UNRESOLVED
+        if any(state.get(node.id) != held for state in self.model.initial_states):  # type: ignore[attr-defined]
+            return UNRESOLVED
+        return held
 
     def _regex_function(
         self,

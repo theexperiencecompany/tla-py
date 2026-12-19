@@ -204,6 +204,8 @@ def generate_async(seed: int) -> str:
         f"table = {rng.choice(['{}', '{"a": 0}', '{"a": 1, "b": 2}'])}",
         "seen = set()",
         "flag = False",
+        # The shared invariants and checks read text, as the sync models' str statements change it.
+        f"text = {rng.choice(["''", "'a'", "' b'"])}",
         "started = 0",
         "lock = asyncio.Lock()",
         "",

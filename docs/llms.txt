@@ -1,0 +1,102 @@
+# tla-py
+
+> Formal verification for Python. tla-py translates a Python file into TLA+ and checks it with TLC, the TLA+ model checker. It tries every ordering of every action with every argument value and proves the file's rules hold in all of them, or prints the shortest sequence of steps that breaks one. Every TLC verdict is cross-checked by running the same steps on the Python itself. Real application code (async, Redis, I/O that fails) is checked by running it under a scheduler that controls every interleaving.
+
+Install: `pip install tla-python` (or `uv add --dev tla-python`). Needs Java 17+ on PATH; the pinned TLC jar is downloaded and cached on first use. Command: `tla-py model.py`. Python package: `tla_py`.
+
+## Writing a model
+
+A model is a normal Python file:
+
+- **State**: module-level variables. A variable with a type but no value starts as every value of that type.
+- **Actions**: public functions that change state. tla-py calls each with every argument value, in every order. A call that changes nothing (an early `return`) is not a step; that is how you say when an action is allowed. An exception the model raises itself refuses the call. An exception Python raises (`KeyError`, `TypeError`) fails the check as a bug.
+- **Rules (invariants)**: public functions with no arguments that return `bool`. They are checked after every step.
+
+Argument values come from the type: `bool`; `int` is -3..3; `str` is "", "a", "b"; `Literal[...]` is exactly the listed values; lists, sets and dicts up to 3 long; tuples, TypedDicts, dataclasses, Enums and `X | None` take every combination. Put real boundaries in a `Literal` (`Literal[99, 100, 101]`). A pass holds only for these values. Keep the state finite: a counter that only grows makes the search run until `--max-states` (exit 2), so cap it.
+
+```python
+from typing import Literal
+
+balance = 0
+
+def deposit(amount: Literal[1, 2]) -> None:
+    global balance
+    if balance + amount > 3:
+        return                     # keep the state space finite
+    balance += amount
+
+def withdraw(amount: Literal[1, 2]) -> None:
+    global balance
+    if balance < amount:
+        return
+    balance -= amount
+
+def never_overdrawn() -> bool:
+    return balance >= 0
+```
+
+## Async code and real application code
+
+- `async def` actions run as tasks that interleave at every `await` (`--max-tasks`, default 2 in flight).
+- To check real code, import it unchanged and point it at stand-ins:
+  - `tla.bind(module, name=obj)` replaces a dependency, before every replay.
+  - `tla.environment(obj)` makes every call on `obj` a place where another task can run, and a place the call can fail. The failure is injected either before the call (`ConnectionError`) or after it ran (`TimeoutError`).
+  - A `redis.asyncio` client such as `fakeredis.FakeAsyncRedis` is understood natively: the server's contents are state, and expiry runs on tla-py's logical clock (`tla.clock`).
+- `@tla.max_calls(n)` caps how often an action runs. `tla.peek(...)` reads a stand-in from inside a rule. `tla.state(obj)` declares in-memory state outside the module.
+- Only a dependency that holds shared state (Redis, a database, a queue) needs a stand-in. For inputs (HTTP, LLM, webhooks, time), stub the call and make each outcome a choice.
+- Real-code models are checked by running them, not by translating them. Code must be deterministic (no real clock or random). Not supported yet: `async for`, `await` inside `finally:`, and awaiting anything that isn't a declared stand-in. tla-py stops and names the line.
+
+```python
+import fakeredis
+import tla_py as tla
+from app import dispatch as app
+
+redis = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+tla.bind(app, redis=redis)
+tla.environment(redis)
+
+@tla.max_calls(2)
+async def deliver() -> None:
+    await app.dispatch("c1", "t1")
+```
+
+## Reading a result
+
+A violation prints the rule, then numbered states, each with the step that led to it and the variables it changed. For real code it also prints a `Replay it: tla-py model.py --replay '<schedule>'` line that re-runs that exact schedule on the real code. Fix the code, then replay the schedule to confirm.
+
+Prove every check can fail before trusting a pass: break the code once (drop a guard, swap a condition), see tla-py report it, then revert. A rule never seen failing proves nothing.
+
+## Command line
+
+`tla-py FILE...`. Each file is a Python model (`.py`) or a TLA+ spec (`Spec.tla`, with `Spec.cfg`). Main options:
+
+- **Search:** `--max-states N`, `--max-tasks N`, `--max-faults N` (default 1; 0 turns faults off), `--max-clock-steps N`, `--check-deadlock`, `--strict-throws`.
+- **Engine:** `--engine tlc|python` (python runs the model directly, without TLC). `--no-cross-check`.
+- **Output:** `--emit-tla DIR` writes the TLA+ module, its config and TLC's output. `--frame` prints the model's TLA+ outline. `--explain` prints, as JSON, which functions can be checked and why not.
+- **Other:** `--replay SCHEDULE`; TLC's own options pass through. `tla-py tlapm Module.tla` runs the TLA+ proof system.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | pass |
+| 2 | search incomplete (`--max-states` reached) |
+| 3 | Python tla-py can't translate |
+| 4 | TLC and Python disagree (a tla-py bug; please report it) |
+| 5 | no Java |
+| 11 | deadlock |
+| 12 | invariant violated |
+
+## Python API
+
+`tla_py.compile` (Python model → TLA+), `tla_py.check` (check a spec, returning `CheckResult`), `tla_py.prove` (TLAPM), `tla_py.parse_module`, `tla_py.parse_config`, `tla_py.format_value`.
+
+## Docs
+
+- [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/)
+- [Writing models](https://theexperiencecompany.github.io/tla-py/models/)
+- [Async and real code](https://theexperiencecompany.github.io/tla-py/async-and-real-code/)
+- [Command line](https://theexperiencecompany.github.io/tla-py/cli/)
+- [Python API](https://theexperiencecompany.github.io/tla-py/api/)
+- [How it works](https://theexperiencecompany.github.io/tla-py/how-it-works/)
+- [Source](https://github.com/theexperiencecompany/tla-py)

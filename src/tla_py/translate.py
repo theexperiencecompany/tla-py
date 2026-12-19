@@ -364,8 +364,7 @@ class _Translator(ObjectTranslation):
 
     def _compile_functions(self, names: list[str]) -> list[str]:
         """Compile the named functions and every module function they call into operators."""
-        for name in names:
-            self._require(name)
+        self._require(*names)
         operators = []
         while any(function.name not in self.compiled for function in list(self.functions.values())):
             function = next(function for function in self.functions.values() if function.name not in self.compiled)
@@ -596,9 +595,13 @@ class _Translator(ObjectTranslation):
                 raise TranslationError(f"tla-py translates exception classes with an empty body, not {node.name}")
             self.exceptions[node.name] = exception_bases[0]
 
-    def _require(self, name: str) -> None:
-        """Describe a module function or method (by operator name) and every module function it calls."""
-        pending = [name]
+    def _require(self, *names: str) -> None:
+        """Describe module functions or methods (by operator name) and every module function they call.
+
+        Last named first, as a stack: the order fixes the order of definitions in the module, and TLC
+        enumerates strings in the order it first meets them, so a reordering changes state counts at a bound.
+        """
+        pending = list(names)
         while pending:
             current = pending.pop()
             if current in self.functions:

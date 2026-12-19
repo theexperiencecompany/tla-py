@@ -1,6 +1,7 @@
 """Command line: tla-py model.py, tla-py Spec.tla, tla-py tlapm Module.tla."""
 
 import argparse
+import contextlib
 import glob
 import json
 import sys
@@ -104,9 +105,20 @@ def _check_file(file: str, options: argparse.Namespace, tlc_options: list[TlcOpt
 
 
 def _explain_file(path: Path) -> dict[str, object]:
-    """Report one file for --explain; a file that fails to load is reported, not fatal, so a batch goes on."""
-    try:
-        model = load_model(path)
-    except Exception as error:
-        return {"load_error": f"{type(error).__name__}: {str(error)[:300]}"}
-    return {"translates": explain(model), "skipped": dict(model.skipped), "untracked_state": dict(model.untracked)}
+    """Report one file for --explain; a file that fails to load is reported, not fatal, so a batch goes on.
+
+    Whatever the module prints while it loads goes to stderr, so stdout stays one JSON line per file.
+    """
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            model = load_model(path)
+        except Exception as error:
+            return {"load_error": f"{type(error).__name__}: {str(error)[:300]}"}
+        translates = explain(model)
+    return {
+        "translates": translates,
+        "skipped": dict(model.skipped),
+        "not_functions": dict(model.not_functions),
+        "notes": {name: list(found) for name, found in model.notes.items()},
+        "untracked_state": dict(model.untracked),
+    }

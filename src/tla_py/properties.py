@@ -97,10 +97,6 @@ fair.__doc__ = "Rule out behaviours where the action could change state from som
 strong_fair = _fairness(Fairness.STRONG)
 strong_fair.__doc__ = "Rule out behaviours where the action can change state again and again but is never called."
 
-DECORATORS: frozenset[object] = frozenset(
-    {always, eventually, always_eventually, eventually_always, constraint, leads_to, fair, strong_fair}
-)
-
 
 @dataclass(frozen=True)
 class Predicate:
@@ -222,19 +218,3 @@ def holds(function: Callable[[], object]) -> bool:
         return function() is True
     except Exception:
         return False
-
-
-def is_declaration_decorator(node: ast.expr, module: types.ModuleType) -> bool:
-    """True when a decorator expression names one of tla-py's declarations, such as tla.fair or tla.leads_to(f)."""
-    if isinstance(node, ast.Call):
-        node = node.func
-    path: list[str] = []
-    while isinstance(node, ast.Attribute):
-        path.append(node.attr)
-        node = node.value
-    if not isinstance(node, ast.Name):
-        return False
-    value: object = getattr(module, node.id, None)
-    for attribute in reversed(path):
-        value = getattr(value, attribute, None)
-    return any(value is decorator for decorator in DECORATORS)

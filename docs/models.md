@@ -53,7 +53,11 @@ A rule that returns something other than `True`/`False` is checked differently: 
 | `Literal[...]` | exactly the values you list |
 | `list[T]`, `tuple[T, ...]` | every list of `T` up to 3 long |
 | `set[T]`, `dict[K, V]` | every set or dict with up to 3 keys |
-| `tuple[A, B]`, `TypedDict`, dataclass, `Enum`, `X \| None` | every combination |
+| `tuple[A, B]`, `Enum`, `X \| None` | every combination |
+| dataclass, Pydantic model, attrs class, `TypedDict`, `NamedTuple` | every combination of field values the class accepts |
+| `*args: T`, `**kwargs: T` | every tuple of `T` up to 3 long; every dict of `T` under keys `a`, `b` |
+
+A record is built through its own class, so a validator that rejects a combination removes it. Limits on a field (`Field(ge=0, le=10)`, `min_length`, `pattern`, `Annotated[int, Ge(0)]`) narrow its values and add the values at each edge: `Field(ge=0, le=10)` tries 0, 1, 2, 3, 9 and 10. A field with a default is also tried left out.
 
 A pass means nothing broke **for these values**. If your code has an important boundary (a limit of 100, a cap of 3), put it in a `Literal`: `Literal[99, 100, 101]`.
 
@@ -63,3 +67,10 @@ A pass means nothing broke **for these values**. If your code has an important b
 - **Include failures and retries.** Most real bugs happen when something fails halfway and is retried.
 - **Make sure your rule can fail.** Break your code on purpose and check that tla-py catches it.
 - **Keep it small.** Every extra value multiplies the work. Two users and three amounts usually find the bug.
+
+## Decorated functions and objects
+
+A decorated function is called through what its decorator leaves: a pass-through wrapper or the function itself is checked fully; a cache's function is called directly (a stale cached result isn't modelled); a wrapper with its own code is checked by running it; a tool object that holds a function (`.func`) has that function checked. `--explain` says which applies.
+
+Objects are state, as in Python: two names for one object see each other's changes. Classes, dataclasses, Pydantic models, Enums, methods, properties, `isinstance` and `is` work in both engines. A Pydantic model is a parameter or state; creating one inside the checked code isn't translated yet, nor are objects in async models.
+

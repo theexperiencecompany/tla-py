@@ -28,7 +28,11 @@ Raise(e, x) == [e EXCEPT !.ctl = "raise", !.exc = x]
 Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable referenced before assignment") ELSE x
 
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
-TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE x.t
+TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE IF x.t = "ref" \/ x.t = "enum" THEN x.cls ELSE x.t
+(* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
+IsRef(x) == x.t = "ref"
+(* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
+HasBase(x) == x.t = "enum" /\ x.b.t # "none"
 IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 
@@ -44,15 +48,29 @@ Repr(x) ==
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
+    [] x.t = "enum" -> "<" \o x.cls \o "." \o x.n \o ": " \o Repr(x.v) \o ">"
+    [] x.t = "ref" -> "<" \o x.cls \o " object>"
     [] OTHER -> "<" \o x.t \o ">"
 
 ExcText(x) == IF x.t = "str" THEN x.v ELSE Repr(x)
 
-RECURSIVE Eq(_, _)
+RECURSIVE Eq(_, _), EnumEq(_, _)
+(* Python's == between an Enum member and anything: a str or int mixin compares by its value. *)
+EnumEq(a, b) ==
+  IF a.t = "enum" /\ b.t = "enum" /\ a.cls = b.cls THEN a.n = b.n
+  ELSE LET x == IF a.t = "enum" THEN a.b ELSE a
+           y == IF b.t = "enum" THEN b.b ELSE b
+       IN ~(a.t = "enum" /\ a.b.t = "none") /\ ~(b.t = "enum" /\ b.b.t = "none") /\ Eq(x, y)
+
 (* The first two arms are fast paths for the common kinds; the rest is the general rule. *)
 Eq(a, b) ==
-  IF a.t = "str" THEN b.t = "str" /\ a.v = b.v
+  IF a.t = "str" /\ b.t # "enum" THEN b.t = "str" /\ a.v = b.v
   ELSE IF a.t = "int" /\ b.t = "int" THEN a.v = b.v
+  ELSE IF a.t = "enum" \/ b.t = "enum" THEN EnumEq(a, b)
+  ELSE IF a.t = "ref" /\ b.t = "ref"
+    THEN a.id = b.id
+         \/ (a.cls = b.cls /\ a.eq = "value"
+             /\ Assert(FALSE, "tla-py-gap: comparing two objects by value inside a container"))
   ELSE IF IsNum(a) /\ IsNum(b) THEN Num(a) = Num(b)
   ELSE IF a.t \in {"set", "frozenset"} /\ b.t \in {"set", "frozenset"}
     THEN (\A x \in a.v : \E y \in b.v : Eq(x, y)) /\ (\A y \in b.v : \E x \in a.v : Eq(x, y))
@@ -69,24 +87,32 @@ Eq(a, b) ==
 RECURSIVE Hashable(_)
 Hashable(x) ==
   \/ x.t = "str" \/ x.t = "int" \/ x.t = "bool" \/ x.t = "none" \/ x.t = "frozenset" \/ x.t = "range"
+  \/ x.t = "enum"
+  \/ x.t = "ref" /\ (x.hash = "id" \/ (x.hash = "value" /\ Assert(FALSE, "tla-py-gap: hashing an object by value")))
   \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
 
 Unhashable(x) == Err("TypeError", "unhashable type: '" \o TypeName(x) \o "'")
 
+(* Eq(k, str s) and Eq(k, int n) for a dict key k: a str or int mixin Enum member equals its value. *)
+StrKeyIs(k, s) == (k.t = "str" /\ k.v = s) \/ (k.t = "enum" /\ k.b.t = "str" /\ k.b.v = s)
+IntKeyIs(k, n) == (IsNum(k) /\ Num(k) = n) \/ (k.t = "enum" /\ IsNum(k.b) /\ Num(k.b) = n)
+
 (* A str or int key inlines what Eq does for its kind, a hot path.         *)
 KeyIndex(ks, key) ==
   IF key.t = "str"
-    THEN IF \E i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v
-         THEN CHOOSE i \in 1..Len(ks) : ks[i].t = "str" /\ ks[i].v = key.v ELSE 0
+    THEN IF \E i \in 1..Len(ks) : StrKeyIs(ks[i], key.v)
+         THEN CHOOSE i \in 1..Len(ks) : StrKeyIs(ks[i], key.v) ELSE 0
   ELSE IF key.t = "int"
-    THEN IF \E i \in 1..Len(ks) : IsNum(ks[i]) /\ Num(ks[i]) = key.v
-         THEN CHOOSE i \in 1..Len(ks) : IsNum(ks[i]) /\ Num(ks[i]) = key.v ELSE 0
+    THEN IF \E i \in 1..Len(ks) : IntKeyIs(ks[i], key.v)
+         THEN CHOOSE i \in 1..Len(ks) : IntKeyIs(ks[i], key.v) ELSE 0
   ELSE IF \E i \in 1..Len(ks) : Eq(ks[i], key) THEN CHOOSE i \in 1..Len(ks) : Eq(ks[i], key) ELSE 0
 
 SetHas(s, x) == \E y \in s : Eq(y, x)
 
+RECURSIVE Truthy(_)
 Truthy(x) ==
-  CASE x.t = "bool" -> x.v
+  CASE x.t = "enum" -> x.b.t = "none" \/ Truthy(x.b)
+    [] x.t = "bool" -> x.v
     [] x.t = "int" -> x.v # 0
     [] x.t = "none" -> FALSE
     [] x.t = "str" -> x.v # ""
@@ -96,7 +122,8 @@ Truthy(x) ==
     [] OTHER -> TRUE
 
 PyLen(x) ==
-  CASE x.t = "str" -> PyInt(Len(x.v))
+  CASE x.t \in {"ref", "enum"} -> Gap("len() of an object")
+    [] x.t = "str" -> PyInt(Len(x.v))
     [] x.t \in SeqKinds -> PyInt(Len(x.v))
     [] x.t = "dict" -> PyInt(Len(x.k))
     [] x.t \in {"set", "frozenset"} -> PyInt(Cardinality(x.v))
@@ -106,7 +133,8 @@ PyLen(x) ==
 (* Arithmetic                                                              *)
 
 BinTypeError(op, a, b) ==
-  Err("TypeError", "unsupported operand type(s) for " \o op \o ": '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  IF HasBase(a) \/ HasBase(b) \/ IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
+  ELSE Err("TypeError", "unsupported operand type(s) for " \o op \o ": '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
 RECURSIVE Repeat(_, _)
 Repeat(s, n) == IF n <= 0 THEN <<>> ELSE s \o Repeat(s, n - 1)
@@ -172,7 +200,8 @@ Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE Er
 (* Comparison                                                              *)
 
 CompareTypeError(op, a, b) ==
-  Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  IF HasBase(a) \/ HasBase(b) \/ IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
+  ELSE Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
 RECURSIVE Lt(_, _), SeqLt(_, _)
 SeqLt(s, u) ==
@@ -200,7 +229,8 @@ PyGt(a, b) == Lt(b, a)
 PyGe(a, b) == Le(b, a)
 
 PyIn(x, c) ==
-  CASE c.t \in SeqKinds -> PyBool(\E i \in 1..Len(c.v) : Eq(c.v[i], x))
+  CASE c.t \in {"ref", "enum"} -> Gap("in on an object")
+    [] c.t \in SeqKinds -> PyBool(\E i \in 1..Len(c.v) : Eq(c.v[i], x))
     [] c.t = "dict" -> IF Hashable(x) THEN PyBool(KeyIndex(c.k, x) > 0) ELSE Unhashable(x)
     [] IsSet(c) -> IF Hashable(x) THEN PyBool(SetHas(c.v, x)) ELSE Unhashable(x)
     [] c.t = "str" -> IF x.t # "str" THEN Err("TypeError", "'in <string>' requires string as left operand, not " \o TypeName(x))
@@ -220,8 +250,8 @@ Position(n, l) == LET j == IF n < 0 THEN n + l ELSE n IN IF j < 0 \/ j >= l THEN
 
 (* d[k] for a str k, the hottest read in most models: Hashable and KeyIndex inlined. *)
 GetStrKey(c, i) ==
-  IF \E j \in 1..Len(c.k) : c.k[j].t = "str" /\ c.k[j].v = i.v
-    THEN c.v[CHOOSE j \in 1..Len(c.k) : c.k[j].t = "str" /\ c.k[j].v = i.v]
+  IF \E j \in 1..Len(c.k) : StrKeyIs(c.k[j], i.v)
+    THEN c.v[CHOOSE j \in 1..Len(c.k) : StrKeyIs(c.k[j], i.v)]
   ELSE Err("KeyError", Repr(i))
 
 GetItem(c, i) ==
@@ -234,6 +264,7 @@ GetItem(c, i) ==
          ELSE LET j == Position(Num(i), Len(c.v)) IN
               IF j < 0 THEN Err("IndexError", c.t \o " index out of range") ELSE c.v[j + 1]
     [] c.t = "str" -> Gap("indexing strings")
+    [] c.t \in {"ref", "enum"} -> Gap("indexing an object")
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
 
 SetItem(c, i, x) ==
@@ -262,7 +293,8 @@ GetField(x, name) == Gap("attribute access ." \o name)
 
 (* The items a for loop visits, or an exception.                           *)
 Iter(x) ==
-  CASE x.t \in SeqKinds -> PyTuple(x.v)
+  CASE x.t \in {"ref", "enum"} -> Gap("iterating an object")
+    [] x.t \in SeqKinds -> PyTuple(x.v)
     [] x.t = "dict" -> PyTuple(x.k)
     [] IsSet(x) -> Gap("iterating a set, whose order is hash order")
     [] x.t = "str" -> Gap("iterating a string")

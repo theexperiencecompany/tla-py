@@ -7,6 +7,7 @@ from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
+from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.model import Model, load_model
 from tla_py.realcode import EnvironmentDeclarationError
@@ -39,6 +40,7 @@ UNCHECKABLE = (
     UnkeyableValueError,
     ReplayDivergedError,
     EnvironmentDeclarationError,
+    UnsupportedValueError,
 )
 
 
@@ -69,6 +71,9 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:
         print(f"tla-py tracks no {name} as state: {reason}")
+    for name, found in model.notes.items():
+        for note in found:
+            print(f"tla-py calls {name}: {note}")
     if options.frame:
         print(frame(model, should_check_deadlock=options.check_deadlock), end="")
     print(

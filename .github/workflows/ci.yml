@@ -28,6 +28,10 @@ jobs:
         run: |
           uv run python -m tests.fuzz.run 200000 40 fuzz-async async
           ! grep -vP '\t(agree|refused)\t' fuzz-async/results.tsv
+      - name: Fuzz 40 random object models (classes, dataclasses, Enums, keywords, decorators)
+        run: |
+          uv run python -m tests.fuzz.run 300000 40 fuzz-objects objects
+          ! grep -vP '\tagree\t' fuzz-objects/results.tsv
       - name: Fuzz 100 random models with properties, fairness and constraints
         run: |
           uv run python -m tests.fuzz.run 300000 100 fuzz-props props

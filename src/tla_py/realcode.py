@@ -14,24 +14,23 @@ import asyncio
 import copy
 import functools
 import inspect
-import math
 import selectors
 import sys
-import time
 import types
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Protocol, TypeVar
 
+from tla_py import determinism
+from tla_py.determinism import clock
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 ENVIRONMENT_ATTRIBUTE = "__tla_environment__"
 MAX_CALLS_ATTRIBUTE = "__tla_max_calls__"
+EXPECTED_ATTRIBUTE = "__tla_expected__"
 # How long, on the stand-ins' virtual clock, one call may take; a stand-in still waiting then is stuck.
 ENVIRONMENT_CALL_TIMEOUT_SECONDS = 10.0
-# The logical clock starts at a fixed, realistic Unix time so code doing date arithmetic on it behaves.
-CLOCK_EPOCH = 1_767_225_600.0  # 2026-01-01T00:00:00Z
 SHOWN_RESULT_LENGTH = 40
 
 Function = TypeVar("Function", bound=Callable[..., object])
@@ -207,7 +206,7 @@ class Point:
 
 @dataclass
 class Pending:
-    """An I/O request in flight; the engine sees it as the value the waiting task yielded.
+    """An I/O request in flight: the waiting task waits on its future, which only the engine resolves.
 
     It is answered (settled) and delivered as two steps: between the stand-in applying a write and the
     caller continuing, any other task may run, and requests of different tasks are answered in any order.
@@ -217,12 +216,10 @@ class Pending:
     original: Callable[..., object]
     arguments: tuple[object, ...]
     keywords: dict[str, object]
+    future: asyncio.Future | None = None
     is_settled: bool = False
     result: object = None
     error: BaseException | None = None
-
-    def __await__(self) -> Iterator["Pending"]:
-        yield self
 
     def description(self) -> str:
         return self.point.description(self.arguments, self.keywords)
@@ -234,6 +231,8 @@ class Pending:
         except Exception as error:
             self.error = error
         self.is_settled = True
+        if self.future is not None and not self.future.done():
+            self.future.set_result(None)
 
     def deliver(self) -> object:
         if self.error is not None:
@@ -335,7 +334,7 @@ def run_atomically(awaitable: Awaitable[object], *, on_loop: bool = True) -> obj
     asyncio.events._set_running_loop(None)
     _inside_stand_in = True
     try:
-        with clock.applied():
+        with determinism.applied():
             if on_loop:
                 return _loop().run_until_complete(_bounded(awaitable))
             return _drive(awaitable)
@@ -410,7 +409,8 @@ async def _io(point: Point, original: Callable[..., object], arguments: tuple, k
     if point.is_quiet:
         return _perform(point, original, arguments, keywords)
     pending = Pending(point, original, arguments, keywords)
-    await pending
+    pending.future = asyncio.get_running_loop().create_future()
+    await pending.future
     return pending.deliver()
 
 
@@ -586,6 +586,18 @@ def max_calls(count: int) -> Callable[[Function], Function]:
     return mark
 
 
+def expected(*errors: type[BaseException]) -> Callable[[Function], Function]:
+    """Name the exceptions an action may end with by design; with --crashes, any other one is a finding."""
+    if not errors or not all(isinstance(error, type) and issubclass(error, BaseException) for error in errors):
+        raise ValueError("expected takes exception classes, such as expected(ValueError, KeyError)")
+
+    def mark(function: Function) -> Function:
+        setattr(function, EXPECTED_ATTRIBUTE, (*getattr(function, EXPECTED_ATTRIBUTE, ()), *errors))
+        return function
+
+    return mark
+
+
 def _as_fault(fault: Fault | type[BaseException] | BaseException) -> Fault:
     return fault if isinstance(fault, Fault) else Fault(fault)
 
@@ -676,93 +688,3 @@ def _wrap_function(
 def _short(value: object) -> str:
     shown = repr(value)
     return shown if len(shown) <= SHOWN_RESULT_LENGTH else shown[: SHOWN_RESULT_LENGTH - 3] + "..."
-
-
-# --------------------------------------------------------------------------- time
-
-
-class Clock:
-    """Logical time: it stands still while code runs and moves only when the checker advances it.
-
-    The checker advances it, as an action, to the next moment a stand-in's state changes by itself (a key
-    expiring), so every order of "the TTL ran out" against the tasks' steps is explored. While a step
-    runs, time.time() reads this clock too, so code that stamps or compares times is deterministic.
-    """
-
-    def __init__(self) -> None:
-        self._now = CLOCK_EPOCH
-        self._real_time = time.time
-        self._binding_modules = -1
-        self._cached_bindings: list[tuple[dict[str, object], str, object]] = []
-
-    def now(self) -> float:
-        return self._now
-
-    def time(self) -> float:
-        return self._now
-
-    def reset(self) -> None:
-        self._now = CLOCK_EPOCH
-
-    def advance_to(self, moment: float) -> None:
-        if moment < self._now:
-            raise EnvironmentDeclarationError("time can't go backwards")
-        self._now = moment
-
-    def elapsed(self) -> float:
-        return self._now - CLOCK_EPOCH
-
-    @contextmanager
-    def applied(self) -> Iterator[None]:
-        """Make time.time(), time.monotonic(), time.perf_counter() and their _ns forms read the logical clock,
-        under every name a module bound them to (from time import time binds its own)."""
-        if time.time is not self._real_time:
-            yield
-            return
-        replacements = self._replacements()
-        bindings = self._bindings(replacements)
-        for namespace, attribute, real in bindings:
-            namespace[attribute] = replacements[id(real)]
-        try:
-            yield
-        finally:
-            for namespace, attribute, real in bindings:
-                namespace[attribute] = real
-
-    def _replacements(self) -> dict[int, Callable[[], float | int]]:
-        """The logical stand-in for each real clock function, by its id."""
-        logical = {
-            _REAL_CLOCKS[0]: self.time,
-            _REAL_CLOCKS[1]: self._time_ns,
-            _REAL_CLOCKS[2]: self.elapsed,
-            _REAL_CLOCKS[3]: self._elapsed_ns,
-            _REAL_CLOCKS[4]: self.elapsed,
-            _REAL_CLOCKS[5]: self._elapsed_ns,
-        }
-        return {id(real): fake for real, fake in logical.items()}
-
-    def _bindings(self, replacements: dict[int, object]) -> list[tuple[dict[str, object], str, object]]:
-        """Every module attribute that holds a real clock function, found again only when modules were added."""
-        if self._binding_modules != len(sys.modules):
-            found = []
-            for module in list(sys.modules.values()):
-                namespace = getattr(module, "__dict__", None)
-                if isinstance(namespace, dict):
-                    found += [
-                        (namespace, name, value) for name, value in list(namespace.items()) if id(value) in replacements
-                    ]
-            self._cached_bindings = found
-            self._binding_modules = len(sys.modules)
-        return self._cached_bindings
-
-    def _elapsed_ns(self) -> int:
-        return math.floor(self.elapsed() * 1_000_000_000)
-
-    def _time_ns(self) -> int:
-        return math.floor(self._now * 1_000_000_000)
-
-
-_REAL_TIME_NS = time.time_ns
-# The real clock functions, read once: every one a module may have bound under its own name.
-_REAL_CLOCKS = (time.time, time.time_ns, time.monotonic, time.monotonic_ns, time.perf_counter, time.perf_counter_ns)
-clock = Clock()

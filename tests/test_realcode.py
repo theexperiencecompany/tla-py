@@ -11,7 +11,7 @@ from tla_py.checker import check
 from tla_py.model import load_model
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.replay import replay
-from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
 REALCODE = Path(__file__).parent / "models" / "realcode"
@@ -122,7 +122,7 @@ def test_state_another_module_keeps_must_be_declared():
 
 
 def test_a_task_holding_an_uncomparable_object_names_it():
-    with pytest.raises(UnkeyableValueError, match=r"local guard in write \(unkeyable.py:15\)"):
+    with pytest.raises(UnkeyableValueError, match=r"local guard in write \(unkeyable.py:13\)"):
         run("unkeyable")
 
 
@@ -182,9 +182,9 @@ def test_a_stand_in_that_never_answers_stops_the_check():
     assert time.monotonic() - started < 5
 
 
-def test_wait_for_on_an_environment_call_is_refused(tmp_path: Path):
+def test_wait_for_on_an_environment_call_runs(tmp_path: Path):
     """Regression: under an environment, asyncio's own RuntimeError counted as an application raise, so the
-    task ended silently and the check passed on a two-state space."""
+    task ended silently and the check passed on a two-state space. Now wait_for runs, so the write is reached."""
     path = tmp_path / "wait_for_io.py"
     path.write_text(
         "import asyncio\n\nimport fakeredis\nimport tla_py as tla\n\n"
@@ -194,8 +194,9 @@ def test_wait_for_on_an_environment_call_is_refused(tmp_path: Path):
         "    await asyncio.wait_for(client.set('k', 1), 5)\n    written = True\n\n\n"
         "def written_implies_key() -> bool:\n    return not written or tla.peek(client.exists('k')) == 1\n"
     )
-    with pytest.raises(UnschedulableAwaitError, match="inside an asyncio task"):
-        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
+    assert result.outcome is Outcome.PASSED
+    assert result.distinct > 2
 
 
 def test_opaque_inside_an_action_is_refused(tmp_path: Path):

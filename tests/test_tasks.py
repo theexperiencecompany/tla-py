@@ -8,7 +8,7 @@ import pytest
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
-from tla_py.tasks import SharedStateError, UnschedulableAwaitError
+from tla_py.tasks import SharedStateError
 from tla_py.tlc import run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome, Result
@@ -173,15 +173,6 @@ def test_untranslatable_async_code_names_the_construct(name: str, tmp_path: Path
         translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
 
 
-def test_direct_engine_refuses_an_unknown_awaitable(tmp_path: Path):
-    path = tmp_path / "unknown.py"
-    path.write_text(
-        REFUSED["unknown_awaitable"][0].replace("asyncio.wait_for(asyncio.sleep(0), 1)", "asyncio.Event().wait()")
-    )
-    with pytest.raises(UnschedulableAwaitError, match="awaits"):
-        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
-
-
 def test_direct_engine_refuses_state_shared_across_an_await(tmp_path: Path):
     path = tmp_path / "shared.py"
     path.write_text(REFUSED["local_alias"][0])
@@ -206,12 +197,15 @@ def below_two() -> bool:
 """
 
 
-def test_direct_engine_refuses_an_await_that_needs_an_asyncio_task(tmp_path: Path):
-    """Regression: asyncio.wait_for raised "Timeout should be used inside a task", taken as the model's own error."""
+def test_direct_engine_runs_an_await_that_needs_an_asyncio_task(tmp_path: Path):
+    """Regression: asyncio.wait_for raised "Timeout should be used inside a task", taken as the model's own error.
+
+    Each action now runs in a real asyncio task, so wait_for works and the count reaches two.
+    """
     path = tmp_path / "wait_for.py"
     path.write_text(WAIT_FOR)
-    with pytest.raises(UnschedulableAwaitError, match=r"wait_for\.py:9"):
-        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+    assert result.outcome is Outcome.INVARIANT
 
 
 def test_actions_under_a_module_level_if_are_checked(tmp_path: Path):

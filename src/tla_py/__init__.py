@@ -12,7 +12,7 @@ from tla_py.properties import (
     leads_to,
     strong_fair,
 )
-from tla_py.realcode import Fault, bind, clock, environment, max_calls, opaque, peek, state
+from tla_py.realcode import Fault, bind, clock, environment, expected, max_calls, opaque, peek, state
 from tla_py.spec import CheckResult, CheckStatus, SpecError, TraceStep, Violation, check
 from tla_py.tla_config import ConfigError, ModelConfig, parse_config
 from tla_py.tla_module import Definition, Module, TlaParseError, parse_module
@@ -49,6 +49,7 @@ __all__ = [
     "environment",
     "eventually",
     "eventually_always",
+    "expected",
     "fair",
     "format_value",
     "leads_to",

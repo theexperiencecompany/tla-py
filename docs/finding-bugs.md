@@ -100,6 +100,11 @@ For races and failure paths in stateful code, see [Async and real code](async-an
 5. Every 10 functions, break an invariant on purpose (`return False`) and confirm tla-py reports
    it. A setup that can't fail proves nothing.
 6. Spend at most 15 minutes on one function, then move on and write down why you stopped.
+7. For code built on a framework (an agent SDK, a graph runner), check the framework call itself
+   with `--engine python --max-tasks 1 --max-faults 0`. A framework's own tasks keep asyncio's
+   first-in, first-out order (`--every-order` tries every order). Threads are refused, so use the
+   async path. Declare any library cache your rule reads with `tla.state(...)`. See
+   [Checking a framework](async-and-real-code.md#checking-a-framework).
 
 ## When a violation is a bug
 

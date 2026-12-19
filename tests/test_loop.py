@@ -1,0 +1,243 @@
+"""Framework async code: every task it creates is scheduled, every wakeup is a choice, and replays stay exact."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tla_py.checker import check
+from tla_py.determinism import CLOCK_EPOCH, ThreadStartError
+from tla_py.model import load_model
+from tla_py.replay import replay
+from tla_py.tasks import ReplayDivergedError, UnschedulableAwaitError
+from tla_py.verdict import Outcome, Result
+
+LOOP = Path(__file__).parent / "models" / "loop"
+TLA_PY = str(Path(sys.executable).parent / "tla-py")
+
+
+def run(name: str, **overrides: object) -> Result:
+    settings: dict = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 50_000, "max_tasks": 2}
+    settings.update(overrides)
+    return check(load_model(LOOP / f"{name}.py"), **settings)
+
+
+def labels(result: Result) -> list[str]:
+    return [step.label for step in result.trace]
+
+
+def test_tasks_gather_starts_interleave_and_lose_an_update():
+    result = run("gather_lost_update")
+    assert result.outcome is Outcome.INVARIANT
+    assert labels(result)[1:] == [
+        "fan_out() [task 1]",
+        "_bump() [task 3]",
+        "_bump() [task 4]",
+        "_bump() resumes [task 3]",
+        "_bump() resumes [task 4]",
+        "fan_out() resumes [task 1]",
+    ]
+    assert result.trace[-1].state == {"count": 1, "finished": True}
+
+
+def test_a_trace_through_framework_tasks_replays_to_the_same_violation():
+    result = run("gather_lost_update")
+    replayed = replay(load_model(LOOP / "gather_lost_update.py"), result.replay)
+    assert replayed.outcome is Outcome.INVARIANT
+    assert labels(replayed) == labels(result)
+    assert replayed.trace[-1].state == result.trace[-1].state
+
+
+def test_a_lock_across_gathered_tasks_keeps_every_update():
+    assert run("gather_locked").outcome is Outcome.PASSED
+
+
+def test_a_semaphore_caps_a_task_group():
+    assert run("semaphore_cap").outcome is Outcome.PASSED
+    dropped = run("semaphore_dropped")
+    assert dropped.outcome is Outcome.INVARIANT
+    assert dropped.trace[-1].state["peak"] == 3
+
+
+def test_a_queue_hands_items_over_in_order():
+    result = run("queue_handoff")
+    assert result.outcome is Outcome.PASSED
+    assert result.distinct > 10
+
+
+def test_an_event_waiter_never_runs_before_it_is_set():
+    assert run("event_ready").outcome is Outcome.PASSED
+
+
+def test_an_event_nobody_sets_leaves_its_task_waiting(tmp_path: Path):
+    path = tmp_path / "unset_event.py"
+    path.write_text(
+        "import asyncio\nwaiting = False\n\nasync def f() -> None:\n    global waiting\n"
+        "    if waiting:\n        return\n    waiting = True\n    await asyncio.Event().wait()\n"
+    )
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=True, max_states=100)
+    assert result.outcome is Outcome.DEADLOCK
+
+
+def test_a_failing_task_group_child_cancels_its_sibling_which_cleans_up():
+    assert run("taskgroup_cancel").outcome is Outcome.PASSED
+
+
+def test_timeouts_fire_on_the_logical_clock_and_never_before_a_shorter_sleep():
+    assert run("timeout_fires", max_tasks=1).outcome is Outcome.PASSED
+    traced = run("timeout_trace")
+    assert traced.outcome is Outcome.INVARIANT
+    assert labels(traced)[1:] == [
+        "slow() [task 1]",
+        "time passes to +1s: timeout fires [task 1]",
+        "slow() resumes [task 1]",
+    ]
+    assert traced.replay == "init 0; start slow 0; fire 0; resume 1"
+    assert traced.trace[-1].state["time"] == "+1s"
+
+
+def test_a_timeout_needs_a_clock_step():
+    assert run("timeout_trace", max_clock_steps=0).outcome is Outcome.PASSED
+
+
+def test_a_stand_in_called_from_a_gathered_task_still_fails_by_injection():
+    result = run("child_faults")
+    assert result.outcome is Outcome.INVARIANT
+    assert any("raised ConnectionError (injected" in label for label in labels(result))
+    assert "settle 3 !1" in result.replay or "settle 4 !1" in result.replay
+
+
+def test_ids_randomness_and_time_are_the_same_on_every_replay():
+    first = run("determinism_ids")
+    second = run("determinism_ids")
+    assert first.outcome is second.outcome is Outcome.PASSED
+    assert first.distinct == second.distinct
+    model = load_model(LOOP / "determinism_ids.py")
+    schedule = "init 0; start stamp 0; resume 1"
+    replayed = [replay(model, schedule).trace[-1].state["records"] for _ in range(2)]
+    assert replayed[0] == replayed[1]
+    ((stamped, _later),) = replayed[0]
+    assert stamped[6] == CLOCK_EPOCH
+    assert stamped[7] == 0
+    assert stamped[8] == "2026-01-01T00:00:00+00:00"
+    assert stamped[9] == 2026
+
+
+def test_two_tasks_draw_from_their_own_streams_so_their_orders_merge():
+    """Each task's numbers depend on the task, not on when another task ran, so both orders reach one state."""
+    result = run("determinism_ids")
+    in_flight = run("determinism_ids", max_tasks=1)
+    assert result.distinct < 2 * in_flight.distinct + 4
+
+
+def test_state_tla_py_cannot_make_deterministic_fails_loud_naming_the_step():
+    with pytest.raises(ReplayDivergedError, match=r"first after step 1 \(start take 0\).*take\(\) \[task 1\] at"):
+        run("determinism_counter")
+
+
+def test_crash_mode_reports_an_unexpected_exception_with_the_shortest_trace():
+    assert run("crash_close_twice").outcome is Outcome.PASSED
+    result = run("crash_close_twice", crashes=True)
+    assert result.outcome is Outcome.EXCEPTION
+    assert result.message.startswith("Crash: RuntimeError: closed twice")
+    assert labels(result)[1:] == [
+        "close() [task 1]",
+        "close() [task 2]",
+        "close() resumes [task 1]",
+        "close() resumes [task 2]",
+    ]
+    assert result.replay == "init 0; start close 0; start close 0; resume 1; resume 2"
+
+
+def test_crash_mode_accepts_documented_exceptions():
+    assert run("crash_close_expected", crashes=True).outcome is Outcome.PASSED
+    assert run("crash_close_twice", crashes=True, expected=(RuntimeError,)).outcome is Outcome.PASSED
+    assert run("crash_close_twice", crashes=True, expected=(LookupError,)).outcome is Outcome.EXCEPTION
+
+
+def test_crash_mode_reports_a_task_error_nothing_awaited():
+    assert run("crash_unawaited").outcome is Outcome.PASSED
+    result = run("crash_unawaited", crashes=True)
+    assert result.outcome is Outcome.EXCEPTION
+    assert "LookupError: audit row missing" in result.message
+    assert "nothing awaited it" in result.message
+
+
+def test_crash_mode_does_not_report_injected_faults():
+    result = run("child_faults", crashes=True)
+    assert result.outcome is Outcome.INVARIANT
+
+
+def test_crash_mode_from_the_command_line():
+    path = str(LOOP / "crash_close_twice.py")
+    found = subprocess.run([TLA_PY, path, "--crashes"], capture_output=True, text=True, check=False)
+    assert found.returncode == 12, found.stdout + found.stderr
+    assert "Error: Crash: RuntimeError: closed twice" in found.stdout
+    assert "Replay it: tla-py crash_close_twice.py --replay" in found.stdout
+    expected = subprocess.run(
+        [TLA_PY, path, "--crashes", "--expect", "RuntimeError"], capture_output=True, text=True, check=False
+    )
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+
+
+def test_starting_a_thread_inside_a_step_stops_the_check_naming_the_call_site():
+    with pytest.raises(ThreadStartError, match=r"thread_pool\.py:17 starts a thread"):
+        run("thread_pool")
+
+
+def test_awaiting_something_asyncio_cannot_wait_on_is_refused(tmp_path: Path):
+    path = tmp_path / "bad_yield.py"
+    path.write_text(
+        "import types\nn = 0\n\n@types.coroutine\ndef _odd():\n    yield 42\n\n"
+        "async def f() -> None:\n    global n\n    if n:\n        return\n    n = 1\n    await _odd()\n"
+    )
+    with pytest.raises(UnschedulableAwaitError, match="no asyncio future"):
+        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+
+
+LIBRARY = """import asyncio
+
+finished = []
+
+
+async def _worker(index: int) -> None:
+    await asyncio.sleep(0)
+    finished.append(index)
+
+
+async def fan_out() -> None:
+    await asyncio.gather(_worker(0), _worker(1))
+"""
+OWN_MODEL = """import tla_py as tla
+import fanlib
+
+tla.state(fanlib.finished, name="finished")
+order: list[int] = []
+
+
+@tla.max_calls(1)
+async def run() -> None:
+    global order
+    await fanlib.fan_out()
+    order = list(fanlib.finished)
+
+
+def in_asyncio_order() -> bool:
+    return order in ([], [0, 1])
+"""
+
+
+def test_library_tasks_keep_asyncio_order_unless_every_order_is_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A framework's own tasks run first in, first out, as asyncio runs them; --every-order explores the rest."""
+    library, model = tmp_path / "library", tmp_path / "model"
+    library.mkdir()
+    model.mkdir()
+    (library / "fanlib.py").write_text(LIBRARY)
+    (model / "fan_model.py").write_text(OWN_MODEL)
+    monkeypatch.syspath_prepend(str(library))
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1_000}
+    assert check(load_model(model / "fan_model.py"), **settings).outcome is Outcome.PASSED
+    every = check(load_model(model / "fan_model.py"), **settings, every_order=True)
+    assert every.outcome is Outcome.INVARIANT
+    assert every.trace[-1].state["order"] == [1, 0]

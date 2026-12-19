@@ -63,6 +63,23 @@ def _parser() -> argparse.ArgumentParser:
         "--replay", metavar="SCHEDULE", help="run one schedule a trace printed against the real code, then stop"
     )
     parser.add_argument(
+        "--every-order",
+        action="store_true",
+        help="let tasks running library code run in any order too, not only asyncio's (much larger search)",
+    )
+    parser.add_argument(
+        "--crashes",
+        action="store_true",
+        help="report any exception an action ends with that the model doesn't expect, even with no rules",
+    )
+    parser.add_argument(
+        "--expect",
+        action="append",
+        default=[],
+        metavar="EXCEPTION",
+        help="with --crashes, an exception class actions may end with (a builtin, or module.Class); repeatable",
+    )
+    parser.add_argument(
         "--engine",
         choices=("tlc", "python"),
         default="tlc",

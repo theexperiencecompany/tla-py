@@ -197,3 +197,34 @@ def _declarations(directory: Path) -> dict[str, frozenset[str]]:
             if table is not None:
                 return {name: frozenset(methods) for name, methods in table.items()}
     return {}
+
+
+def metric_kind(value: object) -> str | None:
+    """The Prometheus client metric class of a module-level object: Counter, Gauge, Histogram, Summary or None."""
+    cls = type(value)
+    if cls.__module__ == "prometheus_client.metrics" and cls.__name__ in ("Counter", "Gauge", "Histogram", "Summary"):
+        return cls.__name__
+    return None
+
+
+# Metric methods tla-py translates, by metric kind: their parameters.
+METRIC_METHODS: dict[tuple[str | None, str], str] = {
+    ("Counter", "inc"): "amount=",
+    ("Gauge", "inc"): "amount=",
+    ("Gauge", "dec"): "amount=",
+    ("Gauge", "set"): "value",
+    ("Histogram", "observe"): "amount",
+    ("Summary", "observe"): "amount",
+}
+# What each method checks of its amount: a TLA+ expression that is an exception or a plain value.
+METRIC_AMOUNT_CHECKS: dict[tuple[str | None, str], str] = {
+    ("Counter", "inc"): (
+        'LET below == Order("<", {amount}, PyInt(0)) IN IF IsExc(below) THEN below '
+        'ELSE IF below.v THEN Err("ValueError", "Counters can only be incremented by non-negative amounts.") '
+        "ELSE PyNone"
+    ),
+    **dict.fromkeys(
+        [("Gauge", "inc"), ("Gauge", "dec"), ("Gauge", "set"), ("Histogram", "observe"), ("Summary", "observe")],
+        'IF IsNum({amount}) THEN PyNone ELSE Gap("a metric amount that isn\'t an int")',
+    ),
+}

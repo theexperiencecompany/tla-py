@@ -26,6 +26,7 @@ TRANSLATABLE = [
     ROOT / "models" / "stuck.py",
     ROOT / "models" / "semantics" / "strings.py",
     ROOT / "models" / "semantics" / "unpacking.py",
+    ROOT / "models" / "semantics" / "metrics.py",
 ]
 
 

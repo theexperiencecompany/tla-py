@@ -212,18 +212,26 @@ class _Translator(LibraryCalls):
         )
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
+        self.library_receivers: set[str] = set()
         # Reads of a field that can't hold an exception: state, and parameters no except clause rebinds.
         self.plain_reads: set[str] = set()
 
     # ------------------------------------------------------------------ module
 
     def build(self, *, is_strict_throws: bool, should_check_deadlock: bool, max_states: int, max_tasks: int) -> Spec:
-        if self.model.untracked:
-            names = ", ".join(name for name, _reason in self.model.untracked)
-            raise TranslationError(f"tla-py can't translate state it can't compare: {names}")
         bodies = self._compile_functions(
             [action.name for action in self.model.actions] + [prop.name for prop in self.model.properties]
         )
+        # State tla-py can't compare is fine where no translated code reads it: a logger or metric it only calls.
+        read = {
+            sub.id
+            for function in self.functions.values()
+            for sub in ast.walk(function.node)
+            if isinstance(sub, ast.Name) and sub.id not in self.library_receivers
+        }
+        untracked = [name for name, _reason in self.model.untracked if name in read]
+        if untracked:
+            raise TranslationError(f"tla-py can't translate state it can't compare: {', '.join(untracked)}")
         env_operators = [self._env_operator(function) for function in self.functions.values()]
         is_async = self.model.is_async
 

@@ -29,7 +29,7 @@ fakeredis = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "fakeredis>=2.34"]
+dev = ["pytest>=8", "fakeredis>=2.34", "prometheus-client>=0.20"]
 
 [build-system]
 requires = ["hatchling"]

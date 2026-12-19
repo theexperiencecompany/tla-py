@@ -16,6 +16,8 @@ from tla_py.errors import TranslationError
 from tla_py.library import (
     BUILTIN_FUNCTIONS,
     LOG_METHODS,
+    METRIC_AMOUNT_CHECKS,
+    METRIC_METHODS,
     NO_ARG,
     READ_METHODS,
     STDLIB_LOG_KEYWORDS,
@@ -24,6 +26,7 @@ from tla_py.library import (
     Param,
     bind,
     logger_kind,
+    metric_kind,
     no_effect_methods,
     signature,
 )
@@ -65,6 +68,9 @@ UNRESOLVED = _Unresolved()
 
 class LibraryCalls:
     """Calls into Python's built-ins and libraries, for _Translator."""
+
+    # Module-level names translated code uses only to call a logger, metric or declared no-effect method.
+    library_receivers: set[str]
 
     model: Any
     state: list[str]
@@ -112,13 +118,18 @@ class LibraryCalls:
                 raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
             return self._function_call(target, node, function, env, renames)
         owner = self._static(func.value, function, renames)
+        metric = self._metric_target(func.value, function, renames)
+        if metric is not None:
+            return self._metric_call(node, metric, function, env, renames)
         if isinstance(owner, types.ModuleType | type):
             return self._function_call(getattr(owner, func.attr, UNRESOLVED), node, function, env, renames)
         if owner is not UNRESOLVED and not _is_data(owner):
             kind = logger_kind(owner)
             if kind is not None:
+                self._note_receiver(func.value)
                 return self._log_call(node, kind, function, env, renames)
             if func.attr in no_effect_methods(self.model.path, owner):
+                self._note_receiver(func.value)
                 return self._no_effect_call(node, function, env, renames)
             raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
@@ -205,6 +216,75 @@ class LibraryCalls:
             # loguru formats the message with str.format when given arguments, which can raise.
             raise TranslationError(f"tla-py translates a loguru call with only its message (line {node.lineno})")
         return self._no_effect_call(node, function, env, renames)
+
+    def _note_receiver(self, receiver: ast.expr) -> None:
+        if isinstance(receiver, ast.Name):
+            self.library_receivers.add(receiver.id)
+
+    def _metric_target(
+        self, receiver: ast.expr, function: "_Function", renames: dict[str, str]
+    ) -> tuple[object, ast.Call | None] | None:
+        """A Prometheus metric a call goes to: the metric, and its .labels(...) call when it is chained."""
+        labels = None
+        if (
+            isinstance(receiver, ast.Call)
+            and isinstance(receiver.func, ast.Attribute)
+            and receiver.func.attr == "labels"
+        ):
+            labels, receiver = receiver, receiver.func.value
+        metric = self._static(receiver, function, renames)
+        if metric is UNRESOLVED or metric_kind(metric) is None:
+            return None
+        self._note_receiver(receiver)
+        return metric, labels
+
+    def _metric_call(
+        self,
+        node: ast.Call,
+        target: tuple[object, ast.Call | None],
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+    ) -> str:
+        """metric.labels(...).inc(...) and the like: the label and amount checks the client makes; no state."""
+        metric, labels = target
+        method = node.func.attr  # type: ignore[attr-defined]
+        names: tuple[str, ...] = tuple(getattr(metric, "_labelnames", ()))
+        kind = metric_kind(metric)
+        amounts = METRIC_METHODS.get((kind, method))
+        if amounts is None or (labels is None) != (not names):
+            raise TranslationError(f"tla-py can't translate the metric call .{method} (line {node.lineno})")
+        expressions: list[str] = []
+        checks: list[str] = []
+        if labels is not None:
+            if any(isinstance(a, ast.Starred) for a in labels.args) or any(k.arg is None for k in labels.keywords):
+                raise TranslationError(f"tla-py can't translate *args in .labels (line {node.lineno})")
+            given = [*labels.args, *(keyword.value for keyword in labels.keywords)]
+            expressions += [self._expr(value, function, env, renames) for value in given]
+            keywords = [keyword.arg for keyword in labels.keywords]
+            if labels.args and keywords:
+                checks.append('Err("ValueError", "Can\'t pass both *args and **kwargs")')
+            elif keywords and sorted(keywords) != sorted(names):  # type: ignore[type-var]
+                checks.append('Err("ValueError", "Incorrect label names")')
+            elif not keywords and len(labels.args) != len(names):
+                checks.append('Err("ValueError", "Incorrect label count")')
+            order = [keywords.index(name) + len(labels.args) for name in names] if keywords else range(len(given))
+            # The client turns each label value into a str, in label-name order.
+            checks += [f"StrOf({{{index}}})" for index in order]
+        bound = self._named(signature(amounts, ""), node)
+        amount = bound.get("amount") or bound.get("value")
+        first_amount = len(expressions)
+        if amount is not None:
+            expressions.append(self._expr(amount, function, env, renames))
+        check = METRIC_AMOUNT_CHECKS[(kind, method)]
+
+        def build(values: list[str]) -> str:
+            steps = [step.format(*values) for step in checks]
+            value = values[first_amount] if amount is not None else "PyInt(1)"
+            steps.append(check.format(amount=value))
+            return self._strict(steps, lambda _done: "PyNone")
+
+        return self._strict(expressions, build)
 
     def _no_effect_call(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
         """Evaluate the arguments in order; the call itself returns None and changes nothing a model reads."""

@@ -222,3 +222,20 @@ def test_clock_functions_imported_by_name_read_the_logical_clock(tmp_path: Path)
     )
     result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
     assert result.outcome is Outcome.PASSED
+
+
+def test_a_redis_script_cache_is_restored_between_replays(tmp_path: Path):
+    """Regression: the first run of a schedule loaded the Lua script and every replay found it cached, so
+    replaying took another path ("replaying a recorded schedule gave Applied.DISABLED")."""
+    pytest.importorskip("lupa", reason="fakeredis runs Lua scripts with lupa")
+    path = tmp_path / "lua.py"
+    path.write_text(
+        "import fakeredis\nimport tla_py as tla\n\n"
+        "client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer())\ntla.environment(client)\n"
+        "delete_if_equal = client.register_script(\n"
+        "    \"if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end\"\n"
+        ")\ntla.opaque(delete_if_equal)\n\n\n@tla.max_calls(1)\nasync def acquire_then_release() -> None:\n"
+        "    await client.set('k', 'v', px=1000)\n    await delete_if_equal(keys=['k'], args=['v'], client=client)\n"
+    )
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
+    assert result.outcome is Outcome.PASSED

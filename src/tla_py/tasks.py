@@ -17,7 +17,9 @@ import dataclasses
 import enum
 import functools
 import gc
+import os
 import sys
+import traceback
 import types
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -105,6 +107,27 @@ def _exception_slot_offset() -> int:
 
 class SharedStateError(Exception):
     """A task holds a list, dict or set across an await that module state or another task also holds."""
+
+
+ASYNCIO_DIRECTORY = os.path.dirname(asyncio.__file__)
+
+
+def _refuse_asyncio_complaint(task: "_Task", error: Exception) -> None:
+    """asyncio's own RuntimeError (asyncio.timeout outside a task, a loop it can't find) means tla-py's scheduler
+    can't run this await; it is not an error of the code under check, so the check must stop and say so."""
+    frames = list(traceback.walk_tb(error.__traceback__))
+    if (
+        not frames
+        or not isinstance(error, RuntimeError)
+        or not frames[-1][0].f_code.co_filename.startswith(ASYNCIO_DIRECTORY)
+    ):
+        return
+    outside = [frame for frame, _line in frames if not frame.f_code.co_filename.startswith(ASYNCIO_DIRECTORY)]
+    where = f"{outside[-1].f_code.co_filename.rsplit('/', 1)[-1]}:{outside[-1].f_lineno}" if outside else "?"
+    raise UnschedulableAwaitError(
+        f"{task.action.name} awaits at {where} something that must run inside an asyncio task ({error}); "
+        "tla-py doesn't schedule asyncio.timeout, asyncio.wait_for with a timeout, or other awaits bound to a task"
+    ) from error
 
 
 class UnschedulableAwaitError(Exception):
@@ -367,6 +390,7 @@ class Run:
             return Applied.STEPPED
         except Exception as error:
             self.tasks[index] = None
+            _refuse_asyncio_complaint(task, error)
             if is_injected(error):
                 self.notes.append(f"the task ended with the injected {type(error).__name__}")
                 return Applied.STEPPED

@@ -7,7 +7,7 @@ builtin the translator claims to support shows up across a few hundred seeds.
 
 import random
 
-STATEMENTS = [
+BASE_STATEMENTS = [
     "if n < 3:\n    n += v",
     "n = (n + v) % 4",
     "n = n // v",
@@ -63,6 +63,46 @@ STATEMENTS = [
     "n = _helper(n, v)",
     "_bump(v)",
 ]
+# Built-in methods and library calls; sync models only, whose header imports what they use.
+LIBRARY_STATEMENTS = [
+    "text = (text + k)[-3:]",
+    "if len(text) < 3:\n    text = text + k.upper()",
+    "text = text.replace(k, 'b' if v else '')",
+    "text = text.strip(k) or text.lstrip()",
+    "n = text.find(k) % 4",
+    "n = text.count(k, v) % 4",
+    "n = len(text.split(k, v)) % 4",
+    "n = len(text.rsplit()) % 4",
+    "text = ''.join(sorted(text, reverse=v == 1))",
+    "text = f'{n}{k}'",
+    "text = text.lower() if v else text.title()",
+    "flag = text.startswith(k) or text.endswith(('a', 'B'))",
+    "items = [len(part) % 3 for part in text.split('a')][:3]",
+    "if text and text[0] == k:\n    text = text[1:]",
+    "text = text[::-1]",
+    "text = text[v:v + 2]",
+    "n = int(text) % 4 if text.isdigit() else n",
+    "text = str(n % 4) + text[:2]",
+    "n = max(items, key=lambda i: -i) if items else n",
+    "n = min(items, default=v)",
+    "items = sorted(items, key=lambda i: i % 2, reverse=flag)",
+    "items.sort(reverse=v == 2)",
+    "items.reverse()",
+    "for i, item in enumerate(items):\n    n = (n + i * item) % 4",
+    "table = dict(zip(['a', 'b'], items))",
+    "flag = isinstance(table.get(k), int)",
+    "n = len(f'{n:>3}{k!r}') % 4",
+    "text = '{}{}'.format(k, v)",
+    "text = text.zfill(v + 1)[:3]",
+    "text, _, rest = text.partition(k)",
+    "n = n if text < k else (n + 1) % 4",
+    "text = text.center(3, k)",
+    "n = ord(k) % 4 + text.rfind('b') % 2",
+    "n = len(list(zip(items, text))) % 4",
+    "text = ''.join(c for c in reversed(text) if c != k)",
+]
+
+STATEMENTS = BASE_STATEMENTS + LIBRARY_STATEMENTS
 
 INVARIANTS = [
     "n < 3",
@@ -74,8 +114,10 @@ INVARIANTS = [
     "sum(items) < 4",
     "n != -1",
     "'b' not in table or table['b'] != 1",
+    "len(text) < 3",
+    "text != 'ab' and 'bb' not in text",
 ]
-CHECKS = ["items[0]", "table['a']", "n // len(items)", "max(items)", "table[n]"]
+CHECKS = ["items[0]", "table['a']", "n // len(items)", "max(items)", "table[n]", "int(text)", "text.index('a')"]
 
 
 def generate(seed: int) -> str:
@@ -91,6 +133,7 @@ def generate(seed: int) -> str:
         f"table = {rng.choice(['{}', '{"a": 0}', '{"a": 1, "b": 2}'])}",
         "seen = set()",
         "flag = False",
+        f"text = {rng.choice(["''", "'a'", "' b'"])}",
         "",
         "",
         "def _helper(x: int, y: int) -> int:",
@@ -104,7 +147,11 @@ def generate(seed: int) -> str:
         "",
     ]
     for index in range(rng.randint(1, 3)):
-        lines += ["", f"def act{index}(k: Key, v: Literal[0, 1, 2]) -> None:", "    global n, items, table, seen, flag"]
+        lines += [
+            "",
+            f"def act{index}(k: Key, v: Literal[0, 1, 2]) -> None:",
+            "    global n, items, table, seen, flag, text",
+        ]
         for statement in rng.sample(STATEMENTS, rng.randint(1, 4)):
             lines += ["    " + line for line in statement.split("\n")]
         lines.append("")
@@ -161,6 +208,8 @@ def generate_async(seed: int) -> str:
         f"table = {rng.choice(['{}', '{"a": 0}', '{"a": 1, "b": 2}'])}",
         "seen = set()",
         "flag = False",
+        # The shared invariants and checks read text, as the sync models' str statements change it.
+        f"text = {rng.choice(["''", "'a'", "' b'"])}",
         "started = 0",
         "lock = asyncio.Lock()",
         "",
@@ -199,7 +248,7 @@ def generate_async(seed: int) -> str:
             "    started += 1",
         ]
         statements = rng.sample(ASYNC_STATEMENTS, rng.randint(1, 3))
-        statements += rng.sample(STATEMENTS[:-2], rng.randint(0, 1))
+        statements += rng.sample(BASE_STATEMENTS[:-2], rng.randint(0, 1))
         rng.shuffle(statements)
         for statement in statements:
             lines += ["    " + line for line in statement.split("\n")]

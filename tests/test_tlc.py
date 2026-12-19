@@ -24,6 +24,10 @@ TRANSLATABLE = [
     ROOT / "models" / "unset.py",
     ROOT / "models" / "try_lock.py",
     ROOT / "models" / "stuck.py",
+    ROOT / "models" / "semantics" / "strings.py",
+    ROOT / "models" / "semantics" / "unpacking.py",
+    ROOT / "models" / "semantics" / "metrics.py",
+    ROOT / "models" / "semantics" / "exceptions.py",
 ]
 
 

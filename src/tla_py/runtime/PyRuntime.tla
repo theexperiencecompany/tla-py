@@ -36,6 +36,40 @@ HasBase(x) == x.t = "enum" /\ x.b.t # "none"
 IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 
+----------------------------------------------------------------------------
+(* Strings. Every str a model holds is printable ASCII: literals must be,   *)
+(* and no operation makes another character, so these tables are exact.   *)
+
+Ascii == " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+Ch(s, i) == SubSeq(s, i, i)
+Rest(s) == SubSeq(s, 2, Len(s))
+(* ord(c) for each printable character. *)
+OrdTab == [c \in {Ch(Ascii, i) : i \in 1..95} |-> 31 + CHOOSE i \in 1..95 : Ch(Ascii, i) = c]
+CharOf(n) == Ch(Ascii, n - 31)
+
+RECURSIVE StrLt(_, _)
+StrLt(a, b) ==
+  IF a = "" THEN b # "" ELSE IF b = "" THEN FALSE
+  ELSE IF Ch(a, 1) = Ch(b, 1) THEN StrLt(Rest(a), Rest(b)) ELSE OrdTab[Ch(a, 1)] < OrdTab[Ch(b, 1)]
+
+(* Is sub at 1-based position i of s? *)
+At(s, sub, i) == i >= 1 /\ i + Len(sub) - 1 <= Len(s) /\ SubSeq(s, i, i + Len(sub) - 1) = sub
+(* The 0-based positions where sub starts inside s[start:end], Python's indices already adjusted. *)
+Hits(s, sub, start, end) == {i \in start..(end - Len(sub)) : At(s, sub, i + 1)}
+SetMin(S) == CHOOSE i \in S : \A j \in S : i <= j
+SetMax(S) == CHOOSE i \in S : \A j \in S : i >= j
+(* str.find over the whole of s: a 1-based position, or 0. *)
+Find(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMin(h) + 1
+RFind(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMax(h) + 1
+
+RECURSIVE EscapeStr(_, _)
+(* repr's escaping of a printable ASCII string quoted with q. *)
+EscapeStr(s, q) ==
+  IF s = "" THEN ""
+  ELSE (IF Ch(s, 1) = "\\" THEN "\\\\" ELSE IF Ch(s, 1) = q THEN "\\" \o q ELSE Ch(s, 1)) \o EscapeStr(Rest(s), q)
+StrRepr(s) ==
+  IF Find(s, "'") > 0 /\ Find(s, "\"") = 0 THEN "\"" \o EscapeStr(s, "\"") \o "\"" ELSE "'" \o EscapeStr(s, "'") \o "'"
+
 RECURSIVE Join(_)
 Join(s) == IF s = <<>> THEN "" ELSE IF Len(s) = 1 THEN Head(s) ELSE Head(s) \o ", " \o Join(Tail(s))
 
@@ -44,7 +78,7 @@ Repr(x) ==
   CASE x.t = "int" -> ToString(x.v)
     [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
     [] x.t = "none" -> "None"
-    [] x.t = "str" -> "'" \o x.v \o "'"
+    [] x.t = "str" -> StrRepr(x.v)
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
@@ -149,6 +183,30 @@ SetUnion(a, b) == a \cup SetMinus(b, a)
 SetInter(a, b) == {x \in a : SetHas(b, x)}
 IsSet(x) == x.t = "set" \/ x.t = "frozenset"
 
+(* Bitwise operators on ints, as two's complement                          *)
+
+RECURSIVE BitsAnd(_, _), BitsOr(_, _), BitsXor(_, _)
+(* Nonnegative a and b. *)
+BitsAnd(a, b) == IF a = 0 \/ b = 0 THEN 0 ELSE 2 * BitsAnd(a \div 2, b \div 2) + (IF a % 2 = 1 /\ b % 2 = 1 THEN 1 ELSE 0)
+BitsOr(a, b) == IF a = 0 THEN b ELSE IF b = 0 THEN a ELSE 2 * BitsOr(a \div 2, b \div 2) + (IF a % 2 = 1 \/ b % 2 = 1 THEN 1 ELSE 0)
+BitsXor(a, b) == IF a = 0 THEN b ELSE IF b = 0 THEN a ELSE 2 * BitsXor(a \div 2, b \div 2) + (IF (a % 2) # (b % 2) THEN 1 ELSE 0)
+
+(* ~x = -x - 1 lets each negative operand be rewritten through its complement. *)
+IntAnd(a, b) ==
+  CASE a >= 0 /\ b >= 0 -> BitsAnd(a, b)
+    [] a >= 0 -> a - BitsAnd(a, -b - 1)
+    [] b >= 0 -> b - BitsAnd(b, -a - 1)
+    [] OTHER -> -BitsOr(-a - 1, -b - 1) - 1
+IntOr(a, b) == IF a >= 0 /\ b >= 0 THEN BitsOr(a, b) ELSE -IntAnd(-a - 1, -b - 1) - 1
+IntXor(a, b) ==
+  CASE a >= 0 /\ b >= 0 -> BitsXor(a, b)
+    [] a < 0 /\ b < 0 -> BitsXor(-a - 1, -b - 1)
+    [] a < 0 -> -BitsXor(-a - 1, b) - 1
+    [] OTHER -> -BitsXor(a, -b - 1) - 1
+
+RECURSIVE Power2(_)
+Power2(n) == IF n = 0 THEN 1 ELSE 2 * Power2(n - 1)
+
 Add(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyInt(Num(a) + Num(b))
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
@@ -181,15 +239,36 @@ Mod(a, b) ==
   ELSE IF a.t = "str" THEN Gap("% string formatting")
   ELSE BinTypeError("%", a, b)
 
+(* An int op on two bools gives a bool, as bool's own operators do. *)
+IntOrBool(a, b, n) == IF a.t = "bool" /\ b.t = "bool" THEN PyBool(n = 1) ELSE PyInt(n)
+
 BitOr(a, b) ==
   IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetUnion(a.v, b.v)]
-  ELSE IF IsNum(a) /\ IsNum(b) THEN Gap("bitwise | on integers")
+  ELSE IF a.t = "dict" /\ b.t = "dict" THEN Gap("dict | dict")
+  ELSE IF IsNum(a) /\ IsNum(b) THEN IntOrBool(a, b, IntOr(Num(a), Num(b)))
   ELSE BinTypeError("|", a, b)
 
 BitAnd(a, b) ==
   IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetInter(a.v, b.v)]
-  ELSE IF IsNum(a) /\ IsNum(b) THEN Gap("bitwise & on integers")
+  ELSE IF IsNum(a) /\ IsNum(b) THEN IntOrBool(a, b, IntAnd(Num(a), Num(b)))
   ELSE BinTypeError("&", a, b)
+
+BitXor(a, b) ==
+  IF IsSet(a) /\ IsSet(b) THEN [a EXCEPT !.v = SetUnion(SetMinus(a.v, b.v), SetMinus(b.v, a.v))]
+  ELSE IF IsNum(a) /\ IsNum(b) THEN IntOrBool(a, b, IntXor(Num(a), Num(b)))
+  ELSE BinTypeError("^", a, b)
+
+LShift(a, b) ==
+  IF ~(IsNum(a) /\ IsNum(b)) THEN BinTypeError("<<", a, b)
+  ELSE IF Num(b) < 0 THEN Err("ValueError", "negative shift count")
+  ELSE PyInt(Num(a) * Power2(Num(b)))
+
+RShift(a, b) ==
+  IF ~(IsNum(a) /\ IsNum(b)) THEN BinTypeError(">>", a, b)
+  ELSE IF Num(b) < 0 THEN Err("ValueError", "negative shift count")
+  ELSE PyInt(FloorDiv(Num(a), Power2(Num(b))))
+
+Invert(a) == IF IsNum(a) THEN PyInt(-Num(a) - 1) ELSE Err("TypeError", "bad operand type for unary ~: '" \o TypeName(a) \o "'")
 
 Neg(a) == IF IsNum(a) THEN PyInt(-Num(a)) ELSE Err("TypeError", "bad operand type for unary -: '" \o TypeName(a) \o "'")
 Pos(a) == IF IsNum(a) THEN PyInt(Num(a)) ELSE Err("TypeError", "bad operand type for unary +: '" \o TypeName(a) \o "'")
@@ -203,30 +282,34 @@ CompareTypeError(op, a, b) ==
   IF HasBase(a) \/ HasBase(b) \/ IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
   ELSE Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
-RECURSIVE Lt(_, _), SeqLt(_, _)
-SeqLt(s, u) ==
-  IF s = <<>> THEN PyBool(u # <<>>)
-  ELSE IF u = <<>> THEN PyBool(FALSE)
-  ELSE IF Eq(Head(s), Head(u)) THEN SeqLt(Tail(s), Tail(u))
-  ELSE Lt(Head(s), Head(u))
+CmpInt(op, x, y) == CASE op = "<" -> x < y [] op = "<=" -> x <= y [] op = ">" -> x > y [] OTHER -> x >= y
+CmpStr(op, x, y) == CASE op = "<" -> StrLt(x, y) [] op = "<=" -> ~StrLt(y, x) [] op = ">" -> StrLt(y, x) [] OTHER -> ~StrLt(x, y)
+Subset(x, y) == \A e \in x : SetHas(y, e)
+CmpSet(op, x, y) ==
+  CASE op = "<" -> Subset(x, y) /\ ~Subset(y, x) [] op = "<=" -> Subset(x, y)
+    [] op = ">" -> Subset(y, x) /\ ~Subset(x, y) [] OTHER -> Subset(y, x)
 
-Lt(a, b) ==
-  IF IsNum(a) /\ IsNum(b) THEN PyBool(Num(a) < Num(b))
-  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN SeqLt(a.v, b.v)
-  ELSE IF a.t = "str" /\ b.t = "str" THEN Gap("ordering strings")
-  ELSE IF IsSet(a) /\ IsSet(b) THEN Gap("ordering sets")
-  ELSE CompareTypeError("<", a, b)
+RECURSIVE Order(_, _, _)
+(* a op b for op in <, <=, >, >=. Sequences compare at their first unequal item, with the same op. *)
+Order(op, a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN PyBool(CmpInt(op, Num(a), Num(b)))
+  ELSE IF a.t = "str" /\ b.t = "str" THEN PyBool(CmpStr(op, a.v, b.v))
+  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"}
+    THEN LET n == IF Len(a.v) < Len(b.v) THEN Len(a.v) ELSE Len(b.v)
+             diff == {i \in 1..n : ~Eq(a.v[i], b.v[i])}
+         IN IF diff = {} THEN PyBool(CmpInt(op, Len(a.v), Len(b.v))) ELSE Order(op, a.v[SetMin(diff)], b.v[SetMin(diff)])
+  ELSE IF IsSet(a) /\ IsSet(b) THEN PyBool(CmpSet(op, a.v, b.v))
+  ELSE CompareTypeError(op, a, b)
 
-Le(a, b) ==
-  IF IsNum(a) /\ IsNum(b) THEN PyBool(Num(a) <= Num(b))
-  ELSE LET l == Lt(a, b) IN IF IsExc(l) THEN l ELSE PyBool(l.v \/ Eq(a, b))
+Lt(a, b) == Order("<", a, b)
+Le(a, b) == Order("<=", a, b)
 
 PyEq(a, b) == PyBool(Eq(a, b))
 PyNe(a, b) == PyBool(~Eq(a, b))
-PyLt(a, b) == Lt(a, b)
-PyLe(a, b) == Le(a, b)
-PyGt(a, b) == Lt(b, a)
-PyGe(a, b) == Le(b, a)
+PyLt(a, b) == Order("<", a, b)
+PyLe(a, b) == Order("<=", a, b)
+PyGt(a, b) == Order(">", a, b)
+PyGe(a, b) == Order(">=", a, b)
 
 PyIn(x, c) ==
   CASE c.t \in {"ref", "enum"} -> Gap("in on an object")
@@ -234,7 +317,7 @@ PyIn(x, c) ==
     [] c.t = "dict" -> IF Hashable(x) THEN PyBool(KeyIndex(c.k, x) > 0) ELSE Unhashable(x)
     [] IsSet(c) -> IF Hashable(x) THEN PyBool(SetHas(c.v, x)) ELSE Unhashable(x)
     [] c.t = "str" -> IF x.t # "str" THEN Err("TypeError", "'in <string>' requires string as left operand, not " \o TypeName(x))
-                      ELSE IF x.v = c.v \/ x.v = "" THEN PyBool(TRUE) ELSE Gap("substring search")
+                      ELSE PyBool(Find(c.v, x.v) > 0)
     [] OTHER -> Err("TypeError", "argument of type '" \o TypeName(c) \o "' is not iterable")
 
 PyNotIn(x, c) == LET r == PyIn(x, c) IN IF IsExc(r) THEN r ELSE PyBool(~r.v)
@@ -263,7 +346,10 @@ GetItem(c, i) ==
          IF ~IsNum(i) THEN Err("TypeError", c.t \o " indices must be integers or slices, not " \o TypeName(i))
          ELSE LET j == Position(Num(i), Len(c.v)) IN
               IF j < 0 THEN Err("IndexError", c.t \o " index out of range") ELSE c.v[j + 1]
-    [] c.t = "str" -> Gap("indexing strings")
+    [] c.t = "str" ->
+         IF ~IsNum(i) THEN Err("TypeError", "string indices must be integers, not '" \o TypeName(i) \o "'")
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", "string index out of range") ELSE PyStr(Ch(c.v, j + 1))
     [] c.t \in {"ref", "enum"} -> Gap("indexing an object")
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
 
@@ -296,8 +382,9 @@ Iter(x) ==
   CASE x.t \in {"ref", "enum"} -> Gap("iterating an object")
     [] x.t \in SeqKinds -> PyTuple(x.v)
     [] x.t = "dict" -> PyTuple(x.k)
-    [] IsSet(x) -> Gap("iterating a set, whose order is hash order")
-    [] x.t = "str" -> Gap("iterating a string")
+    [] IsSet(x) -> IF Cardinality(x.v) <= 1 THEN PyTuple(IF x.v = {} THEN <<>> ELSE <<CHOOSE y \in x.v : TRUE>>)
+                   ELSE Gap("iterating a set of several items, whose order is hash order")
+    [] x.t = "str" -> PyTuple([i \in 1..Len(x.v) |-> PyStr(Ch(x.v, i))])
     [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
 
 (* The n items of x for a, b = x, or the error Python raises.             *)
@@ -309,6 +396,14 @@ Unpack(x, n) ==
   ELSE IF Len(it.v) > n THEN Err("ValueError", "too many values to unpack (expected " \o ToString(n) \o ")")
   ELSE it
 
+(* a, *b, c = x: the before items, a list of the middle, the after items; or the error Python raises. *)
+UnpackStar(x, before, after) ==
+  LET it == Iter(x) IN
+  IF IsExc(it) THEN it
+  ELSE IF Len(it.v) < before + after
+    THEN Err("ValueError", "not enough values to unpack (expected at least " \o ToString(before + after) \o ", got " \o ToString(Len(it.v)) \o ")")
+  ELSE PyTuple(SubSeq(it.v, 1, before) \o <<PyList(SubSeq(it.v, before + 1, Len(it.v) - after))>> \o SubSeq(it.v, Len(it.v) - after + 1, Len(it.v)))
+
 RECURSIVE DedupeSeq(_, _)
 DedupeSeq(s, seen) ==
   IF s = <<>> THEN seen
@@ -318,31 +413,6 @@ RECURSIVE AllHashable(_)
 AllHashable(s) == IF s = <<>> THEN PyNone ELSE IF Hashable(Head(s)) THEN AllHashable(Tail(s)) ELSE Unhashable(Head(s))
 
 ToSet(s) == LET h == AllHashable(s) IN IF IsExc(h) THEN h ELSE PySet(DedupeSeq(s, {}))
-
-RECURSIVE Insert(_, _)
-(* Insert x into the sorted sequence s, after equal items, as sorted() does. *)
-Insert(x, s) ==
-  IF s = <<>> THEN <<x>>
-  ELSE LET l == Lt(x, Head(s)) IN
-       IF IsExc(l) THEN <<l>>
-       ELSE IF l.v THEN <<x>> \o s
-       ELSE LET rest == Insert(x, Tail(s)) IN IF IsExc(Head(rest)) THEN rest ELSE <<Head(s)>> \o rest
-
-RECURSIVE PySorted(_, _)
-PySorted(s, done) ==
-  IF s = <<>> THEN PyList(done)
-  ELSE LET inserted == Insert(Head(s), done) IN
-       IF IsExc(Head(inserted)) THEN Head(inserted) ELSE PySorted(Tail(s), inserted)
-
-RECURSIVE Extreme(_, _, _)
-(* min (isMax FALSE) or max of a non-empty sequence; ties keep the first.  *)
-Extreme(s, best, isMax) ==
-  IF s = <<>> THEN best
-  ELSE LET l == IF isMax THEN Lt(best, Head(s)) ELSE Lt(Head(s), best) IN
-       IF IsExc(l) THEN l ELSE Extreme(Tail(s), IF l.v THEN Head(s) ELSE best, isMax)
-
-MinMax(s, isMax, name) ==
-  IF s = <<>> THEN Err("ValueError", name \o "() iterable argument is empty") ELSE Extreme(Tail(s), Head(s), isMax)
 
 RECURSIVE SumSeq(_, _)
 SumSeq(s, acc) == IF s = <<>> THEN acc ELSE LET n == Add(acc, Head(s)) IN IF IsExc(n) THEN n ELSE SumSeq(Tail(s), n)

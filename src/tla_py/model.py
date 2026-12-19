@@ -19,6 +19,7 @@ from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.properties import DeclarationError, Declarations, read_declarations
 from tla_py.realcode import environment_of
+from tla_py.toplevel import live_definitions
 
 State = dict[str, object]
 
@@ -118,19 +119,21 @@ def load_model(path: Path) -> Model:
     tree = ast.parse(source, filename=str(path))
     module = _import(path)
 
-    function_nodes = _function_nodes(tree)
-    unset_hints = _unset_hints(tree, module)
+    statements = live_definitions(tree, module)
+    function_nodes = _function_nodes(statements)
+    unset_hints = _unset_hints(statements, module)
     declared = environment_of(module)
     data_names = [
         name
-        for name in _assigned_names(tree)
+        for name in _assigned_names(statements)
+        if hasattr(module, name)
         if name not in function_nodes
         and _is_data(getattr(module, name, None))
         and not (declared is not None and declared.owns(getattr(module, name)))
     ]
     untracked = {name: reason for name in data_names if (reason := _untrackable(getattr(module, name)))}
     state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_hints)
-    writes = _writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(tree))
+    writes = _writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(statements))
     written = frozenset(name for names in writes.values() for name in names)
 
     try:
@@ -234,9 +237,9 @@ def _package_root(path: Path) -> Path:
     return root
 
 
-def _assigned_names(tree: ast.Module) -> list[str]:
+def _assigned_names(statements: list[ast.stmt]) -> list[str]:
     names: list[str] = []
-    for statement in tree.body:
+    for statement in statements:
         targets = (
             statement.targets
             if isinstance(statement, ast.Assign)
@@ -269,11 +272,11 @@ def _untrackable(value: object) -> str:
     return ""
 
 
-def _unset_hints(tree: ast.Module, module: types.ModuleType) -> dict[str, object]:
+def _unset_hints(statements: list[ast.stmt], module: types.ModuleType) -> dict[str, object]:
     """Return the hints of top-level names declared with a type and no value."""
     names = [
         statement.target.id
-        for statement in tree.body
+        for statement in statements
         if isinstance(statement, ast.AnnAssign) and statement.value is None and isinstance(statement.target, ast.Name)
     ]
     if not names:
@@ -282,9 +285,9 @@ def _unset_hints(tree: ast.Module, module: types.ModuleType) -> dict[str, object
     return {name: hints[name] for name in names}
 
 
-def _function_nodes(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda]:
+def _function_nodes(statements: list[ast.stmt]) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda]:
     nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda] = {}
-    for statement in tree.body:
+    for statement in statements:
         if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
             nodes[statement.name] = statement
         elif isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Lambda):
@@ -294,10 +297,10 @@ def _function_nodes(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFu
     return nodes
 
 
-def _object_mutators(tree: ast.Module) -> frozenset[str]:
+def _object_mutators(statements: list[ast.stmt]) -> frozenset[str]:
     """The method names of the module's classes that change the object they are called on."""
     methods: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
-    for node in tree.body:
+    for node in statements:
         if isinstance(node, ast.ClassDef):
             for item in node.body:
                 if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):

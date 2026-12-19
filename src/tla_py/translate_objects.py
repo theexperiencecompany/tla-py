@@ -5,8 +5,8 @@ for the heap these operate on.
 """
 
 import ast
-import builtins
 import dataclasses
+import datetime
 import enum
 import inspect
 from collections.abc import Callable
@@ -35,6 +35,13 @@ BUILTIN_TAGS: dict[type, str] = {
     set: '{"set"}',
     frozenset: '{"frozenset"}',
     type(None): '{"none"}',
+    float: '{"float"}',
+    datetime.datetime: '{"datetime"}',
+    # PyRuntime has no plain dates, so every date a model holds is a datetime.
+    datetime.date: '{"datetime"}',
+    datetime.timedelta: '{"timedelta"}',
+    datetime.timezone: '{"tz"}',
+    datetime.tzinfo: '{"tz"}',
 }
 
 
@@ -62,6 +69,11 @@ class ObjectTranslation:
             for name, method in self.classes.methods_named(node.attr).items()
             if method.kind is MethodKind.PROPERTY
         }
+        if properties and all(method.node is None for method in properties.values()):
+            self.run_time_stops.append(
+                f"the library property .{node.attr} of {', '.join(sorted(properties))} is not translated, so reading "
+                f"it stops the check (line {node.lineno})"
+            )
         heap = self._heap(env)
         receiver = self._expr(node.value, function, env, renames)
         if not properties:
@@ -139,7 +151,9 @@ class ObjectTranslation:
             value = values[0]
             tests = []
             for kind in types:
-                if kind in BUILTIN_TAGS:
+                if kind is object:
+                    tests.append("TRUE")
+                elif kind in BUILTIN_TAGS:
                     tests.append(f"{value}.t \\in {BUILTIN_TAGS[kind]}")
                     if kind in (str, int):
                         tests.append(f'({value}.t = "enum" /\\ {value}.b.t \\in {BUILTIN_TAGS[kind]})')
@@ -154,11 +168,11 @@ class ObjectTranslation:
         return self._strict([self._expr(node.args[0], function, env, renames)], test)
 
     def _class_named(self: "_Translator", node: ast.expr) -> type:
-        if isinstance(node, ast.Constant) and node.value is None:
+        if (isinstance(node, ast.Constant) and node.value is None) or _is_none_type(node):
             return type(None)
-        value = getattr(self.model.module, node.id, None) if isinstance(node, ast.Name) else None
-        if value is None and isinstance(node, ast.Name):
-            value = getattr(builtins, node.id, None)
+        value = self._module_object(node)
+        if value is object:
+            return object
         if not isinstance(value, type) or (value not in BUILTIN_TAGS and value.__module__ == "builtins"):
             raise TranslationError(f"tla-py can't translate isinstance against {ast.unparse(node)}")
         return value
@@ -198,6 +212,12 @@ class ObjectTranslation:
         invoke: Callable[[Method, list[str]], str],
     ) -> str:
         """CASE over the receiver's class: each class's own method, AttributeError for the rest."""
+        if candidates and all(method.node is None for method in candidates.values()):
+            owners = ", ".join(sorted(candidates))
+            self.run_time_stops.append(
+                f"the library method .{call.func.attr} of {owners} is not translated, so the call stops the check "  # type: ignore[attr-defined]
+                f"when it runs (line {call.lineno})"
+            )
         arms = []
         for owner, method in candidates.items():
             if method.node is None:
@@ -714,3 +734,16 @@ def _is_fresh_value(value: ast.expr) -> bool:
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
         return value.func.id in ("list", "dict", "set", "sorted", "tuple", "frozenset", "len", "str", "int", "bool")
     return isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "copy"
+
+
+def _is_none_type(node: ast.expr) -> bool:
+    """type(None), the usual spelling of NoneType in an isinstance test."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "type"
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value is None
+        and not node.keywords
+    )

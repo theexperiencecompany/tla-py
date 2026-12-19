@@ -15,10 +15,10 @@ import re._parser as parser
 from dataclasses import dataclass
 
 from tla_py.errors import TranslationError
-from tla_py.library import CONTROL_ESCAPES, string_literal
+from tla_py.library import ALPHABET, string_literal
 
 # Every character a model's str may hold.
-UNIVERSE = [chr(code) for code in range(32, 127)] + list(CONTROL_ESCAPES)
+UNIVERSE = ALPHABET
 SINGLE = {constants.LITERAL, constants.NOT_LITERAL, constants.IN, constants.ANY}
 ANCHORS = {
     constants.AT_BEGINNING_STRING: "bos",

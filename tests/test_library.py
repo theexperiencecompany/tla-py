@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 
 from tests.conformance import run
-from tests.conformance_cases import CASES
+from tests.conformance_cases import BUILT_PATTERN_CASES, BUILT_PATTERN_GAPS, BYTES_CASES, CASES, CONTROL_CASES
 from tla_py.library import BindingError, bind, signature
 from tla_py.model import load_model
-from tla_py.translate import explain, translate
+from tla_py.translate import explain, runtime_modules, translate
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
 # Every seventh case keeps the suite to one TLC run a chunk; tests.conformance runs them all.
@@ -138,21 +138,40 @@ def test_builtin_calls_agree_with_cpython(tmp_path: Path):
     assert wrong == []
 
 
+def test_every_ascii_control_character_is_a_str_a_model_holds(tmp_path: Path):
+    """Regression: a str holding \\x00 or \\x1c stopped the translation, so urlsplit's constants couldn't load."""
+    outcomes = run(CONTROL_CASES, tmp_path)
+    assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
+
+
+def test_bytes_values_and_methods_agree_with_cpython(tmp_path: Path):
+    """Regression: a bytes literal stopped the translation, so quote() and normpath() couldn't translate."""
+    outcomes = run(BYTES_CASES, tmp_path)
+    assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
+
+
+def test_a_pattern_built_at_run_time_matches_as_cpython_compiles_it(tmp_path: Path):
+    """Regression: textwrap.dedent's re.sub('(?m)^' + margin, ...) stopped the translation."""
+    outcomes = run(BUILT_PATTERN_CASES, tmp_path)
+    assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
+    assert {outcome.verdict for outcome in run(BUILT_PATTERN_GAPS, tmp_path / "gaps")} == {"gap"}
+
+
 def test_conformance_reports_a_planted_runtime_bug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The harness must be able to fail: break str.upper in the runtime and the upper() cases go red."""
     runtime = Path(__file__).parent.parent / "src" / "tla_py" / "runtime" / "PyLib.tla"
     planted = runtime.read_text().replace("CharOf(OrdTab[c] - 32)", "CharOf(OrdTab[c] - 31)")
     assert planted != runtime.read_text()
 
-    planted_modules = {"PyRuntime": (runtime.parent / "PyRuntime.tla").read_text(), "PyLib": planted}
+    planted_modules = {**runtime_modules(), "PyLib": planted}
     monkeypatch.setattr("tests.conformance.runtime_modules", lambda: planted_modules)
     outcomes = run(["'ab'.upper()", "'ab'.lower()"], tmp_path)
     assert [outcome.verdict for outcome in outcomes] == ["mismatch", "agree"]
 
 
 def test_translation_error_names_the_line(tmp_path: Path):
-    reasons = _explain(tmp_path, "count = 0\n\n\ndef step() -> None:\n    global count\n    count = 'a'.encode()\n")
-    assert reasons["step"] == "tla-py can't translate the method .encode (line 6)"
+    reasons = _explain(tmp_path, "count = 0\n\n\ndef step() -> None:\n    global count\n    count = 'a'.expandtabs()\n")
+    assert reasons["step"] == "tla-py can't translate the method .expandtabs (line 6)"
 
 
 def test_explain_does_not_count_a_call_that_stops_at_run_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

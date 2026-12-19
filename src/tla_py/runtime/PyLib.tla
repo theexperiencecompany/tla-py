@@ -14,6 +14,11 @@ IsIndex(x) == IsNum(x) \/ x.t = "none"
 ArgName(x) == IF x.t = "none" THEN "None" ELSE TypeName(x)
 NotInteger(x) == Err("TypeError", "'" \o TypeName(x) \o "' object cannot be interpreted as an integer")
 SliceTypeError == Err("TypeError", "slice indices must be integers or None or have an __index__ method")
+IsText(x) == x.t \in {"str", "bytes"}
+NotBytesLike(x) == Err("TypeError", "a bytes-like object is required, not '" \o TypeName(x) \o "'")
+SearchTypeError(x, sub) ==
+  IF x.t = "str" THEN Err("TypeError", "must be str, not " \o TypeName(sub))
+  ELSE Err("TypeError", "argument should be integer or bytes-like object, not '" \o TypeName(sub) \o "'")
 
 ----------------------------------------------------------------------------
 (* Characters                                                              *)
@@ -23,9 +28,13 @@ IsUpperC(c) == OrdTab[c] \in 65..90
 IsLowerC(c) == OrdTab[c] \in 97..122
 IsAlphaC(c) == IsUpperC(c) \/ IsLowerC(c)
 IsDigitC(c) == OrdTab[c] \in 48..57
-(* What str.isspace and str.split count as whitespace, of the characters a str may hold. *)
-Whitespace == {" ", "\t", "\n", "\f", "\r"}
+(* What str.isspace, str.split and str.strip count as whitespace, of the characters a str may hold. *)
+Whitespace == {CharOf(n) : n \in {9, 10, 11, 12, 13, 28, 29, 30, 31, 32}}
+(* What str.splitlines breaks at, of the characters a str may hold; \r\n is one break. *)
+LineBreaks == {CharOf(n) : n \in {10, 11, 12, 13, 28, 29, 30}}
 IsSpaceC(c) == c \in Whitespace
+(* What int() strips: C's isspace, without the separators \x1c-\x1f str.isspace counts too. *)
+CSpace == {CharOf(n) : n \in {9, 10, 11, 12, 13, 32}}
 LowerTab == [c \in Chars |-> IF IsUpperC(c) THEN CharOf(OrdTab[c] + 32) ELSE c]
 UpperTab == [c \in Chars |-> IF IsLowerC(c) THEN CharOf(OrdTab[c] - 32) ELSE c]
 SwapTab == [c \in Chars |-> IF IsUpperC(c) THEN LowerTab[c] ELSE UpperTab[c]]
@@ -68,15 +77,15 @@ SlicePositions(l, lo, hi, st) ==
 
 (* c[lo:hi:st]; an omitted part is PyNone. Python checks the step, then the start, then the stop. *)
 GetSlice(c, lo, hi, st) ==
-  IF c.t \notin {"list", "tuple", "range", "str"}
+  IF c.t \notin {"list", "tuple", "range", "str", "bytes"}
     THEN IF c.t = "dict" THEN Gap("a dict looked up with a slice") ELSE Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
   ELSE IF ~IsIndex(st) \/ ~IsIndex(lo) \/ ~IsIndex(hi) THEN SliceTypeError
   ELSE IF st.t # "none" /\ Num(st) = 0 THEN Err("ValueError", "slice step cannot be zero")
-  ELSE IF c.t = "str"
+  ELSE IF c.t \in {"str", "bytes"}
     THEN LET ps == SlicePositions(Len(c.v), lo, hi, st) IN
          IF st.t = "none" \/ Num(st) = 1
-           THEN PyStr(IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1))
-         ELSE PyStr(Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)]))
+           THEN [c EXCEPT !.v = IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1)]
+         ELSE [c EXCEPT !.v = Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)])]
   ELSE LET ps == SlicePositions(Len(c.v), lo, hi, st) IN [c EXCEPT !.v = [i \in DOMAIN ps |-> c.v[ps[i] + 1]]]
 
 ----------------------------------------------------------------------------
@@ -85,7 +94,7 @@ GetSlice(c, lo, hi, st) ==
 RECURSIVE Showable(_)
 (* Can repr show x exactly? A set of two or more items prints in hash order. *)
 Showable(x) ==
-  CASE x.t \in {"int", "bool", "none", "str", "timedelta", "datetime", "tz"} -> TRUE
+  CASE x.t \in {"int", "bool", "none", "str", "bytes", "timedelta", "datetime", "tz"} -> TRUE
     [] x.t = "float" -> FloatShowable(x)
     [] x.t \in {"list", "tuple", "dict_keys", "dict_values", "dict_items"} -> \A i \in 1..Len(x.v) : Showable(x.v[i])
     [] x.t = "dict" -> \A i \in 1..Len(x.k) : Showable(x.k[i]) /\ Showable(x.v[i])
@@ -108,6 +117,7 @@ ReprOf(x) ==
 (* str(x): an exception the model raised shows its message; one Python raised, a text tla-py doesn't copy. *)
 StrOf(x) ==
   CASE x.t = "str" -> x
+    [] x.t = "bytes" -> PyStr(Repr(x))
     [] x.t = "timedelta" -> PyStr(DeltaText(x))
     [] x.t = "datetime" -> PyStr(IsoText(x, " "))
     [] x.t = "tz" -> PyStr("UTC")
@@ -139,7 +149,7 @@ RECURSIVE Unscore(_)
 Unscore(s) == IF s = "" THEN "" ELSE (IF Ch(s, 1) = "_" THEN "" ELSE Ch(s, 1)) \o Unscore(Rest(s))
 
 ParseInt(text) ==
-  LET t == StripChars(text, Whitespace)
+  LET t == StripChars(text, CSpace)
       sign == IF t # "" /\ Ch(t, 1) \in {"+", "-"} THEN Ch(t, 1) ELSE ""
       body == IF sign = "" THEN t ELSE Rest(t)
   IN IF ~IsDigitRun(body) THEN Err("ValueError", "invalid literal for int() with base 10: " \o StrRepr(text))
@@ -163,15 +173,15 @@ PyIntOf(x) ==
 
 (* strip, lstrip, rstrip: which says which ends. *)
 MStrip(x, chars, name, left, right) ==
-  IF x.t # "str" THEN NoAttribute(x, name)
+  IF ~IsText(x) THEN NoAttribute(x, name)
   ELSE LET c == Opt(chars, PyNone) IN
-       IF c.t \notin {"none", "str"} THEN Err("TypeError", name \o " arg must be None or str")
-       ELSE LET cs == IF c.t = "none" THEN Whitespace ELSE CharsOf(c.v)
+       IF c.t \notin {"none", x.t} THEN (IF x.t = "str" THEN Err("TypeError", name \o " arg must be None or str") ELSE NotBytesLike(c))
+       ELSE LET cs == IF c.t # "none" THEN CharsOf(c.v) ELSE IF x.t = "str" THEN Whitespace ELSE CSpace
                 l == IF left THEN LStripChars(x.v, cs) ELSE x.v
-            IN PyStr(IF right THEN RStripChars(l, cs) ELSE l)
+            IN [x EXCEPT !.v = IF right THEN RStripChars(l, cs) ELSE l]
 
-MLower(x) == IF x.t # "str" THEN NoAttribute(x, "lower") ELSE PyStr(MapStr(x.v, LowerTab))
-MUpper(x) == IF x.t # "str" THEN NoAttribute(x, "upper") ELSE PyStr(MapStr(x.v, UpperTab))
+MLower(x) == IF ~IsText(x) THEN NoAttribute(x, "lower") ELSE [x EXCEPT !.v = MapStr(x.v, LowerTab)]
+MUpper(x) == IF ~IsText(x) THEN NoAttribute(x, "upper") ELSE [x EXCEPT !.v = MapStr(x.v, UpperTab)]
 MCasefold(x) == IF x.t # "str" THEN NoAttribute(x, "casefold") ELSE PyStr(MapStr(x.v, LowerTab))
 MSwapcase(x) == IF x.t # "str" THEN NoAttribute(x, "swapcase") ELSE PyStr(MapStr(x.v, SwapTab))
 MCapitalize(x) ==
@@ -202,8 +212,9 @@ MIsIdentifier(x) ==
 
 (* find, rfind, index, rindex over x[start:end]: the 0-based hits, or the exception in e. *)
 StrSearch(x, sub, start, end, name) ==
-  IF x.t # "str" THEN [e |-> NoAttribute(x, name), h |-> {}]
-  ELSE IF sub.t # "str" THEN [e |-> Err("TypeError", "must be str, not " \o TypeName(sub)), h |-> {}]
+  IF ~IsText(x) THEN [e |-> NoAttribute(x, name), h |-> {}]
+  ELSE IF x.t = "bytes" /\ IsNum(sub) THEN [e |-> Gap("bytes." \o name \o " of a byte value"), h |-> {}]
+  ELSE IF sub.t # x.t THEN [e |-> SearchTypeError(x, sub), h |-> {}]
   ELSE IF ~BoundsOk(start, end) THEN [e |-> SliceTypeError, h |-> {}]
   ELSE LET l == Len(x.v)
            s == AdjustStart(start, l)
@@ -226,8 +237,9 @@ CountFrom(s, sub, i, e) ==
 (* count on a str; a list's or tuple's count is MCount. *)
 MCountAny(x, sub, start, end) ==
   IF x.t \in {"list", "tuple"} /\ ~Given(start) /\ ~Given(end) THEN MCount(x, sub)
-  ELSE IF x.t # "str" THEN NoAttribute(x, "count")
-  ELSE IF sub.t # "str" THEN Err("TypeError", "must be str, not " \o TypeName(sub))
+  ELSE IF ~IsText(x) THEN NoAttribute(x, "count")
+  ELSE IF x.t = "bytes" /\ IsNum(sub) THEN Gap("bytes.count of a byte value")
+  ELSE IF sub.t # x.t THEN SearchTypeError(x, sub)
   ELSE IF ~BoundsOk(start, end) THEN SliceTypeError
   ELSE LET l == Len(x.v)
            s == AdjustStart(start, l)
@@ -259,9 +271,12 @@ MatchAny(s, ps, start, end, name) ==
   ELSE MatchAny(s, Tail(ps), start, end, name)
 
 MStartsEnds(x, prefix, start, end, name) ==
-  IF x.t # "str" THEN NoAttribute(x, name)
+  IF ~IsText(x) THEN NoAttribute(x, name)
   ELSE IF ~BoundsOk(start, end) THEN SliceTypeError
-  ELSE IF prefix.t = "str" THEN PyBool(Tailmatch(x.v, prefix.v, start, end, name = "endswith"))
+  ELSE IF prefix.t = x.t THEN PyBool(Tailmatch(x.v, prefix.v, start, end, name = "endswith"))
+  ELSE IF x.t = "bytes"
+    THEN (IF prefix.t = "tuple" THEN Gap("bytes." \o name \o " of a tuple")
+          ELSE Err("TypeError", name \o " first arg must be bytes or a tuple of bytes, not " \o TypeName(prefix)))
   ELSE IF prefix.t = "tuple" THEN MatchAny(x.v, prefix.v, start, end, name)
   ELSE Err("TypeError", name \o " first arg must be str or a tuple of str, not " \o TypeName(prefix))
 
@@ -274,11 +289,13 @@ ReplaceStr(s, old, new, m) ==
        IF p = 0 THEN s ELSE SubSeq(s, 1, p - 1) \o new \o ReplaceStr(SubSeq(s, p + Len(old), Len(s)), old, new, m - 1)
 
 MReplace(x, old, new, count) ==
-  IF x.t # "str" THEN NoAttribute(x, "replace")
-  ELSE IF old.t # "str" THEN Err("TypeError", "replace() argument 1 must be str, not " \o ArgName(old))
-  ELSE IF new.t # "str" THEN Err("TypeError", "replace() argument 2 must be str, not " \o ArgName(new))
+  IF ~IsText(x) THEN NoAttribute(x, "replace")
+  ELSE IF x.t = "bytes" /\ old.t # "bytes" THEN NotBytesLike(old)
+  ELSE IF x.t = "bytes" /\ new.t # "bytes" THEN NotBytesLike(new)
+  ELSE IF old.t # "str" /\ x.t = "str" THEN Err("TypeError", "replace() argument 1 must be str, not " \o ArgName(old))
+  ELSE IF new.t # "str" /\ x.t = "str" THEN Err("TypeError", "replace() argument 2 must be str, not " \o ArgName(new))
   ELSE LET c == Opt(count, PyInt(-1)) IN
-       IF ~IsNum(c) THEN NotInteger(c) ELSE PyStr(ReplaceStr(x.v, old.v, new.v, Num(c)))
+       IF ~IsNum(c) THEN NotInteger(c) ELSE [x EXCEPT !.v = ReplaceStr(x.v, old.v, new.v, Num(c))]
 
 RECURSIVE Word(_)
 Word(s) == IF s = "" \/ IsSpaceC(Ch(s, 1)) THEN "" ELSE Ch(s, 1) \o Word(Rest(s))
@@ -307,19 +324,46 @@ RSplitSep(s, sep, m, acc) ==
   ELSE RSplitSep(SubSeq(s, 1, p - 1), sep, m - 1, <<SubSeq(s, p + Len(sep), Len(s))>> \o acc)
 
 RECURSIVE Lines(_, _, _)
-(* str.splitlines over the line breaks a str may hold: \n, \r, \r\n and \f. *)
+(* str.splitlines over LineBreaks. *)
 Lines(s, keep, acc) ==
   IF s = "" THEN acc
-  ELSE LET breaks == {i \in 1..Len(s) : Ch(s, i) \in {"\n", "\r", "\f"}} IN
+  ELSE LET breaks == {i \in 1..Len(s) : Ch(s, i) \in LineBreaks} IN
        IF breaks = {} THEN Append(acc, s)
        ELSE LET i == SetMin(breaks)
                 width == IF Ch(s, i) = "\r" /\ i < Len(s) /\ Ch(s, i + 1) = "\n" THEN 2 ELSE 1
             IN Lines(SubSeq(s, i + width, Len(s)), keep, Append(acc, SubSeq(s, 1, IF keep THEN i + width - 1 ELSE i - 1)))
 
+(* str.encode and bytes.decode with a codec every ASCII text is the same bytes in; any other codec is a gap. *)
+AsciiCodecs == {"utf-8", "utf8", "utf_8", "u8", "ascii", "us-ascii", "us_ascii", "646", "latin-1", "latin1", "latin_1",
+                "iso-8859-1", "iso8859-1", "iso_8859_1", "l1"}
+MCodec(x, encoding, errors, name) ==
+  LET enc == Opt(encoding, PyStr("utf-8"))
+      err == Opt(errors, PyStr("strict"))
+  IN IF x.t # (IF name = "encode" THEN "str" ELSE "bytes") THEN NoAttribute(x, name)
+     ELSE IF enc.t # "str" THEN Err("TypeError", name \o "() argument 'encoding' must be str, not " \o TypeName(enc))
+     ELSE IF err.t # "str" THEN Err("TypeError", name \o "() argument 'errors' must be str, not " \o TypeName(err))
+     ELSE IF MapStr(enc.v, LowerTab) \notin AsciiCodecs THEN Gap(name \o "() with the codec " \o enc.v)
+     ELSE IF name = "encode" THEN PyBytes(x.v) ELSE PyStr(x.v)
+
+(* os.fspath: a str or bytes is its own path; an object's __fspath__ is code tla-py doesn't run here. *)
+FsPath(x) ==
+  CASE IsText(x) -> x
+    [] x.t \in {"ref", "enum"} -> Gap("os.fspath of an object")
+    [] OTHER -> Err("TypeError", "expected str, bytes or os.PathLike object, not " \o TypeName(x))
+
 StrList(seq) == PyList([i \in DOMAIN seq |-> PyStr(seq[i])])
+BytesList(seq) == PyList([i \in DOMAIN seq |-> PyBytes(seq[i])])
+(* bytes.split and rsplit by a separator; on whitespace, bytes count only C's isspace, a gap here. *)
+BytesSplit(x, sp, m, name) ==
+  IF sp.t = "none" THEN Gap("bytes." \o name \o "() on whitespace")
+  ELSE IF sp.t # "bytes" THEN NotBytesLike(sp)
+  ELSE IF ~IsNum(m) THEN NotInteger(m)
+  ELSE IF sp.v = "" THEN Err("ValueError", "empty separator")
+  ELSE BytesList(IF name = "split" THEN SplitSep(x.v, sp.v, Num(m), <<>>) ELSE RSplitSep(x.v, sp.v, Num(m), <<>>))
 
 MSplit(x, sep, maxsplit, name) ==
-  IF x.t # "str" THEN NoAttribute(x, name)
+  IF ~IsText(x) THEN NoAttribute(x, name)
+  ELSE IF x.t = "bytes" THEN BytesSplit(x, Opt(sep, PyNone), Opt(maxsplit, PyInt(-1)), name)
   ELSE LET sp == Opt(sep, PyNone)
            m == Opt(maxsplit, PyInt(-1))
        IN IF sp.t \notin {"none", "str"} THEN Err("TypeError", "must be str or None, not " \o TypeName(sp))
@@ -351,13 +395,14 @@ MRemoveAffix(x, affix, name) ==
              THEN SubSeq(x.v, 1, Len(x.v) - Len(affix.v)) ELSE x.v)
 
 MJoin(x, items) ==
-  IF x.t # "str" THEN NoAttribute(x, "join")
+  IF ~IsText(x) THEN NoAttribute(x, "join")
   ELSE LET it == Iter(items) IN
-       IF IsExc(it) THEN (IF it.cls = "TypeError" THEN Err("TypeError", "can only join an iterable") ELSE it)
-       ELSE IF \E i \in 1..Len(it.v) : it.v[i].t # "str"
-         THEN LET i == CHOOSE i \in 1..Len(it.v) : it.v[i].t # "str" /\ \A j \in 1..(i - 1) : it.v[j].t = "str" IN
-              Err("TypeError", "sequence item " \o ToString(i - 1) \o ": expected str instance, " \o TypeName(it.v[i]) \o " found")
-       ELSE PyStr(StrJoin(x.v, [i \in 1..Len(it.v) |-> it.v[i].v]))
+       IF IsExc(it) THEN (IF it.cls = "TypeError" /\ x.t = "str" THEN Err("TypeError", "can only join an iterable") ELSE it)
+       ELSE IF \E i \in 1..Len(it.v) : it.v[i].t # x.t
+         THEN LET i == CHOOSE i \in 1..Len(it.v) : it.v[i].t # x.t /\ \A j \in 1..(i - 1) : it.v[j].t = x.t IN
+              Err("TypeError", "sequence item " \o ToString(i - 1) \o ": expected "
+                               \o (IF x.t = "str" THEN "str instance" ELSE "a bytes-like object") \o ", " \o TypeName(it.v[i]) \o " found")
+       ELSE [x EXCEPT !.v = StrJoin(x.v, [i \in 1..Len(it.v) |-> it.v[i].v])]
 
 RECURSIVE Pad(_, _)
 Pad(c, n) == IF n <= 0 THEN "" ELSE c \o Pad(c, n - 1)
@@ -736,7 +781,8 @@ MStrftime(x, f) ==
 
 PyTypeName(x) ==
   CASE x.t = "exc" -> PyStr(x.cls)
-    [] x.t \in {"ref", "enum"} ->
+    [] x.t = "ref" -> PyStr(x.cn)
+    [] x.t = "enum" ->
          (* tla-py renames a second class of one name with a trailing _, so such a name may not be Python's. *)
          IF SubSeq(x.cls, Len(x.cls), Len(x.cls)) = "_" THEN Gap("type(x).__name__ of a class named with a trailing _")
          ELSE PyStr(x.cls)
@@ -866,20 +912,168 @@ ReSplit(p, x, maxsplit) ==
   ELSE IF ~IsNum(maxsplit) THEN NotInteger(maxsplit)
   ELSE PyList(SplitFrom(p, x.v, 1, IF Num(maxsplit) <= 0 THEN -1 ELSE Num(maxsplit)))
 
-ReSpecial == {"(", ")", "[", "]", "{", "}", "?", "*", "+", "-", "|", "^", "$", "\\", ".", "&", "~", "#", " ", "\t", "\n", "\r", "\f"}
+ReSpecial == {"(", ")", "[", "]", "{", "}", "?", "*", "+", "-", "|", "^", "$", "\\", ".", "&", "~", "#", " ", "\t", "\n", "\r", "\f", CharOf(11)}
 ReEscapeTab == [c \in Chars |-> IF c \in ReSpecial THEN "\\" \o c ELSE c]
 ReEscape(x) == IF x.t # "str" THEN Gap("re.escape of " \o TypeName(x)) ELSE PyStr(MapStr(x.v, ReEscapeTab))
 
 ----------------------------------------------------------------------------
-(* json.dumps, for the values a model holds: every str is printable ASCII, *)
-(* so ensure_ascii escapes only the quote and the backslash.               *)
+(* A pattern the code builds at run time, compiled here to the nodes the  *)
+(* matcher runs, as regex.py compiles a fixed one with CPython's parser:  *)
+(* literals, escapes, classes, . ^ $, groups, (?:...), |, and greedy or   *)
+(* lazy repeats, under the flags a i m s. Any other construct, and a      *)
+(* pattern CPython would reject, is a gap.                                *)
+
+RcWord(fl) == {c \in Chars : IsAlphaC(c) \/ IsDigitC(c) \/ c = "_"}
+RcSpace(fl) == IF "a" \in fl THEN CSpace ELSE Whitespace
+RcCase(cs, fl) == IF "i" \in fl THEN cs \cup {LowerTab[c] : c \in cs} \cup {UpperTab[c] : c \in cs} ELSE cs
+RcAt(s, p) == IF p <= Len(s) THEN Ch(s, p) ELSE ""
+RcOk(nodes, pos, g, nul) == [nodes |-> nodes, pos |-> pos, g |-> g, nul |-> nul, gap |-> ""]
+RcGap(why) == [nodes |-> <<>>, pos |-> 0, g |-> 0, nul |-> FALSE, gap |-> why]
+RcChar(cs) == [op |-> "c", cs |-> cs]
+(* The class a letter escape names (\d \s \w and their complements), or {} for any other. *)
+RcClassEscape(c, fl) ==
+  CASE c = "d" -> Digits [] c = "D" -> Chars \ Digits [] c = "s" -> RcSpace(fl) [] c = "S" -> Chars \ RcSpace(fl)
+    [] c = "w" -> RcWord(fl) [] c = "W" -> Chars \ RcWord(fl) [] OTHER -> {}
+(* The character a control escape names (\n \t \r \f \v \a), or "". *)
+RcControl(c) ==
+  CASE c = "n" -> "\n" [] c = "t" -> "\t" [] c = "r" -> "\r" [] c = "f" -> "\f" [] c = "v" -> CharOf(11) [] c = "a" -> CharOf(7) [] OTHER -> ""
+IsAlnumC(c) == IsAlphaC(c) \/ IsDigitC(c)
+
+RECURSIVE RcNumber(_, _, _)
+(* The decimal digits of s from p on: their value (-1 for none) and the position after them. *)
+RcNumber(s, p, acc) ==
+  IF RcAt(s, p) # "" /\ IsDigitC(RcAt(s, p)) THEN RcNumber(s, p + 1, (IF acc < 0 THEN 0 ELSE acc) * 10 + OrdTab[RcAt(s, p)] - 48)
+  ELSE [n |-> acc, pos |-> p]
+
+(* A repeat at p: *, +, ?, {m}, {m,}, {,n} or {m,n}, then ? for lazy; has is FALSE when there is none. *)
+RcRepeat(s, p) ==
+  LET c == RcAt(s, p)
+      lazy(q) == RcAt(s, q) = "?"
+      done(lo, hi, q) == [has |-> TRUE, min |-> lo, max |-> hi, greedy |-> ~lazy(q), pos |-> IF lazy(q) THEN q + 1 ELSE q]
+  IN CASE c = "*" -> done(0, -1, p + 1)
+       [] c = "+" -> done(1, -1, p + 1)
+       [] c = "?" -> done(0, 1, p + 1)
+       [] c = "{" ->
+            LET lo == RcNumber(s, p + 1, -1) IN
+            IF RcAt(s, lo.pos) = "}" /\ lo.n >= 0 THEN done(lo.n, lo.n, lo.pos + 1)
+            ELSE IF RcAt(s, lo.pos) # "," THEN [has |-> FALSE, pos |-> p]
+            ELSE LET hi == RcNumber(s, lo.pos + 1, -1) IN
+                 IF RcAt(s, hi.pos) # "}" THEN [has |-> FALSE, pos |-> p]
+                 ELSE done(IF lo.n < 0 THEN 0 ELSE lo.n, hi.n, hi.pos + 1)
+       [] OTHER -> [has |-> FALSE, pos |-> p]
+
+RECURSIVE RcClassItems(_, _, _, _, _)
+(* The items of a [...] class from p up to its ], first is TRUE at the first item (where ] is literal). *)
+RcClassItems(s, p, fl, cs, first) ==
+  LET c == RcAt(s, p) IN
+  IF c = "" THEN [cs |-> {}, pos |-> 0, gap |-> "a class with no closing ]"]
+  ELSE IF c = "]" /\ ~first THEN [cs |-> cs, pos |-> p + 1, gap |-> ""]
+  ELSE LET one ==
+             IF c # "\\" THEN [cs |-> {c}, ch |-> c, pos |-> p + 1, gap |-> ""]
+             ELSE LET e == RcAt(s, p + 1) IN
+                  IF RcClassEscape(e, fl) # {} THEN [cs |-> RcClassEscape(e, fl), ch |-> "", pos |-> p + 2, gap |-> ""]
+                  ELSE IF RcControl(e) # "" THEN [cs |-> {RcControl(e)}, ch |-> RcControl(e), pos |-> p + 2, gap |-> ""]
+                  ELSE IF e = "" \/ IsAlnumC(e) THEN [cs |-> {}, ch |-> "", pos |-> 0, gap |-> "the escape \\" \o e \o " in a class"]
+                  ELSE [cs |-> {e}, ch |-> e, pos |-> p + 2, gap |-> ""]
+       IN IF one.gap # "" THEN [cs |-> {}, pos |-> 0, gap |-> one.gap]
+          ELSE IF RcAt(s, one.pos) = "-" /\ RcAt(s, one.pos + 1) \notin {"]", ""}
+            THEN LET hi == RcAt(s, one.pos + 1) IN
+                 IF one.ch = "" \/ hi = "\\" THEN [cs |-> {}, pos |-> 0, gap |-> "a class range with an escape"]
+                 ELSE IF OrdTab[hi] < OrdTab[one.ch] THEN [cs |-> {}, pos |-> 0, gap |-> "a bad class range"]
+                 ELSE RcClassItems(s, one.pos + 2, fl, cs \cup {CharOf(n) : n \in OrdTab[one.ch]..OrdTab[hi]}, FALSE)
+          ELSE RcClassItems(s, one.pos, fl, cs \cup one.cs, FALSE)
+
+(* One atom at p: a group, a class, ., ^, $, an escape or a literal character. *)
+RECURSIVE RcAlts(_, _, _, _, _, _), RcSeq(_, _, _, _, _, _), RcAtom(_, _, _, _)
+RcAtom(s, p, g, fl) ==
+  LET c == RcAt(s, p) IN
+  CASE c = "(" /\ RcAt(s, p + 1) = "?" ->
+         IF RcAt(s, p + 2) # ":" THEN RcGap("the group (?" \o RcAt(s, p + 2))
+         ELSE LET inner == RcAlts(s, p + 3, g, fl, <<>>, FALSE) IN
+              IF inner.gap # "" THEN inner
+              ELSE IF RcAt(s, inner.pos) # ")" THEN RcGap("a group with no closing )")
+              ELSE RcOk(inner.nodes, inner.pos + 1, inner.g, inner.nul)
+    [] c = "(" ->
+         LET inner == RcAlts(s, p + 1, g + 1, fl, <<>>, FALSE) IN
+         IF inner.gap # "" THEN inner
+         ELSE IF RcAt(s, inner.pos) # ")" THEN RcGap("a group with no closing )")
+         ELSE RcOk(<<[op |-> "open", g |-> g + 1]>> \o inner.nodes \o <<[op |-> "close", g |-> g + 1]>>, inner.pos + 1, inner.g, inner.nul)
+    [] c = "[" ->
+         LET negated == RcAt(s, p + 1) = "^"
+             items == RcClassItems(s, IF negated THEN p + 2 ELSE p + 1, fl, {}, TRUE)
+         IN IF items.gap # "" THEN RcGap(items.gap)
+            ELSE RcOk(<<RcChar(IF negated THEN Chars \ RcCase(items.cs, fl) ELSE RcCase(items.cs, fl))>>, items.pos, g, FALSE)
+    [] c = "." -> RcOk(<<RcChar(IF "s" \in fl THEN Chars ELSE Chars \ {"\n"})>>, p + 1, g, FALSE)
+    [] c = "^" -> RcOk(<<[op |-> "at", kind |-> IF "m" \in fl THEN "bol" ELSE "bos"]>>, p + 1, g, TRUE)
+    [] c = "$" -> RcOk(<<[op |-> "at", kind |-> IF "m" \in fl THEN "eol" ELSE "eosnl"]>>, p + 1, g, TRUE)
+    [] c = "\\" ->
+         LET e == RcAt(s, p + 1) IN
+         CASE e = "A" -> RcOk(<<[op |-> "at", kind |-> "bos"]>>, p + 2, g, TRUE)
+           [] e = "Z" -> RcOk(<<[op |-> "at", kind |-> "eos"]>>, p + 2, g, TRUE)
+           [] e = "b" -> RcOk(<<[op |-> "at", kind |-> "b"]>>, p + 2, g, TRUE)
+           [] e = "B" -> RcOk(<<[op |-> "at", kind |-> "B"]>>, p + 2, g, TRUE)
+           [] RcClassEscape(e, fl) # {} -> RcOk(<<RcChar(RcClassEscape(e, fl))>>, p + 2, g, FALSE)
+           [] RcControl(e) # "" -> RcOk(<<RcChar({RcControl(e)})>>, p + 2, g, FALSE)
+           [] e = "" \/ IsAlnumC(e) -> RcGap("the escape \\" \o e)
+           [] OTHER -> RcOk(<<RcChar(RcCase({e}, fl))>>, p + 2, g, FALSE)
+    [] c \in {"*", "+", "?"} \/ RcRepeat(s, p).has -> RcGap("a repeat with nothing to repeat")
+    [] OTHER -> RcOk(<<RcChar(RcCase({c}, fl))>>, p + 1, g, FALSE)
+
+(* Atoms, each with its repeat, up to a | or ) or the end. *)
+RcSeq(s, p, g, fl, acc, nul) ==
+  IF RcAt(s, p) \in {"", "|", ")"} THEN RcOk(acc, p, g, nul)
+  ELSE LET a == RcAtom(s, p, g, fl) IN
+       IF a.gap # "" THEN a
+       ELSE LET q == RcRepeat(s, a.pos) IN
+            IF ~q.has THEN RcSeq(s, a.pos, a.g, fl, acc \o a.nodes, nul /\ a.nul)
+            ELSE IF a.nul THEN RcGap("a repeat whose body can match the empty string")
+            ELSE IF q.max >= 0 /\ q.max < q.min THEN RcGap("a repeat whose bounds are out of order")
+            ELSE IF RcAt(s, q.pos) \in {"*", "+", "?"} \/ RcRepeat(s, q.pos).has THEN RcGap("a repeat of a repeat")
+            ELSE RcSeq(s, q.pos, a.g, fl,
+                       acc \o <<[op |-> "rep", min |-> q.min, max |-> q.max, greedy |-> q.greedy, body |-> a.nodes, k |-> 0]>>,
+                       nul /\ q.min = 0)
+
+(* Alternatives separated by |: one alternative is its nodes, several an alt node. *)
+RcAlts(s, p, g, fl, alts, nul) ==
+  LET one == RcSeq(s, p, g, fl, <<>>, TRUE) IN
+  IF one.gap # "" THEN one
+  ELSE IF RcAt(s, one.pos) = "|" THEN RcAlts(s, one.pos + 1, one.g, fl, Append(alts, one.nodes), nul \/ one.nul)
+  ELSE IF alts = <<>> THEN one
+  ELSE RcOk(<<[op |-> "alt", alts |-> Append(alts, one.nodes)]>>, one.pos, one.g, nul \/ one.nul)
+
+RECURSIVE RcFlags(_, _, _)
+(* The global flags (?aimsu) at the start of a pattern, and where the pattern proper begins. *)
+RcFlags(s, p, fl) ==
+  IF RcAt(s, p) = "(" /\ RcAt(s, p + 1) = "?" /\ RcAt(s, p + 2) \in {"a", "i", "m", "s", "u", "x", "L"}
+    THEN LET close == SetMin({q \in (p + 2)..(Len(s) + 1) : RcAt(s, q) \notin {"a", "i", "m", "s", "u", "x", "L"}}) IN
+         IF RcAt(s, close) # ")" THEN [fl |-> fl, pos |-> 0, gap |-> "inline flags inside a group"]
+         ELSE LET letters == {RcAt(s, q) : q \in (p + 2)..(close - 1)} IN
+              IF letters \cap {"x", "L"} # {} THEN [fl |-> fl, pos |-> 0, gap |-> "the flag (?x) or (?L)"]
+              ELSE RcFlags(s, close + 1, fl \cup letters)
+  ELSE [fl |-> fl, pos |-> p, gap |-> ""]
+
+(* re.<method>(text, ...) with flags fixed in the code (a set of letters), text built at run time. *)
+RePatternOf(x, flags, method) ==
+  IF x.t # "str" THEN Gap("re." \o method \o " with a pattern built at run time that isn't a str")
+  ELSE LET f == RcFlags(x.v, 1, flags)
+           r == IF f.gap # "" THEN RcGap(f.gap) ELSE RcAlts(x.v, f.pos, 0, f.fl, <<>>, FALSE)
+       IN IF r.gap # "" THEN Gap("a pattern built at run time with " \o r.gap)
+          ELSE IF r.pos # Len(x.v) + 1 THEN Gap("a pattern built at run time with an unbalanced )")
+          ELSE IF r.nul /\ method \in {"sub", "findall", "finditer", "split"}
+            THEN Gap("re." \o method \o " with a pattern that can match nothing")
+          ELSE [t |-> "pattern", nodes |-> r.nodes, groups |-> r.g, word |-> RcWord(f.fl), names |-> <<>>]
+
+----------------------------------------------------------------------------
+(* json.dumps, for the values a model holds: every str is ASCII, so      *)
+(* ensure_ascii escapes only the quote, the backslash and the controls.  *)
 
 RECURSIVE JsonEscape(_)
 JsonEscape(s) ==
   IF s = "" THEN ""
   ELSE LET c == Ch(s, 1) IN
        (CASE c = "\"" -> "\\\"" [] c = "\\" -> "\\\\" [] c = "\t" -> "\\t" [] c = "\n" -> "\\n"
-          [] c = "\f" -> "\\f" [] c = "\r" -> "\\r" [] OTHER -> c) \o JsonEscape(Rest(s))
+          [] c = "\f" -> "\\f" [] c = "\r" -> "\\r" [] OrdTab[c] = 8 -> "\\b"
+          [] IsControl(c) -> "\\u00" \o Hex2(OrdTab[c]) [] OTHER -> c) \o JsonEscape(Rest(s))
 
 JsonKey(k) ==
   CASE k.t = "str" -> [e |-> PyNone, s |-> "\"" \o JsonEscape(k.v) \o "\""]

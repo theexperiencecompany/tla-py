@@ -29,7 +29,7 @@ from tla_py.errors import TranslationError
 from tla_py.fingerprint import is_instance
 from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
-from tla_py.library import READ_METHODS, string_literal
+from tla_py.library import READ_METHODS, chars_module, string_literal
 from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
@@ -110,8 +110,9 @@ COLLECTORS = {"list": "PyList(acc)", "tuple": "PyTuple(acc)", "set": "ToSet(acc)
 
 
 def runtime_modules() -> dict[str, str]:
-    """The TLA+ modules every translation extends, by name: values and operators, then the built-in calls."""
-    return {name: resources.files("tla_py").joinpath(f"runtime/{name}.tla").read_text() for name in RUNTIME_MODULES}
+    """The TLA+ modules every translation extends, by name: the alphabet, values and operators, the built-in calls."""
+    files = {name: resources.files("tla_py").joinpath(f"runtime/{name}.tla").read_text() for name in RUNTIME_MODULES}
+    return {"PyChars": chars_module(), **files}
 
 
 @dataclass(frozen=True)
@@ -156,15 +157,19 @@ def explain(model: Model) -> dict[str, str | None]:
     reasons: dict[str, str | None] = {}
     classes: Classes | None = None
     for name in [action.name for action in model.actions] + [prop.name for prop in model.properties]:
+        translator = None
         try:
             translator = _Translator(model, classes)
             classes = translator.classes
             translator._compile_functions([name])
         except TranslationError as error:
-            reasons[name] = str(error)
+            # A grafted library name reads as the code names it.
+            reasons[name] = translator.grafter.plain(str(error)) if translator else str(error)
         else:
             # Translated, but a call it certainly makes stops at run time: not checkable end to end.
-            reasons[name] = translator.run_time_stops[0] if translator.run_time_stops else None
+            reasons[name] = (
+                translator.grafter.plain(translator.run_time_stops[0]) if translator.run_time_stops else None
+            )
     return reasons
 
 
@@ -203,12 +208,15 @@ class _Translator(ObjectTranslation, LibraryCalls):
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
         self.library_receivers: set[str] = set()
-        # Functions from other modules the model calls, translated from their own source.
+        # Functions and classes from other modules the model calls, translated from their own source.
         self.grafter = Grafter(model.module, self._is_modeled)
+        self._graft_library_code()
         self.discarded_call: ast.expr | None = None
         # Calls translated as a stop at run time on every path through them (a library method's code).
         self.run_time_stops: list[str] = []
-        self.classes = classes or Classes(model.module, self.tree, _model_values(model), set(self.exceptions))
+        self.classes = classes or Classes(
+            model.module, self.tree, _model_values(model), set(self.exceptions), self.grafter.method_refusals
+        )
         if self.classes.is_used:
             if HEAP in self.state:
                 raise TranslationError(f"tla-py keeps its object heap in a variable named {HEAP}; rename yours")
@@ -245,6 +253,26 @@ class _Translator(ObjectTranslation, LibraryCalls):
         self.before_params = {
             rule.name: next(iter(inspect.signature(rule.function).parameters)) for rule in declarations.step_rules
         }
+
+    def _graft_library_code(self) -> None:
+        """Graft every library function and class the model's code reaches before anything is translated.
+
+        Grafting first means every later analysis (effects, attribute safety, method dispatch) sees the
+        whole program: a class grafted after a call site was translated would be missing from its dispatch.
+        The grafted classes join the model's tree, so they are classes of the model's from here on.
+        """
+        namespace = vars(self.model.module)
+        for node in self.statements:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                self.grafter.rewrite_calls(node, namespace)
+            elif isinstance(node, ast.ClassDef):
+                for method in node.body:
+                    if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
+                        self.grafter.rewrite_calls(method, namespace)
+        if self.grafter.classes:
+            self.tree.body.extend(self.grafter.classes.values())
+            self.statements = live_definitions(self.tree, self.model.module)
+        self.function_nodes.update(self.grafter.nodes)
 
     # ------------------------------------------------------------------ module
 
@@ -447,7 +475,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
         """A library function tla-py can't translate stops the check when, and only when, a call reaches it:
         code that calls it on one branch translates. --explain names it, as such a stop may be reached."""
         self.run_time_stops.append(reason)
-        operator = f"F_{function.name}(e) == Raise(e, Gap({string_literal(reason)}))"
+        # The reason may quote a non-ASCII literal of the library's; the TLA+ text spells it with escapes.
+        spelled = reason.encode("ascii", "backslashreplace").decode("ascii")
+        operator = f"F_{function.name}(e) == Raise(e, Gap({string_literal(spelled)}))"
         function.code[:] = [operator]
         if f"F_{function.name}(_)" not in self.recursive:
             self.recursive.append(f"F_{function.name}(_)")
@@ -771,9 +801,6 @@ class _Translator(ObjectTranslation, LibraryCalls):
             node = self.method_nodes.get(current) or self.function_nodes.get(current)
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 raise TranslationError(f"tla-py translates only plain def functions, and {current} is not one")
-            if current not in self.grafter.nodes and current not in self.method_nodes:
-                self.grafter.rewrite_calls(node, vars(self.model.module))
-            self.function_nodes.update(self.grafter.nodes)
             if isinstance(node, ast.FunctionDef):
                 node = self.hoister.function(node)
             self.functions[current] = self._describe_function(node, current)  # type: ignore[arg-type]
@@ -1794,7 +1821,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
         env: str,
         renames: dict[str, str],
     ) -> str:
-        placeholder = ast.Name(id="__tla_py_left__")
+        placeholder = ast.copy_location(ast.Name(id="__tla_py_left__", ctx=ast.Load()), comparators[0])
         inner = self._compare(placeholder, ops, comparators, function, env, {**renames, "__tla_py_left__": "__left__"})
         return inner.replace(f"{env}.__left__", left_name)
 

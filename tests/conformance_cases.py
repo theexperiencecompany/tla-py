@@ -135,10 +135,58 @@ CASES += [
 ]
 
 LINES = ["'a\\nb'", "'a\\r\\nb\\r'", "'\\n\\nx\\f'", "' \\t a\\tb \\n'", "'x\\ry\\n'", "''"]
-for text in LINES:
-    CASES += [f"{text}.splitlines()", f"{text}.splitlines(True)", f"{text}.split()", f"{text}.strip()"]
-    CASES += [f"repr({text})", f"json.dumps({text})", f"{text}.isspace()", f"int({text} + '1')", f"ord({text}[:1])"]
-    CASES += [f"'\\n'.join([{text}, 'z'])", f"{text}.rsplit(None, 1)", f"{text}.title()", f"chr(10) + {text}"]
+# Every ASCII control character is a str a model may hold: \x0b and \x1c-\x1f are whitespace and line breaks too.
+CONTROLS = ["'a\\x0bb\\x1c'", "'\\x1f x\\x00'", "'\\x07\\x7f\\x08'", "'\\x1d\\x1e\\x1e'"]
+
+
+def _line_cases(text: str) -> list[str]:
+    return [
+        *(f"{text}.splitlines()", f"{text}.splitlines(True)", f"{text}.split()", f"{text}.strip()"),
+        *(f"repr({text})", f"json.dumps({text})", f"{text}.isspace()", f"int({text} + '1')", f"ord({text}[:1])"),
+        *(f"'\\n'.join([{text}, 'z'])", f"{text}.rsplit(None, 1)", f"{text}.title()", f"chr(10) + {text}"),
+    ]
+
+
+CONTROL_CASES = ["chr(0)", "chr(11)", "chr(127)", "'\\x00' < 'a'", "re.escape('\\x0b\\x00')", "'\\x00a'.find('a')"]
+CONTROL_CASES += [case for text in CONTROLS for case in _line_cases(text)]
+CASES += [case for text in LINES for case in _line_cases(text)] + CONTROL_CASES
+
+BYTES = ["b''", "b'a/b'", "b' a,b '", "b'%41'"]
+BYTES_CASES = ["'ab'.encode()", "'a b'.encode('utf-8', 'strict')", "'a'.encode('ASCII')", "'a'.encode(1)"]
+for b in BYTES:
+    BYTES_CASES += [f"len({b})", f"not {b}", f"{b} == b'a/b'", f"{b} < b'a'", f"{b} + b'z'", f"{b}[0]", f"{b}[1:]"]
+    BYTES_CASES += [f"{b}[::-1]", f"b'a' in {b}", f"97 in {b}", f"300 in {b}", f"list({b})", f"repr({b})", f"str({b})"]
+    BYTES_CASES += [f"{b}.strip()", f"{b}.rstrip(b'b')", f"{b}.split(b',')", f"{b}.split(b'/', 1)", f"{b}.rsplit(b',')"]
+    BYTES_CASES += [f"b','.join([{b}, b'z'])", f"{b}.startswith(b'a')", f"{b}.endswith(b'b')", f"{b}.upper()"]
+    BYTES_CASES += [f"{b}.replace(b'a', b'x')", f"{b}.find(b'b')", f"{b}.count(b'a')", f"{b}.decode()", f"{b}.lower()"]
+    BYTES_CASES += [f"{b}.decode('ascii')", f"isinstance({b}, bytes)", f"isinstance({b}, str)", f"{b} + 'a'"]
+    BYTES_CASES += [f"{b}.strip('a')", f"{b}.split('a')", f"{b}.find('a')", f"{b}.startswith('a')", f"{{{b}: 1}}[{b}]"]
+    BYTES_CASES += [f"{b}[5]", f"{b}['a']", f"b','.join([{b}, 'a'])", f"{b}.replace('a', b'x')", f"{b} == '{b[2:-1]}'"]
+CASES += BYTES_CASES
+
+# Patterns the code builds at run time ('' + p is no constant to tla-py): PyLib compiles them when the call runs.
+BUILT_PATTERNS = ["a", "a|b", "(a)(b)?", "a*?b", "[a-c]+", "[^a ]", "\\d+", "\\s", "\\w+", "^x", "x$", "(?m)^x"]
+BUILT_PATTERNS += ["(?i)A", "(?s)x.", "x.", "a{2}", "a{1,2}?", "(?:ab)+", "\\.", "[\\]a-]", "a{", "b{1,}", "\\bx"]
+BUILT_PATTERNS += ["\\Ax|x\\Z", "(?m)x$", "[\\s,]+", "(a|ab)(c|bcd)", "(?ms)^ +", "[0-9A-F]", "a+|c"]
+BUILT_TEXTS = ["''", "'ab'", "'xa\\nx'", "' aab,b c '", "'XaBx'", "'a.b{'", "'ABC\\n'", "'abcd ac 0F'"]
+BUILT_PATTERN_CASES = [
+    case
+    for pattern in BUILT_PATTERNS
+    for text in BUILT_TEXTS
+    for case in (
+        f"re.findall('' + {pattern!r}, {text})",
+        f"re.sub('' + {pattern!r}, '-', {text})",
+        f"re.split('' + {pattern!r}, {text})",
+        f"bool(re.match('' + {pattern!r}, {text}))",
+        f"bool(re.fullmatch('' + {pattern!r}, {text}, re.I))",
+    )
+]
+# What PyLib's compiler doesn't take: each is a gap, never a different answer.
+BUILT_PATTERN_GAPS = [
+    f"re.findall('' + {p!r}, 'ab')"
+    for p in ("\\x41", "(?P<n>a)", "(", "a**", "*a", "a*", "(?x)a", "[b-a]", "b{,2}", "a+|")
+]
+CASES += BUILT_PATTERN_CASES[::5] + BUILT_PATTERN_GAPS
 
 FLOATS = ["0.5", "-2.25", "3.0", "1e3", "0.125", "-7.5", "1/4", "5/2", "0.0", "0.375"]
 NUMBERS = [*FLOATS, "2", "-3", "True", "0"]

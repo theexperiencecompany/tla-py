@@ -80,11 +80,164 @@ def test_a_library_function_refused_on_one_branch_stops_only_there(tmp_path: Pat
     _agrees(path, tmp_path / "tlc")
 
 
+def test_a_c_function_is_translated_from_the_pure_python_version_its_module_falls_back_to(tmp_path: Path):
+    """Regression: posixpath.normpath is posix._path_normpath, C, so the translation stopped at it."""
+    path = _model(
+        tmp_path,
+        """
+        import posixpath
+        from os.path import normpath
+        from typing import Literal
+
+        out = ""
+
+
+        def act(text: Literal["a//b", "a/./b/..", "/../x", "", "//x/"]) -> None:
+            global out
+            out = normpath(text) + "|" + posixpath.normpath(text + "/.")
+
+
+        def no_double_slash() -> bool:
+            return "//" not in out
+        """,
+    )
+    assert explain(load_model(path)) == {"act": None, "no_double_slash": None}
+    _agrees(path, tmp_path / "tlc")
+
+
+def test_textwrap_dedent_translates_its_module_patterns_and_the_one_it_builds(tmp_path: Path):
+    """Regression: dedent's re.sub(r"(?m)^" + margin, "", text) stopped the translation."""
+    path = _model(
+        tmp_path,
+        """
+        from textwrap import dedent
+        from typing import Literal
+
+        out = ""
+
+
+        def act(text: Literal["  a\\n  b", "  a\\n    b", "\\ta\\n\\tb\\n", " \\n a", "a"]) -> None:
+            global out
+            out = dedent(text)
+
+
+        def flush_left() -> bool:
+            return not out.startswith((" ", "\\t"))
+        """,
+    )
+    assert explain(load_model(path)) == {"act": None, "flush_left": None}
+    _agrees(path, tmp_path / "tlc")
+
+
+def test_a_class_from_another_module_is_translated_from_its_class_statement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression: a model calling a library class stopped as "a class from another module, not translated yet"."""
+    (tmp_path / "shapes.py").write_text(
+        textwrap.dedent(
+            """
+            SEPARATOR = ","
+
+
+            class Reader:
+                def __init__(self, text):
+                    self.text = text
+                    self.pos = 0
+
+                def at_end(self):
+                    return self.pos >= len(self.text)
+
+
+            class Fields(Reader):
+                def take(self):
+                    start = self.pos
+                    while not self.at_end() and self.text[self.pos] != SEPARATOR:
+                        self.pos += 1
+                    field = self.text[start : self.pos]
+                    self.pos += 1
+                    return field
+
+                def all(self):
+                    out = []
+                    while not self.at_end():
+                        out.append(self.take())
+                    return out
+            """
+        )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        from shapes import Fields
+
+        fields: list[str] = []
+
+
+        def read(text: Literal["a,b", "a,,b", ",", ""]) -> None:
+            global fields
+            fields = Fields(text).all()
+
+
+        def no_empty_field() -> bool:
+            return "" not in fields
+        """,
+    )
+    assert explain(load_model(path)) == {"read": None, "no_empty_field": None}
+    _agrees(path, tmp_path / "tlc")
+
+
+def test_a_library_class_that_subclasses_a_builtin_value_type_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A dict subclass's objects behave as dicts, which tla-py's objects don't: refused, never mistranslated."""
+    (tmp_path / "tables.py").write_text("class Table(dict):\n    def __missing__(self, key):\n        return 0\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from tables import Table
+
+        total = 0
+
+
+        def count() -> None:
+            global total
+            table = Table()
+            total = table["a"]
+        """,
+    )
+    assert "Table subclasses dict, which tla-py doesn't translate" in (explain(load_model(path))["count"] or "")
+
+
+def test_explain_names_library_code_as_the_library_names_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression: a reason quoted tla-py's grafted names (__tlapy_noisy_warnings.warn), not the library's."""
+    (tmp_path / "noisy.py").write_text("import warnings\n\n\ndef shout(x):\n    warnings.warn(x)\n    return x\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from noisy import shout
+
+        said = ""
+
+
+        def say() -> None:
+            global said
+            said = shout("a")
+        """,
+    )
+    reason = explain(load_model(path))["say"] or ""
+    assert "the call to noisy.warnings.warn" in reason
+    assert "__tlapy" not in reason
+
+
 @pytest.mark.parametrize(
     ("call", "reason"),
     [
-        ("quote(text)", "in urllib.parse.quote: tla-py can't translate the method .encode"),
-        ("normpath(text)", "_path_normpath is implemented in C"),
+        ("quote(text)", "in urllib.parse.quote_from_bytes: tla-py can't translate isinstance against bytearray"),
     ],
 )
 def test_explain_names_where_library_code_stops(tmp_path: Path, call: str, reason: str):
@@ -104,3 +257,26 @@ def test_explain_names_where_library_code_stops(tmp_path: Path, call: str, reaso
         """,
     )
     assert reason in (explain(load_model(path))["act"] or "")
+
+
+def test_a_str_holding_control_characters_round_trips_through_tlc(tmp_path: Path):
+    """TLC prints \\x00 and \\x1c raw in a trace: the trace must still read back as the state Python reached."""
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        CONTROLS = "\\x00\\x1c\\x7f"
+        shown = ""
+
+
+        def add(index: Literal[0, 1, 2]) -> None:
+            global shown
+            shown += CONTROLS[index]
+
+
+        def short() -> bool:
+            return len(shown) < 2 or shown.isspace()
+        """,
+    )
+    _agrees(path, tmp_path / "tlc")

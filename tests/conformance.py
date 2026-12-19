@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.model import load_model
+from tla_py.tla_values import format_value
 from tla_py.tlc_jar import find_jar
 from tla_py.translate import TranslationError, _Translator, runtime_modules, to_tla
 
@@ -104,7 +105,7 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
             check = (
                 f'LET r == {call} IN IF r.ctl # "raise" THEN Out({index}, "got", Repr(r.ret)) '
                 f'ELSE IF r.exc.cls = "TlaPyGap" THEN Out({index}, "gap", r.exc.msg) '
-                f"ELSE IF r.exc.cls = {json.dumps(cls)} /\\ r.exc.msg = {_tla_text(message)} "
+                f"ELSE IF r.exc.cls = {json.dumps(cls)} /\\ r.exc.msg = {format_value(message)} "
                 f'THEN Out({index}, "agree", "") '
                 f'ELSE Out({index}, "got", r.exc.cls \\o "|" \\o r.exc.msg)'
             )
@@ -125,7 +126,7 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
     (workdir / "Probes.cfg").write_text("\n")
     while checks:
         output = _tlc(workdir, "\n".join([*header, *checks.values(), "===="]) + "\n")
-        for line in output.splitlines():
+        for line in output.split("\n"):
             match = RESULT.match(line.strip())
             if match:
                 index = int(match.group(1))
@@ -154,10 +155,6 @@ def _tlc(workdir: Path, module: str) -> str:
         text=True,
         check=False,
     ).stdout
-
-
-def _tla_text(text: str) -> str:
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def main() -> None:

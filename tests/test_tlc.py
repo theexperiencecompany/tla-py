@@ -28,6 +28,7 @@ TRANSLATABLE = [
     ROOT / "models" / "semantics" / "unpacking.py",
     ROOT / "models" / "semantics" / "metrics.py",
     ROOT / "models" / "semantics" / "exceptions.py",
+    ROOT / "models" / "semantics" / "conditional_effects.py",
 ]
 
 

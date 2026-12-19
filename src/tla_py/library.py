@@ -13,29 +13,38 @@ import functools
 import json
 import logging
 import math
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.errors import TranslationError
+from tla_py.tla_values import STRING_ESCAPES
 
 NO_ARG = "NoArg"
 TLC_INT_MAX = 2**31 - 1
 # The largest k with 2^k a TLC integer.
 TLC_POWER_MAX = 30
-# The characters a model's str may hold: printable ASCII and the whitespace TLA+ strings can spell.
-CONTROL_ESCAPES = {"\t": "\\t", "\n": "\\n", "\x0c": "\\f", "\r": "\\r"}
+# The characters a model's str may hold: all of ASCII. A TLA+ literal spells these as escapes and holds the
+# other control characters raw, which TLC reads as one character each.
+ALPHABET = tuple(chr(code) for code in range(128))
 
 
 def string_literal(text: str) -> str:
-    """The TLA+ string literal for text; a character TLA+ strings can't hold is a TranslationError."""
-    for char in text:
-        if not (32 <= ord(char) < 127 or char in CONTROL_ESCAPES):
-            raise TranslationError(f"tla-py translates only ASCII strings without control characters, not {text!r}")
-    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-    for char, escape in CONTROL_ESCAPES.items():
-        escaped = escaped.replace(char, escape)
-    return f'"{escaped}"'
+    """The TLA+ string literal for text; a character outside ASCII is a TranslationError."""
+    if not text.isascii():
+        raise TranslationError(f"tla-py translates only ASCII strings, not {text!r}")
+    return f'"{text.translate(STRING_ESCAPES)}"'
+
+
+def chars_module() -> str:
+    """PyChars, the module PyRuntime reads its alphabet from: written here, as its literal holds raw controls."""
+    return (
+        "------------------------------ MODULE PyChars ------------------------------\n"
+        "(* Every character a str may hold, in code point order: all of ASCII. *)\n"
+        f"Alphabet == {string_literal(''.join(ALPHABET))}\n"
+        "=============================================================================\n"
+    )
 
 
 def float_literal(value: float) -> str:
@@ -181,6 +190,8 @@ READ_METHODS: dict[str, Callee] = {
     "removeprefix": signature("prefix, /", 'MRemoveAffix({self}, {prefix}, "removeprefix")'),
     "removesuffix": signature("suffix, /", 'MRemoveAffix({self}, {suffix}, "removesuffix")'),
     "join": signature("iterable, /", "MJoin({self}, {iterable})"),
+    "encode": signature("encoding=, errors=", 'MCodec({self}, {encoding}, {errors}, "encode")'),
+    "decode": signature("encoding=, errors=", 'MCodec({self}, {encoding}, {errors}, "decode")'),
     "ljust": signature("width, fillchar=, /", 'MJustify({self}, {width}, {fillchar}, "ljust")'),
     "rjust": signature("width, fillchar=, /", 'MJustify({self}, {width}, {fillchar}, "rjust")'),
     "center": signature("width, fillchar=, /", 'MJustify({self}, {width}, {fillchar}, "center")'),
@@ -224,6 +235,7 @@ BUILTIN_FUNCTIONS: dict[object, Callee] = {
         "TimeDeltaNew(Opt({days}, PyInt(0)), Opt({seconds}, PyInt(0)), Opt({microseconds}, PyInt(0)), "
         "Opt({milliseconds}, PyInt(0)), Opt({minutes}, PyInt(0)), Opt({hours}, PyInt(0)), Opt({weeks}, PyInt(0)))",
     ),
+    os.fspath: signature("path", "FsPath({path})"),
     math.floor: signature("x, /", 'MathInt({x}, "floor")'),
     math.ceil: signature("x, /", 'MathInt({x}, "ceil")'),
     math.trunc: signature("x, /", 'MathInt({x}, "trunc")'),

@@ -423,26 +423,30 @@ class LibraryCalls:
         flags = 0 if bound.get("flags") is None else self._static_text(bound["flags"], function, renames)  # type: ignore[arg-type]
         if name == "escape":
             return self._strict([self._expr(bound["pattern"], function, env, renames)], lambda v: f"ReEscape({v[0]})")  # type: ignore[arg-type]
-        if isinstance(pattern, re.Pattern) and not flags:
-            compiled = pattern
-        elif isinstance(pattern, str) and isinstance(flags, int):
-            compiled = re.compile(pattern, flags)
-        else:
-            raise TranslationError(
-                f"tla-py translates re.{name} with a pattern and flags fixed in the code (line {node.lineno})"
-            )
         if name == "compile":
             raise TranslationError(f"tla-py translates re.compile only at module level (line {node.lineno})")
         arguments = [
             bound[param.name] for param in signature(params, "").params if param.name not in ("pattern", "flags")
         ]
         call = ast.Call(func=node.func, args=[a for a in arguments if a is not None], keywords=[], lineno=node.lineno)
-        return self._regex_call(name, compiled, call, call.args, function, env, renames, consumed=consumed)
+        if isinstance(pattern, re.Pattern) and not flags:
+            return self._regex_call(name, pattern, call, call.args, function, env, renames, consumed=consumed)
+        if isinstance(pattern, str) and isinstance(flags, int):
+            compiled = re.compile(pattern, flags)
+            return self._regex_call(name, compiled, call, call.args, function, env, renames, consumed=consumed)
+        if pattern is UNRESOLVED and isinstance(flags, int):
+            # A pattern the code builds: PyLib compiles it when the call runs.
+            built = self._expr(bound["pattern"], function, env, renames)  # type: ignore[arg-type]
+            letters = _flag_letters(flags, node.lineno)
+            return self._regex_call(
+                name, None, call, call.args, function, env, renames, consumed=consumed, built=(built, letters)
+            )
+        raise TranslationError(f"tla-py translates re.{name} with flags fixed in the code (line {node.lineno})")
 
     def _regex_call(
         self,
         method: str,
-        pattern: re.Pattern[str],
+        pattern: re.Pattern[str] | None,
         node: ast.Call,
         arguments: list[ast.expr],
         function: "_Function",
@@ -450,30 +454,34 @@ class LibraryCalls:
         renames: dict[str, str],
         *,
         consumed: bool = False,
+        built: tuple[str, str] | None = None,
     ) -> str:
-        """pattern.search(string), pattern.sub(repl, string, count) and the rest, on a pattern fixed in the code."""
+        """pattern.search(string), pattern.sub(repl, string, count) and the rest: on a pattern fixed in the code,
+        or on one built at run time, given as built, its expression and its flags as a TLA+ set of letters."""
         if method not in PATTERN_METHODS:
             raise TranslationError(f"tla-py can't translate the pattern method .{method} (line {node.lineno})")
         if node.keywords and arguments is node.args:
             bound = self._named(signature(PATTERN_METHODS[method], ""), node)
             arguments = [value for value in bound.values() if value is not None]
-        compiled = compile_pattern(pattern.pattern, pattern.flags & ~re.UNICODE, node.lineno)
-        if compiled.nullable and method in ("sub", "findall", "finditer", "split"):
-            raise TranslationError(
-                f"tla-py doesn't translate .{method} with a pattern that can match nothing, line {node.lineno}"
-            )
+        record = ""
+        if pattern is not None:
+            compiled = compile_pattern(pattern.pattern, pattern.flags & ~re.UNICODE, node.lineno)
+            if compiled.nullable and method in ("sub", "findall", "finditer", "split"):
+                raise TranslationError(
+                    f"tla-py doesn't translate .{method} with a pattern that can match nothing, line {node.lineno}"
+                )
+            record = compiled.tla
         pieces = ""
         dynamic = False
         if method == "sub":
             repl = self._static_text(arguments[0], function, renames)
-            if isinstance(repl, str):
+            if isinstance(repl, str) and pattern is not None:
                 pieces = template(repl, pattern, node.lineno)
                 arguments = arguments[1:]
             else:
-                # A replacement the code computes: exact while it holds no backslash (no group references).
+                # A replacement the code computes, or one for a built pattern: exact while it holds no backslash.
                 dynamic = True
         values = [self._expr(argument, function, env, renames) for argument in arguments]
-        record = compiled.tla
 
         def build(evaluated: list[str]) -> str:
             if dynamic:
@@ -497,6 +505,20 @@ class LibraryCalls:
 
         if method == "finditer" and not consumed:
             raise TranslationError(f"tla-py translates finditer(...) only where a loop uses it up (line {node.lineno})")
+        if built is not None:
+            compiled_name = self._fresh("rx")
+
+            def run(evaluated: list[str]) -> str:
+                nonlocal record
+                record = compiled_name
+                rest = build(evaluated[1:])
+                return (
+                    f'(LET {compiled_name} == RePatternOf({evaluated[0]}, {built[1]}, "{method}") IN '
+                    f"IF IsExc({compiled_name}) THEN {compiled_name} ELSE {rest})"
+                )
+
+            return self._strict([built[0], *values], run)
+
         return self._strict(values, build)
 
     def _match_group(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
@@ -759,6 +781,20 @@ class LibraryCalls:
                 [self._expr(bound["sequence"], function, env, renames)], lambda values: f"PyReversed({values[0]})"
             )
         return None
+
+
+# The flags a pattern built at run time may carry, as the letters PyLib's compiler reads.
+FLAG_LETTERS = {re.ASCII: "a", re.IGNORECASE: "i", re.MULTILINE: "m", re.DOTALL: "s", re.UNICODE: "u"}
+
+
+def _flag_letters(flags: int, line: int) -> str:
+    """The TLA+ set of flag letters for flags fixed in the code; a flag PyLib's compiler lacks is refused."""
+    letters = [letter for flag, letter in FLAG_LETTERS.items() if flags & flag]
+    if flags & ~sum(FLAG_LETTERS):
+        raise TranslationError(
+            f"tla-py translates a pattern built at run time only with the flags A, I, M, S (line {line})"
+        )
+    return "{" + ", ".join(f'"{letter}"' for letter in letters) + "}"
 
 
 def _why_not(target: object) -> str:

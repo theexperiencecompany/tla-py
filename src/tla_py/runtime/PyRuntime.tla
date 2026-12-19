@@ -3,11 +3,13 @@
 (* tagged with its type in field t, so TLC never compares values of        *)
 (* different kinds. An operation returns a value or an exception record;  *)
 (* generated code checks IsExc after each one, in Python's eval order.    *)
-EXTENDS Integers, Sequences, FiniteSets, TLC
+EXTENDS Integers, Sequences, FiniteSets, TLC, PyChars
 
 PyInt(n) == [t |-> "int", v |-> n]
 PyBool(b) == [t |-> "bool", v |-> b]
 PyStr(s) == [t |-> "str", v |-> s]
+(* bytes: a string whose characters are the bytes, so every byte is ASCII, as every str character is. *)
+PyBytes(s) == [t |-> "bytes", v |-> s]
 PyNone == [t |-> "none"]
 PyList(s) == [t |-> "list", v |-> s]
 PyTuple(s) == [t |-> "tuple", v |-> s]
@@ -30,7 +32,7 @@ Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable refe
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) ==
   CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
-    [] x.t = "tz" -> "datetime.timezone" [] x.t \in {"ref", "enum"} -> x.cls [] OTHER -> x.t
+    [] x.t = "tz" -> "datetime.timezone" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] OTHER -> x.t
 (* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
 IsRef(x) == x.t = "ref"
 (* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
@@ -61,18 +63,18 @@ RoundHalfEven(n, d) ==
   IF 2 * r > d THEN q + 1 ELSE IF 2 * r < d THEN q ELSE q + (q % 2)
 
 ----------------------------------------------------------------------------
-(* Strings. Every str a model holds is printable ASCII or one of the       *)
-(* whitespace characters below: literals must be, and no operation makes   *)
-(* another character, so these tables are exact.                           *)
+(* Strings. Every str a model holds is ASCII: PyChars' Alphabet holds    *)
+(* each character in code point order, literals must be, and no          *)
+(* operation makes another character, so these tables are exact.         *)
 
-Ascii == " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 Ch(s, i) == SubSeq(s, i, i)
 Rest(s) == SubSeq(s, 2, Len(s))
-Controls == [c \in {"\t", "\n", "\f", "\r"} |-> CASE c = "\t" -> 9 [] c = "\n" -> 10 [] c = "\f" -> 12 [] OTHER -> 13]
 (* ord(c) for each character a str may hold. *)
-OrdTab == [c \in {Ch(Ascii, i) : i \in 1..95} \cup DOMAIN Controls |->
-             IF c \in DOMAIN Controls THEN Controls[c] ELSE 31 + CHOOSE i \in 1..95 : Ch(Ascii, i) = c]
-CharOf(n) == IF n < 32 THEN CHOOSE c \in DOMAIN Controls : Controls[c] = n ELSE Ch(Ascii, n - 31)
+OrdTab == [c \in {Ch(Alphabet, i) : i \in 1..Len(Alphabet)} |-> CHOOSE n \in 0..(Len(Alphabet) - 1) : Ch(Alphabet, n + 1) = c]
+CharOf(n) == Ch(Alphabet, n + 1)
+HexDigits == "0123456789abcdef"
+(* n in 0..255 as two lowercase hex digits. *)
+Hex2(n) == Ch(HexDigits, (n \div 16) + 1) \o Ch(HexDigits, (n % 16) + 1)
 
 RECURSIVE StrLt(_, _)
 StrLt(a, b) ==
@@ -89,13 +91,15 @@ SetMax(S) == CHOOSE i \in S : \A j \in S : i >= j
 Find(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMin(h) + 1
 RFind(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMax(h) + 1
 
-ReprEscapes == [c \in DOMAIN Controls |-> CASE c = "\t" -> "\\t" [] c = "\n" -> "\\n" [] c = "\f" -> "\\x0c" [] OTHER -> "\\r"]
+(* repr's escaping of a control character: \t, \n and \r by name, the rest by hex code. *)
+ReprEscape(c) == CASE c = "\t" -> "\\t" [] c = "\n" -> "\\n" [] c = "\r" -> "\\r" [] OTHER -> "\\x" \o Hex2(OrdTab[c])
+IsControl(c) == OrdTab[c] < 32 \/ OrdTab[c] = 127
 RECURSIVE EscapeStr(_, _)
 (* repr's escaping of a string quoted with q. *)
 EscapeStr(s, q) ==
   IF s = "" THEN ""
   ELSE LET c == Ch(s, 1) IN
-       (CASE c = "\\" -> "\\\\" [] c = q -> "\\" \o q [] c \in DOMAIN Controls -> ReprEscapes[c] [] OTHER -> c) \o EscapeStr(Rest(s), q)
+       (CASE c = "\\" -> "\\\\" [] c = q -> "\\" \o q [] IsControl(c) -> ReprEscape(c) [] OTHER -> c) \o EscapeStr(Rest(s), q)
 StrRepr(s) ==
   IF Find(s, "'") > 0 /\ Find(s, "\"") = 0 THEN "\"" \o EscapeStr(s, "\"") \o "\"" ELSE "'" \o EscapeStr(s, "'") \o "'"
 
@@ -212,6 +216,7 @@ Repr(x) ==
     [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
     [] x.t = "none" -> "None"
     [] x.t = "str" -> StrRepr(x.v)
+    [] x.t = "bytes" -> "b" \o StrRepr(x.v)
     [] x.t = "float" -> FloatText(x)
     [] x.t = "timedelta" -> DeltaRepr(x)
     [] x.t = "datetime" -> DateTimeRepr(x)
@@ -220,7 +225,7 @@ Repr(x) ==
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
     [] x.t = "enum" -> "<" \o x.cls \o "." \o x.n \o ": " \o Repr(x.v) \o ">"
-    [] x.t = "ref" -> "<" \o x.cls \o " object>"
+    [] x.t = "ref" -> "<" \o x.cn \o " object>"
     [] OTHER -> "<" \o x.t \o ">"
 
 ExcText(x) == IF x.t = "str" THEN x.v ELSE Repr(x)
@@ -258,7 +263,7 @@ Eq(a, b) ==
 
 RECURSIVE Hashable(_)
 Hashable(x) ==
-  \/ x.t \in {"str", "int", "bool", "none", "frozenset", "range", "float", "timedelta", "datetime", "tz"}
+  \/ x.t \in {"str", "bytes", "int", "bool", "none", "frozenset", "range", "float", "timedelta", "datetime", "tz"}
   \/ x.t = "enum"
   \/ x.t = "ref" /\ (x.hash = "id" \/ (x.hash = "value" /\ Assert(FALSE, "tla-py-gap: hashing an object by value")))
   \/ x.t = "tuple" /\ \A i \in 1..Len(x.v) : Hashable(x.v[i])
@@ -292,7 +297,7 @@ Truthy(x) ==
     [] x.t = "float" -> x.n # 0
     [] x.t = "timedelta" -> x # [t |-> "timedelta", d |-> 0, s |-> 0, us |-> 0]
     [] x.t = "none" -> FALSE
-    [] x.t = "str" -> x.v # ""
+    [] x.t \in {"str", "bytes"} -> x.v # ""
     [] x.t \in SeqKinds -> x.v # <<>>
     [] x.t = "dict" -> x.k # <<>>
     [] x.t \in {"set", "frozenset"} -> x.v # {}
@@ -300,7 +305,7 @@ Truthy(x) ==
 
 PyLen(x) ==
   CASE x.t \in {"ref", "enum"} -> Gap("len() of an object")
-    [] x.t = "str" -> PyInt(Len(x.v))
+    [] x.t \in {"str", "bytes"} -> PyInt(Len(x.v))
     [] x.t \in SeqKinds -> PyInt(Len(x.v))
     [] x.t = "dict" -> PyInt(Len(x.k))
     [] x.t \in {"set", "frozenset"} -> PyInt(Cardinality(x.v))
@@ -352,7 +357,8 @@ Add(a, b) ==
   ELSE IF a.t \in TimeKinds /\ b.t \in TimeKinds THEN TimeAdd(a, b)
   ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a + c.b, c.k)
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
-  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN [a EXCEPT !.v = a.v \o b.v]
+  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple", "bytes"} THEN [a EXCEPT !.v = a.v \o b.v]
+  ELSE IF a.t = "bytes" /\ ~IsRef(b) /\ ~HasBase(b) THEN Err("TypeError", "can't concat " \o TypeName(b) \o " to bytes")
   ELSE BinTypeError("+", a, b)
 
 Sub(a, b) ==
@@ -484,7 +490,7 @@ RECURSIVE Order(_, _, _)
 Order(op, a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyBool(CmpInt(op, Num(a), Num(b)))
   ELSE IF IsReal(a) /\ IsReal(b) THEN PyBool(CmpInt(op, RealCmp(a, b), 0))
-  ELSE IF a.t = "str" /\ b.t = "str" THEN PyBool(CmpStr(op, a.v, b.v))
+  ELSE IF a.t = b.t /\ a.t \in {"str", "bytes"} THEN PyBool(CmpStr(op, a.v, b.v))
   ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"}
     THEN LET n == IF Len(a.v) < Len(b.v) THEN Len(a.v) ELSE Len(b.v)
              diff == {i \in 1..n : ~Eq(a.v[i], b.v[i])}
@@ -512,6 +518,10 @@ PyIn(x, c) ==
     [] IsSet(c) -> IF Hashable(x) THEN PyBool(SetHas(c.v, x)) ELSE Unhashable(x)
     [] c.t = "str" -> IF x.t # "str" THEN Err("TypeError", "'in <string>' requires string as left operand, not " \o TypeName(x))
                       ELSE PyBool(Find(c.v, x.v) > 0)
+    [] c.t = "bytes" -> CASE x.t = "bytes" -> PyBool(Find(c.v, x.v) > 0)
+                          [] IsNum(x) -> IF Num(x) < 0 \/ Num(x) > 255 THEN Err("ValueError", "byte must be in range(0, 256)")
+                                         ELSE PyBool(Num(x) < 128 /\ Find(c.v, CharOf(Num(x))) > 0)
+                          [] OTHER -> Err("TypeError", "a bytes-like object is required, not '" \o TypeName(x) \o "'")
     [] OTHER -> Err("TypeError", "argument of type '" \o TypeName(c) \o "' is not iterable")
 
 PyNotIn(x, c) == LET r == PyIn(x, c) IN IF IsExc(r) THEN r ELSE PyBool(~r.v)
@@ -544,6 +554,10 @@ GetItem(c, i) ==
          IF ~IsNum(i) THEN Err("TypeError", "string indices must be integers, not '" \o TypeName(i) \o "'")
          ELSE LET j == Position(Num(i), Len(c.v)) IN
               IF j < 0 THEN Err("IndexError", "string index out of range") ELSE PyStr(Ch(c.v, j + 1))
+    [] c.t = "bytes" ->
+         IF ~IsNum(i) THEN Err("TypeError", "byte indices must be integers or slices, not " \o TypeName(i))
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", "index out of range") ELSE PyInt(OrdTab[Ch(c.v, j + 1)])
     [] c.t \in {"ref", "enum"} -> Gap("indexing an object")
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
 
@@ -591,6 +605,7 @@ Iter(x) ==
     [] IsSet(x) -> IF Cardinality(x.v) <= 1 THEN PyTuple(IF x.v = {} THEN <<>> ELSE <<CHOOSE y \in x.v : TRUE>>)
                    ELSE Gap("iterating a set of several items, whose order is hash order")
     [] x.t = "str" -> PyTuple([i \in 1..Len(x.v) |-> PyStr(Ch(x.v, i))])
+    [] x.t = "bytes" -> PyTuple([i \in 1..Len(x.v) |-> PyInt(OrdTab[Ch(x.v, i)])])
     [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
 
 (* The n items of x for a, b = x, or the error Python raises.             *)

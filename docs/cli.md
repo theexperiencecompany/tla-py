@@ -2,8 +2,23 @@
 
 ```shell
 tla-py [options] model.py
+tla-py [TLC options] Spec.tla
+tla-py [options] a.py b.py Spec.tla 'specs/*.tla'
+tla-py tlapm [tlapm options] Module.tla
 tla-py --explain file.py [file.py ...]
 ```
+
+| Form | What it does |
+| --- | --- |
+| `tla-py model.py` | Turns the Python model into TLA+, checks it with TLC and cross-checks the verdict against running the Python |
+| `tla-py Spec.tla` | Checks a plain TLA+ spec with the `Spec.cfg` next to it, exactly as TLC would |
+| `tla-py tlapm Module.tla` | Proves the theorems of a TLA+ module with TLAPM |
+
+A file whose name ends in `.py` is a Python model. Any other name is a TLA+ spec: `tla-py Counter`, `tla-py Counter.tla` and `tla-py Counter.cfg` check the same spec. A quoted glob such as `'specs/*.tla'` expands to every match, in sorted order. Options can come before or after the files.
+
+With more than one file, tla-py prints `Checking <file>` before each one (`Checking Counter.tla with Counter.cfg` for a spec) and exits with the first code that isn't 0.
+
+## Options for a Python model
 
 | Option | Meaning |
 | --- | --- |
@@ -17,24 +32,108 @@ tla-py --explain file.py [file.py ...]
 | `--engine tlc\|python` | `tlc` translates to TLA+ and checks with TLC (default); `python` runs the Python directly |
 | `--no-cross-check` | With `--engine tlc`, skip checking TLC's verdict against Python |
 | `--emit-tla DIR` | Write the TLA+ module, its config and TLC's output to DIR |
+| `--frame` | Print the outline of the model's TLA+ before the check (see below) |
 | `--explain` | Print, as JSON, which functions can be checked and why not; no check |
+
+### `--frame`
+
+`--frame` prints a short TLA+ module named `Frame` and its configuration before the check: the state variables and their first values, each action with the values each argument ranges over, and the rules checked.
+
+```text
+$ tla-py bank.py --frame
+---- MODULE Frame ----
+VARIABLES balances
+vars == <<balances>>
+Init ==
+  /\ balances = [alice |-> 2, bob |-> 2]
+Next ==
+  \/ \E source \in {"alice", "bob"}, target \in {"alice", "bob"}, amount \in {-3, -2, -1, 0, 1, 2, 3} : transfer(source, target, amount)
+Spec == Init /\ [][Next]_vars
+no_overdraft == TRUE
+====
+SPECIFICATION Spec
+INVARIANTS
+  no_overdraft
+CHECK_DEADLOCK FALSE
+Checking bank.py: ...
+```
+
+It is an outline to read, not the module TLC checks: `--emit-tla DIR` writes that one.
+
+## TLC's options
+
+TLC's own options pass through. A TLA+ spec takes every one of them, just as TLC does. A Python model takes the ones that leave tla-py able to read TLC's verdict and cross-check it against the Python; the others stop the run with exit 1 and the reason. To use those on a Python model anyway, write its translation with `--emit-tla DIR` and check `DIR/TlaPyModel.tla` as a spec.
+
+| Option | Meaning | Python model |
+| --- | --- | --- |
+| `-workers N\|auto` | Worker threads (TLC's default 1; `auto` uses every core) | Sets the parallel TLC raced against the one-worker run; the verdict and its cross-check are unchanged |
+| `-simulate [file=X,num=Y]`, `-generate` | Random behaviours instead of every state; `num` caps the traces | Runs as a simulation: a trace it finds is still replayed on the real Python, but nothing is cross-checked, and a pass says it is not a proof |
+| `-depth N` | Length of each simulated trace (default 100) | Passed on |
+| `-seed N`, `-aril N` | Seed of the simulation | Passed on |
+| `-deadlock` | Don't check for deadlocks | Already the default; contradicts `--check-deadlock` |
+| `-maxSetSize N` | Largest set TLC enumerates | Passed on |
+| `-lncheck default\|final\|off` | When to check liveness | Passed on |
+| `-dump [dot,...] FILE` | Write every reachable state, or the state graph | Passed on; states are in tla-py's encoding. Runs one TLC |
+| `-dumpTrace FORMAT FILE` | Write the error trace in a format | Passed on; runs one TLC |
+| `-userFile FILE` | Log the spec's printed output | Passed on; runs one TLC |
+| `-fp N`, `-fpbits N`, `-fpmem X` | Fingerprint settings | Passed on |
+| `-checkpoint MIN`, `-cleanup`, `-debug`, `-gzip`, `-modelcheck`, `-terse` | TLC housekeeping | Passed on |
+| `-noGenerateSpecTE`, `-noTE`, `-noGenerateSpecTEBin`, `-noTEBin`, `-nowarning` | Skip the trace files, warnings | tla-py already sets these |
+| `-config FILE` | Read this configuration instead of `Spec.cfg` | Refused: tla-py writes the configuration |
+| `-continue` | Keep going after a violation | Refused: tla-py stops at the first broken rule to replay it |
+| `-inv EXPR`, `-invlevel N`, `-postCondition MOD!OP` | Check a TLA+ formula | Refused: write the rule as a Python function |
+| `-dfid N` | Depth-first, iterative deepening | Refused: the cross-check compares a breadth-first search |
+| `-difftrace`, `-view`, `-tool` | Change how TLC prints states | Refused: tla-py reads TLC's full states |
+| `-coverage MIN`, `-debugger`, `-generateSpecTE`, `-teSpecOutDir`, `-loadTrace`, `-metadir`, `-recover`, `-messagesAsErrors`, `-suppressMessages` | Work on the TLA+ itself | Refused |
+
+## Proofs: `tla-py tlapm`
+
+`tla-py tlapm Module.tla` runs the official [TLAPM](https://proofs.tlapl.us), the TLA+ proof manager. The first run downloads a pinned TLAPM release for your platform (about 50 MB, checksum-verified) into tla-py's cache; TLAPM brings its own provers (Z3, Zenon, Isabelle, LS4). Releases exist for macOS on Apple silicon and Linux on x86-64 and ARM; elsewhere, install TLAPM yourself and point `TLA_PY_TLAPM` at it.
+
+```text
+$ tla-py tlapm --threads 1 Counter.tla
+File "./Counter.tla", line 1, character 1 to line 21, character 4:
+[INFO]: All 6 obligations proved.
+```
+
+It takes these tlapm options, as TLA-ts does: `--threads N`, `--method M`, `--solver CMD`, `--smt-logic L`, `--stretch F`, `-I DIR`, `-k`, `-N`, `--noproving`, `--summary`, `--strict`, `--toolbox START END`, `--line N`, `--printallobs`, `--cache-dir DIR`, `--nofp`, `--nofpl START END`, `--safefp`, `--cleanfp`, `--usefp FILE`, `--noflatten`, `--debug FLAGS` and `--version`. Any other option stops the run with exit 1.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Every obligation was proved |
+| 1 | An option isn't supported, or no module is named |
+| 2 | An option is unknown to tlapm or has a bad argument |
+| 3 | An obligation failed |
+| 5 | TLAPM couldn't be downloaded or started |
+| 10, 11, 12 | With `--strict`: an obligation failed; a proof is missing or omitted; the selected lines hold no obligation |
 
 ## Environment
 
 | Variable | Meaning |
 | --- | --- |
 | `TLA2TOOLS_JAR` | Use this TLC jar instead of downloading the pinned release |
-| `TLA_PY_CACHE_DIR` | Where the downloaded TLC jar is kept (default `~/.cache/tla-py`) |
-| `TLA_PY_WORKERS` | Worker threads of the second, parallel TLC that a run longer than two seconds also starts (default: the idle cores, up to 8; `1` turns it off). Its pass ends the run sooner; any other verdict is left to the one-worker run, so results never change |
+| `TLA_PY_TLAPM` | Use this tlapm binary instead of downloading the pinned release |
+| `TLA_PY_CACHE_DIR` | Where the downloaded TLC jar and TLAPM are kept (default `~/.cache/tla-py`) |
+| `TLA_PY_WORKERS` | Worker threads of the second, parallel TLC that a run longer than two seconds also starts (default: the idle cores, up to 8; `1` turns it off). Its pass ends the run sooner; any other verdict is left to the one-worker run, so results never change. `-workers` sets the same for one run |
 
-## Exit codes
+## Exit codes of a check
+
+A Python model and a TLA+ spec share TLC's codes where they mean the same thing.
 
 | Code | Meaning |
 | --- | --- |
 | 0 | No rule broke |
-| 2 | Stopped at `--max-states`; the search is incomplete |
-| 3 | The module uses Python tla-py can't translate |
-| 4 | TLC's verdict disagrees with running the Python: a tla-py bug |
+| 1 | The command line is wrong, or a TLC option doesn't apply to a Python model |
+| 2 | Python model: stopped at `--max-states`; the search is incomplete |
+| 3 | Python model: it uses Python tla-py can't translate |
+| 4 | Python model: TLC's verdict disagrees with running the Python, a tla-py bug |
 | 5 | TLC couldn't run (no Java) |
-| 11 | A deadlock was reached (`--check-deadlock`) |
-| 12 | An invariant or check failed |
+| 10 | Spec: an assumption is violated |
+| 11 | A deadlock was reached |
+| 12 | An invariant or check failed (a spec: an invariant or action property) |
+| 13 | Spec: a liveness property is violated |
+| 14 | Spec: an `Assert` failed |
+| 75, 76, 77 | Spec: evaluating the spec, a safety property or a liveness property failed |
+| 150 | Spec: it doesn't parse |
+| 151 | Spec: its configuration doesn't parse or can't be read |
+| 255 | Spec: any other TLC error |

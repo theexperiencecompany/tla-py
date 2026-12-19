@@ -549,6 +549,20 @@ DictFrom(x) ==
 DictSet(d, k, v) == IF IsExc(d) THEN d ELSE SetItem(d, k, v)
 
 ----------------------------------------------------------------------------
+(* type(x).__name__                                                        *)
+
+PyTypeName(x) ==
+  CASE x.t = "exc" -> PyStr(x.cls)
+    [] x.t \in {"ref", "enum"} ->
+         (* tla-py renames a second class of one name with a trailing _, so such a name may not be Python's. *)
+         IF SubSeq(x.cls, Len(x.cls), Len(x.cls)) = "_" THEN Gap("type(x).__name__ of a class named with a trailing _")
+         ELSE PyStr(x.cls)
+    [] x.t = "none" -> PyStr("NoneType")
+    [] x.t = "tz" -> PyStr("timezone")
+    [] x.t = "match" -> PyStr("Match")
+    [] OTHER -> PyStr(x.t)
+
+----------------------------------------------------------------------------
 (* json.dumps, for the values a model holds: every str is printable ASCII, *)
 (* so ensure_ascii escapes only the quote and the backslash.               *)
 

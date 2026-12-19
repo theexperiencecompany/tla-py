@@ -133,3 +133,5 @@ CASES += [f"[1, 2] {op} {other}" for op in ("<", "<=", ">", ">=") for other in (
 CASES += [
     f"{{1}} {op} {other}" for op in ("<", "<=", ">", ">=") for other in ("{1, 2}", "{1}", "set()", "frozenset({1})")
 ]
+CASES += [f"type({value}).__name__" for value in ("1", "True", "'a'", "None", "[1]", "(1,)", "{1: 2}", "{1}", "range(2)")]
+CASES += ["type(ValueError('x')).__qualname__", "type({}.keys()).__name__", "type(frozenset()).__name__"]

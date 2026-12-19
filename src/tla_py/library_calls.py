@@ -99,6 +99,19 @@ class LibraryCalls:
                 return getattr(owner, node.attr)
         return UNRESOLVED
 
+    def _type_name(self, node: ast.Attribute, function: "_Function", env: str, renames: dict[str, str]) -> str | None:
+        """type(x).__name__ (or __qualname__), the one use of type() tla-py translates; None for other attributes."""
+        call = node.value
+        if not (
+            node.attr in ("__name__", "__qualname__")
+            and isinstance(call, ast.Call)
+            and self._static(call.func, function, renames) is builtins.type
+            and len(call.args) == 1
+            and not call.keywords
+        ):
+            return None
+        return self._strict([self._expr(call.args[0], function, env, renames)], lambda v: f"PyTypeName({v[0]})")
+
     def _attribute_value(self, node: ast.Attribute, function: "_Function", renames: dict[str, str]) -> object:
         """A constant read through modules, such as math.pi, re.IGNORECASE or datetime.timezone.utc; UNRESOLVED
         for anything else, which the object translation reads."""

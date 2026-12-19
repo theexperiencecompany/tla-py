@@ -1467,6 +1467,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
             case ast.Call():
                 return self._call(node, function, env, renames)
             case ast.Attribute():
+                named = self._type_name(node, function, env, renames)
+                if named is not None:
+                    return named
                 value = self._attribute_value(node, function, renames)
                 if value is not UNRESOLVED:
                     return to_tla(value)

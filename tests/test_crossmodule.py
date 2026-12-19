@@ -105,6 +105,30 @@ def test_a_c_function_is_translated_from_the_pure_python_version_its_module_fall
     _agrees(path, tmp_path / "tlc")
 
 
+def test_textwrap_dedent_translates_its_module_patterns_and_the_one_it_builds(tmp_path: Path):
+    """Regression: dedent's re.sub(r"(?m)^" + margin, "", text) stopped the translation."""
+    path = _model(
+        tmp_path,
+        """
+        from textwrap import dedent
+        from typing import Literal
+
+        out = ""
+
+
+        def act(text: Literal["  a\\n  b", "  a\\n    b", "\\ta\\n\\tb\\n", " \\n a", "a"]) -> None:
+            global out
+            out = dedent(text)
+
+
+        def flush_left() -> bool:
+            return not out.startswith((" ", "\\t"))
+        """,
+    )
+    assert explain(load_model(path)) == {"act": None, "flush_left": None}
+    _agrees(path, tmp_path / "tlc")
+
+
 @pytest.mark.parametrize(
     ("call", "reason"),
     [

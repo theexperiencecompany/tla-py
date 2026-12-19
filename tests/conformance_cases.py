@@ -164,6 +164,30 @@ for b in BYTES:
     BYTES_CASES += [f"{b}[5]", f"{b}['a']", f"b','.join([{b}, 'a'])", f"{b}.replace('a', b'x')", f"{b} == '{b[2:-1]}'"]
 CASES += BYTES_CASES
 
+# Patterns the code builds at run time ('' + p is no constant to tla-py): PyLib compiles them when the call runs.
+BUILT_PATTERNS = ["a", "a|b", "(a)(b)?", "a*?b", "[a-c]+", "[^a ]", "\\d+", "\\s", "\\w+", "^x", "x$", "(?m)^x"]
+BUILT_PATTERNS += ["(?i)A", "(?s)x.", "x.", "a{2}", "a{1,2}?", "(?:ab)+", "\\.", "[\\]a-]", "a{", "b{1,}", "\\bx"]
+BUILT_PATTERNS += ["\\Ax|x\\Z", "(?m)x$", "[\\s,]+", "(a|ab)(c|bcd)", "(?ms)^ +", "[0-9A-F]", "a+|c"]
+BUILT_TEXTS = ["''", "'ab'", "'xa\\nx'", "' aab,b c '", "'XaBx'", "'a.b{'", "'ABC\\n'", "'abcd ac 0F'"]
+BUILT_PATTERN_CASES = [
+    case
+    for pattern in BUILT_PATTERNS
+    for text in BUILT_TEXTS
+    for case in (
+        f"re.findall('' + {pattern!r}, {text})",
+        f"re.sub('' + {pattern!r}, '-', {text})",
+        f"re.split('' + {pattern!r}, {text})",
+        f"bool(re.match('' + {pattern!r}, {text}))",
+        f"bool(re.fullmatch('' + {pattern!r}, {text}, re.I))",
+    )
+]
+# What PyLib's compiler doesn't take: each is a gap, never a different answer.
+BUILT_PATTERN_GAPS = [
+    f"re.findall('' + {p!r}, 'ab')"
+    for p in ("\\x41", "(?P<n>a)", "(", "a**", "*a", "a*", "(?x)a", "[b-a]", "b{,2}", "a+|")
+]
+CASES += BUILT_PATTERN_CASES[::5] + BUILT_PATTERN_GAPS
+
 FLOATS = ["0.5", "-2.25", "3.0", "1e3", "0.125", "-7.5", "1/4", "5/2", "0.0", "0.375"]
 NUMBERS = [*FLOATS, "2", "-3", "True", "0"]
 for a in FLOATS:

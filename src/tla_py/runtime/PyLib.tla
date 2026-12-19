@@ -916,6 +916,153 @@ ReEscapeTab == [c \in Chars |-> IF c \in ReSpecial THEN "\\" \o c ELSE c]
 ReEscape(x) == IF x.t # "str" THEN Gap("re.escape of " \o TypeName(x)) ELSE PyStr(MapStr(x.v, ReEscapeTab))
 
 ----------------------------------------------------------------------------
+(* A pattern the code builds at run time, compiled here to the nodes the  *)
+(* matcher runs, as regex.py compiles a fixed one with CPython's parser:  *)
+(* literals, escapes, classes, . ^ $, groups, (?:...), |, and greedy or   *)
+(* lazy repeats, under the flags a i m s. Any other construct, and a      *)
+(* pattern CPython would reject, is a gap.                                *)
+
+RcWord(fl) == {c \in Chars : IsAlphaC(c) \/ IsDigitC(c) \/ c = "_"}
+RcSpace(fl) == IF "a" \in fl THEN CSpace ELSE Whitespace
+RcCase(cs, fl) == IF "i" \in fl THEN cs \cup {LowerTab[c] : c \in cs} \cup {UpperTab[c] : c \in cs} ELSE cs
+RcAt(s, p) == IF p <= Len(s) THEN Ch(s, p) ELSE ""
+RcOk(nodes, pos, g, nul) == [nodes |-> nodes, pos |-> pos, g |-> g, nul |-> nul, gap |-> ""]
+RcGap(why) == [nodes |-> <<>>, pos |-> 0, g |-> 0, nul |-> FALSE, gap |-> why]
+RcChar(cs) == [op |-> "c", cs |-> cs]
+(* The class a letter escape names (\d \s \w and their complements), or {} for any other. *)
+RcClassEscape(c, fl) ==
+  CASE c = "d" -> Digits [] c = "D" -> Chars \ Digits [] c = "s" -> RcSpace(fl) [] c = "S" -> Chars \ RcSpace(fl)
+    [] c = "w" -> RcWord(fl) [] c = "W" -> Chars \ RcWord(fl) [] OTHER -> {}
+(* The character a control escape names (\n \t \r \f \v \a), or "". *)
+RcControl(c) ==
+  CASE c = "n" -> "\n" [] c = "t" -> "\t" [] c = "r" -> "\r" [] c = "f" -> "\f" [] c = "v" -> CharOf(11) [] c = "a" -> CharOf(7) [] OTHER -> ""
+IsAlnumC(c) == IsAlphaC(c) \/ IsDigitC(c)
+
+RECURSIVE RcNumber(_, _, _)
+(* The decimal digits of s from p on: their value (-1 for none) and the position after them. *)
+RcNumber(s, p, acc) ==
+  IF RcAt(s, p) # "" /\ IsDigitC(RcAt(s, p)) THEN RcNumber(s, p + 1, (IF acc < 0 THEN 0 ELSE acc) * 10 + OrdTab[RcAt(s, p)] - 48)
+  ELSE [n |-> acc, pos |-> p]
+
+(* A repeat at p: *, +, ?, {m}, {m,}, {,n} or {m,n}, then ? for lazy; has is FALSE when there is none. *)
+RcRepeat(s, p) ==
+  LET c == RcAt(s, p)
+      lazy(q) == RcAt(s, q) = "?"
+      done(lo, hi, q) == [has |-> TRUE, min |-> lo, max |-> hi, greedy |-> ~lazy(q), pos |-> IF lazy(q) THEN q + 1 ELSE q]
+  IN CASE c = "*" -> done(0, -1, p + 1)
+       [] c = "+" -> done(1, -1, p + 1)
+       [] c = "?" -> done(0, 1, p + 1)
+       [] c = "{" ->
+            LET lo == RcNumber(s, p + 1, -1) IN
+            IF RcAt(s, lo.pos) = "}" /\ lo.n >= 0 THEN done(lo.n, lo.n, lo.pos + 1)
+            ELSE IF RcAt(s, lo.pos) # "," THEN [has |-> FALSE, pos |-> p]
+            ELSE LET hi == RcNumber(s, lo.pos + 1, -1) IN
+                 IF RcAt(s, hi.pos) # "}" THEN [has |-> FALSE, pos |-> p]
+                 ELSE done(IF lo.n < 0 THEN 0 ELSE lo.n, hi.n, hi.pos + 1)
+       [] OTHER -> [has |-> FALSE, pos |-> p]
+
+RECURSIVE RcClassItems(_, _, _, _, _)
+(* The items of a [...] class from p up to its ], first is TRUE at the first item (where ] is literal). *)
+RcClassItems(s, p, fl, cs, first) ==
+  LET c == RcAt(s, p) IN
+  IF c = "" THEN [cs |-> {}, pos |-> 0, gap |-> "a class with no closing ]"]
+  ELSE IF c = "]" /\ ~first THEN [cs |-> cs, pos |-> p + 1, gap |-> ""]
+  ELSE LET one ==
+             IF c # "\\" THEN [cs |-> {c}, ch |-> c, pos |-> p + 1, gap |-> ""]
+             ELSE LET e == RcAt(s, p + 1) IN
+                  IF RcClassEscape(e, fl) # {} THEN [cs |-> RcClassEscape(e, fl), ch |-> "", pos |-> p + 2, gap |-> ""]
+                  ELSE IF RcControl(e) # "" THEN [cs |-> {RcControl(e)}, ch |-> RcControl(e), pos |-> p + 2, gap |-> ""]
+                  ELSE IF e = "" \/ IsAlnumC(e) THEN [cs |-> {}, ch |-> "", pos |-> 0, gap |-> "the escape \\" \o e \o " in a class"]
+                  ELSE [cs |-> {e}, ch |-> e, pos |-> p + 2, gap |-> ""]
+       IN IF one.gap # "" THEN [cs |-> {}, pos |-> 0, gap |-> one.gap]
+          ELSE IF RcAt(s, one.pos) = "-" /\ RcAt(s, one.pos + 1) \notin {"]", ""}
+            THEN LET hi == RcAt(s, one.pos + 1) IN
+                 IF one.ch = "" \/ hi = "\\" THEN [cs |-> {}, pos |-> 0, gap |-> "a class range with an escape"]
+                 ELSE IF OrdTab[hi] < OrdTab[one.ch] THEN [cs |-> {}, pos |-> 0, gap |-> "a bad class range"]
+                 ELSE RcClassItems(s, one.pos + 2, fl, cs \cup {CharOf(n) : n \in OrdTab[one.ch]..OrdTab[hi]}, FALSE)
+          ELSE RcClassItems(s, one.pos, fl, cs \cup one.cs, FALSE)
+
+(* One atom at p: a group, a class, ., ^, $, an escape or a literal character. *)
+RECURSIVE RcAlts(_, _, _, _, _, _), RcSeq(_, _, _, _, _, _), RcAtom(_, _, _, _)
+RcAtom(s, p, g, fl) ==
+  LET c == RcAt(s, p) IN
+  CASE c = "(" /\ RcAt(s, p + 1) = "?" ->
+         IF RcAt(s, p + 2) # ":" THEN RcGap("the group (?" \o RcAt(s, p + 2))
+         ELSE LET inner == RcAlts(s, p + 3, g, fl, <<>>, FALSE) IN
+              IF inner.gap # "" THEN inner
+              ELSE IF RcAt(s, inner.pos) # ")" THEN RcGap("a group with no closing )")
+              ELSE RcOk(inner.nodes, inner.pos + 1, inner.g, inner.nul)
+    [] c = "(" ->
+         LET inner == RcAlts(s, p + 1, g + 1, fl, <<>>, FALSE) IN
+         IF inner.gap # "" THEN inner
+         ELSE IF RcAt(s, inner.pos) # ")" THEN RcGap("a group with no closing )")
+         ELSE RcOk(<<[op |-> "open", g |-> g + 1]>> \o inner.nodes \o <<[op |-> "close", g |-> g + 1]>>, inner.pos + 1, inner.g, inner.nul)
+    [] c = "[" ->
+         LET negated == RcAt(s, p + 1) = "^"
+             items == RcClassItems(s, IF negated THEN p + 2 ELSE p + 1, fl, {}, TRUE)
+         IN IF items.gap # "" THEN RcGap(items.gap)
+            ELSE RcOk(<<RcChar(IF negated THEN Chars \ RcCase(items.cs, fl) ELSE RcCase(items.cs, fl))>>, items.pos, g, FALSE)
+    [] c = "." -> RcOk(<<RcChar(IF "s" \in fl THEN Chars ELSE Chars \ {"\n"})>>, p + 1, g, FALSE)
+    [] c = "^" -> RcOk(<<[op |-> "at", kind |-> IF "m" \in fl THEN "bol" ELSE "bos"]>>, p + 1, g, TRUE)
+    [] c = "$" -> RcOk(<<[op |-> "at", kind |-> IF "m" \in fl THEN "eol" ELSE "eosnl"]>>, p + 1, g, TRUE)
+    [] c = "\\" ->
+         LET e == RcAt(s, p + 1) IN
+         CASE e = "A" -> RcOk(<<[op |-> "at", kind |-> "bos"]>>, p + 2, g, TRUE)
+           [] e = "Z" -> RcOk(<<[op |-> "at", kind |-> "eos"]>>, p + 2, g, TRUE)
+           [] e = "b" -> RcOk(<<[op |-> "at", kind |-> "b"]>>, p + 2, g, TRUE)
+           [] e = "B" -> RcOk(<<[op |-> "at", kind |-> "B"]>>, p + 2, g, TRUE)
+           [] RcClassEscape(e, fl) # {} -> RcOk(<<RcChar(RcClassEscape(e, fl))>>, p + 2, g, FALSE)
+           [] RcControl(e) # "" -> RcOk(<<RcChar({RcControl(e)})>>, p + 2, g, FALSE)
+           [] e = "" \/ IsAlnumC(e) -> RcGap("the escape \\" \o e)
+           [] OTHER -> RcOk(<<RcChar(RcCase({e}, fl))>>, p + 2, g, FALSE)
+    [] c \in {"*", "+", "?"} \/ RcRepeat(s, p).has -> RcGap("a repeat with nothing to repeat")
+    [] OTHER -> RcOk(<<RcChar(RcCase({c}, fl))>>, p + 1, g, FALSE)
+
+(* Atoms, each with its repeat, up to a | or ) or the end. *)
+RcSeq(s, p, g, fl, acc, nul) ==
+  IF RcAt(s, p) \in {"", "|", ")"} THEN RcOk(acc, p, g, nul)
+  ELSE LET a == RcAtom(s, p, g, fl) IN
+       IF a.gap # "" THEN a
+       ELSE LET q == RcRepeat(s, a.pos) IN
+            IF ~q.has THEN RcSeq(s, a.pos, a.g, fl, acc \o a.nodes, nul /\ a.nul)
+            ELSE IF a.nul THEN RcGap("a repeat whose body can match the empty string")
+            ELSE IF q.max >= 0 /\ q.max < q.min THEN RcGap("a repeat whose bounds are out of order")
+            ELSE IF RcAt(s, q.pos) \in {"*", "+", "?"} \/ RcRepeat(s, q.pos).has THEN RcGap("a repeat of a repeat")
+            ELSE RcSeq(s, q.pos, a.g, fl,
+                       acc \o <<[op |-> "rep", min |-> q.min, max |-> q.max, greedy |-> q.greedy, body |-> a.nodes, k |-> 0]>>,
+                       nul /\ q.min = 0)
+
+(* Alternatives separated by |: one alternative is its nodes, several an alt node. *)
+RcAlts(s, p, g, fl, alts, nul) ==
+  LET one == RcSeq(s, p, g, fl, <<>>, TRUE) IN
+  IF one.gap # "" THEN one
+  ELSE IF RcAt(s, one.pos) = "|" THEN RcAlts(s, one.pos + 1, one.g, fl, Append(alts, one.nodes), nul \/ one.nul)
+  ELSE IF alts = <<>> THEN one
+  ELSE RcOk(<<[op |-> "alt", alts |-> Append(alts, one.nodes)]>>, one.pos, one.g, nul \/ one.nul)
+
+RECURSIVE RcFlags(_, _, _)
+(* The global flags (?aimsu) at the start of a pattern, and where the pattern proper begins. *)
+RcFlags(s, p, fl) ==
+  IF RcAt(s, p) = "(" /\ RcAt(s, p + 1) = "?" /\ RcAt(s, p + 2) \in {"a", "i", "m", "s", "u", "x", "L"}
+    THEN LET close == SetMin({q \in (p + 2)..(Len(s) + 1) : RcAt(s, q) \notin {"a", "i", "m", "s", "u", "x", "L"}}) IN
+         IF RcAt(s, close) # ")" THEN [fl |-> fl, pos |-> 0, gap |-> "inline flags inside a group"]
+         ELSE LET letters == {RcAt(s, q) : q \in (p + 2)..(close - 1)} IN
+              IF letters \cap {"x", "L"} # {} THEN [fl |-> fl, pos |-> 0, gap |-> "the flag (?x) or (?L)"]
+              ELSE RcFlags(s, close + 1, fl \cup letters)
+  ELSE [fl |-> fl, pos |-> p, gap |-> ""]
+
+(* re.<method>(text, ...) with flags fixed in the code (a set of letters), text built at run time. *)
+RePatternOf(x, flags, method) ==
+  IF x.t # "str" THEN Gap("re." \o method \o " with a pattern built at run time that isn't a str")
+  ELSE LET f == RcFlags(x.v, 1, flags)
+           r == IF f.gap # "" THEN RcGap(f.gap) ELSE RcAlts(x.v, f.pos, 0, f.fl, <<>>, FALSE)
+       IN IF r.gap # "" THEN Gap("a pattern built at run time with " \o r.gap)
+          ELSE IF r.pos # Len(x.v) + 1 THEN Gap("a pattern built at run time with an unbalanced )")
+          ELSE IF r.nul /\ method \in {"sub", "findall", "finditer", "split"}
+            THEN Gap("re." \o method \o " with a pattern that can match nothing")
+          ELSE [t |-> "pattern", nodes |-> r.nodes, groups |-> r.g, word |-> RcWord(f.fl), names |-> <<>>]
+
+----------------------------------------------------------------------------
 (* json.dumps, for the values a model holds: every str is ASCII, so      *)
 (* ensure_ascii escapes only the quote, the backslash and the controls.  *)
 

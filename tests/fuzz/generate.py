@@ -7,7 +7,7 @@ builtin the translator claims to support shows up across a few hundred seeds.
 
 import random
 
-STATEMENTS = [
+BASE_STATEMENTS = [
     "if n < 3:\n    n += v",
     "n = (n + v) % 4",
     "n = n // v",
@@ -62,7 +62,9 @@ STATEMENTS = [
     "n = len(list(range(n)))",
     "n = _helper(n, v)",
     "_bump(v)",
-    # Built-in methods and functions: str, formatting, sorting with keys, iterators.
+]
+# Built-in methods and library calls; sync models only, whose header imports what they use.
+LIBRARY_STATEMENTS = [
     "text = (text + k)[-3:]",
     "if len(text) < 3:\n    text = text + k.upper()",
     "text = text.replace(k, 'b' if v else '')",
@@ -108,6 +110,8 @@ STATEMENTS = [
     "n = len(json.dumps(table, sort_keys=True)) % 4",
     "items = [len(line) for line in (text + '\\n' + k).splitlines()][:3]",
 ]
+
+STATEMENTS = BASE_STATEMENTS + LIBRARY_STATEMENTS
 
 INVARIANTS = [
     "n < 3",
@@ -254,7 +258,7 @@ def generate_async(seed: int) -> str:
             "    started += 1",
         ]
         statements = rng.sample(ASYNC_STATEMENTS, rng.randint(1, 3))
-        statements += rng.sample(STATEMENTS[:-2], rng.randint(0, 1))
+        statements += rng.sample(BASE_STATEMENTS[:-2], rng.randint(0, 1))
         rng.shuffle(statements)
         for statement in statements:
             lines += ["    " + line for line in statement.split("\n")]

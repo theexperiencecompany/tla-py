@@ -8,9 +8,13 @@ to when the module is loaded, never by the name the code happens to give it.
 
 import ast
 import builtins
+import functools
+import json
 import logging
 import math
+import tomllib
 from dataclasses import dataclass
+from pathlib import Path
 
 NO_ARG = "NoArg"
 
@@ -105,7 +109,7 @@ READ_METHODS: dict[str, Callee] = {
     "isnumeric": _predicate("isnumeric", "Digits"),
     "isalpha": _predicate("isalpha", "Letters"),
     "isalnum": _predicate("isalnum", "Letters \\cup Digits"),
-    "isspace": _predicate("isspace", '{" "}'),
+    "isspace": _predicate("isspace", '{{" "}}'),
     "isascii": signature("", 'IF {self}.t = "str" THEN PyBool(TRUE) ELSE NoAttribute({self}, "isascii")'),
     "isupper": signature("", "MIsUpper({self})"),
     "islower": signature("", "MIsLower({self})"),
@@ -150,6 +154,11 @@ BUILTIN_FUNCTIONS: dict[object, Callee] = {
     math.ceil: signature("x, /", 'MathInt({x}, "ceil")'),
     math.trunc: signature("x, /", 'MathInt({x}, "trunc")'),
     math.gcd: signature("a, b, /", "MathGcd({a}, {b})"),
+    json.dumps: signature(
+        "obj, *, sort_keys=, separators=",
+        "JsonDumps({obj}, {sort_keys}, {separators})",
+        defaults={"sort_keys": "PyBool(FALSE)", "separators": "PyNone"},
+    ),
 }
 
 # Logging methods: each returns None and writes only to log handlers, which no model reads.
@@ -166,3 +175,25 @@ def logger_kind(value: object) -> str | None:
     if cls.__module__ == "loguru._logger" and cls.__qualname__ == "Logger":
         return "loguru"
     return None
+
+
+def no_effect_methods(model_path: Path, value: object) -> frozenset[str]:
+    """The methods a project declares free of effects on the class of value.
+
+    Declared in the nearest pyproject.toml that has a [tool.tla-py.no-effect] table, mapping a class's
+    module-qualified name to its methods: each call evaluates its arguments, returns None, raises nothing
+    and writes nothing a checked function reads. tla-py trusts the declaration; it can't prove it.
+    """
+    cls = type(value)
+    return _declarations(model_path.parent).get(f"{cls.__module__}.{cls.__qualname__}", frozenset())
+
+
+@functools.cache
+def _declarations(directory: Path) -> dict[str, frozenset[str]]:
+    for folder in [directory, *directory.parents]:
+        pyproject = folder / "pyproject.toml"
+        if pyproject.is_file():
+            table = tomllib.loads(pyproject.read_text()).get("tool", {}).get("tla-py", {}).get("no-effect")
+            if table is not None:
+                return {name: frozenset(methods) for name, methods in table.items()}
+    return {}

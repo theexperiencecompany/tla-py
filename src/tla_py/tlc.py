@@ -40,14 +40,22 @@ class TlcRun:
     phases: dict[str, float] = field(default_factory=dict)
 
 
+RUNTIME_MODULES = ("PyRuntime.tla", "PyLib.tla")
+
+
+def write_runtime(directory: Path) -> None:
+    """Copy the TLA+ modules every translation extends into directory."""
+    for module in RUNTIME_MODULES:
+        (directory / module).write_text(resources.files("tla_py").joinpath(f"runtime/{module}").read_text())
+
+
 def run_tlc(
     model: Model, spec: Spec, *, is_strict_throws: bool, workdir: Path | None = None, max_tasks: int = 2
 ) -> TlcRun:
-    """Write the spec next to PyRuntime.tla, run TLC on it and parse the result."""
+    """Write the spec next to PyRuntime.tla and PyLib.tla, run TLC on it and parse the result."""
     directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
     directory.mkdir(parents=True, exist_ok=True)
-    runtime = resources.files("tla_py").joinpath("runtime/PyRuntime.tla")
-    (directory / "PyRuntime.tla").write_text(runtime.read_text())
+    write_runtime(directory)
     (directory / f"{MODULE_NAME}.tla").write_text(spec.module)
     (directory / f"{MODULE_NAME}.cfg").write_text(spec.config)
     java = shutil.which("java")

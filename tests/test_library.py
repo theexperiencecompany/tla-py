@@ -1,0 +1,152 @@
+"""Built-in and library calls: argument binding, what tla-py refuses, and agreement with CPython under TLC."""
+
+import ast
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from tests.conformance import run
+from tests.conformance_cases import CASES
+from tla_py.library import BindingError, bind, signature
+from tla_py.model import load_model
+from tla_py.translate import explain
+
+# Every seventh case keeps the suite to one TLC run a chunk; tests.conformance runs them all.
+SAMPLE = CASES[::7]
+
+
+def _call(source: str) -> ast.Call:
+    node = ast.parse(source, mode="eval").body
+    assert isinstance(node, ast.Call)
+    return node
+
+
+def test_signature_binds_positional_keyword_and_omitted_parameters():
+    callee = signature("sep=, maxsplit=", "")
+    bound = {param.name: argument for param, argument in bind(callee, _call("s.split(',', maxsplit=1)"))}
+    assert isinstance(bound["sep"], ast.Constant) and bound["sep"].value == ","
+    assert isinstance(bound["maxsplit"], ast.Constant) and bound["maxsplit"].value == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "s.strip(chars=' ')",  # strip's parameter is positional-only
+        "s.strip(' ', ' ')",
+        "s.split(*parts)",
+        "s.split(sep=',', sep=';')",
+        "sorted(xs, lambda x: x)",  # key is keyword-only
+    ],
+)
+def test_signature_rejects_calls_python_rejects(source: str):
+    spec = {"strip": "chars=, /", "split": "sep=, maxsplit=", "sorted": "iterable, /, *, key=, reverse="}
+    call = _call(source)
+    name = call.func.attr if isinstance(call.func, ast.Attribute) else call.func.id  # type: ignore[union-attr]
+    with pytest.raises(BindingError):
+        bind(signature(spec[name], ""), call)
+
+
+def _explain(tmp_path: Path, body: str, *, pyproject: str = "") -> dict[str, str | None]:
+    if pyproject:
+        (tmp_path / "pyproject.toml").write_text(pyproject)
+    path = tmp_path / "model.py"
+    path.write_text(textwrap.dedent(body))
+    return explain(load_model(path))
+
+
+def test_logging_calls_translate_and_change_nothing(tmp_path: Path):
+    reasons = _explain(
+        tmp_path,
+        """
+        import logging
+
+        logger = logging.getLogger(__name__)
+        count = 0
+
+
+        def bump() -> None:
+            global count
+            logger.info("bumping %s", count, exc_info=False)
+            count = (count + 1) % 3
+        """,
+    )
+    assert reasons == {"bump": None}
+
+
+@pytest.mark.parametrize(
+    ("call", "reason"),
+    [
+        ("logger.info('x', extra={'a': 1})", "logging keywords"),
+        ("logger.addHandler(None)", "logger method .addHandler"),
+        ("pairs = enumerate([1])", "consumed at once"),
+        ("flag = isinstance(count, logging.Logger)", "built-in types only"),
+        ("words = 'a b'.split(*['x'])", "*args"),
+    ],
+)
+def test_calls_without_exact_semantics_are_refused(tmp_path: Path, call: str, reason: str):
+    reasons = _explain(
+        tmp_path,
+        f"""
+        import logging
+
+        logger = logging.getLogger(__name__)
+        count = 0
+
+
+        def step() -> None:
+            global count
+            {call}
+            count = 1
+        """,
+    )
+    assert reasons["step"] is not None and reason in reasons["step"]
+
+
+DECLARED_LOGGER = """
+class Recorder:
+    def note(self, message: str, **fields: object) -> None:
+        print(message, fields)
+
+
+recorder = Recorder()
+count = 0
+
+
+def step() -> None:
+    global count
+    recorder.note("stepping", at=count)
+    count = 1
+"""
+
+
+def test_a_project_declares_its_own_calls_free_of_effects(tmp_path: Path):
+    assert _explain(tmp_path, DECLARED_LOGGER)["step"] is not None
+    declared = '[tool.tla-py.no-effect]\n"tla_py_model_model.Recorder" = ["note"]\n'
+    assert _explain(tmp_path, DECLARED_LOGGER, pyproject=declared) == {"step": None}
+
+
+def test_builtin_calls_agree_with_cpython(tmp_path: Path):
+    outcomes = run(SAMPLE, tmp_path)
+    wrong = [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap")]
+    assert wrong == []
+
+
+def test_conformance_reports_a_planted_runtime_bug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The harness must be able to fail: break str.upper in the runtime and the upper() cases go red."""
+    runtime = Path(__file__).parent.parent / "src" / "tla_py" / "runtime" / "PyLib.tla"
+    planted = runtime.read_text().replace("CharOf(OrdTab[c] - 32)", "CharOf(OrdTab[c] - 31)")
+    assert planted != runtime.read_text()
+
+    def write_planted(directory: Path) -> None:
+        (directory / "PyRuntime.tla").write_text((runtime.parent / "PyRuntime.tla").read_text())
+        (directory / "PyLib.tla").write_text(planted)
+
+    monkeypatch.setattr("tests.conformance.write_runtime", write_planted)
+    outcomes = run(["'ab'.upper()", "'ab'.lower()"], tmp_path)
+    assert [outcome.verdict for outcome in outcomes] == ["mismatch", "agree"]
+
+
+def test_translation_error_names_the_line(tmp_path: Path):
+    reasons = _explain(tmp_path, "count = 0\n\n\ndef step() -> None:\n    global count\n    count = 'a'.encode()\n")
+    assert reasons["step"] == "tla-py can't translate the method .encode (line 6)"

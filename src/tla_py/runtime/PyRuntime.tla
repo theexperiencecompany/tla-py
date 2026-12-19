@@ -49,7 +49,7 @@ StrLt(a, b) ==
   ELSE IF Ch(a, 1) = Ch(b, 1) THEN StrLt(Rest(a), Rest(b)) ELSE OrdTab[Ch(a, 1)] < OrdTab[Ch(b, 1)]
 
 (* Is sub at 1-based position i of s? *)
-At(s, sub, i) == SubSeq(s, i, i + Len(sub) - 1) = sub
+At(s, sub, i) == i >= 1 /\ i + Len(sub) - 1 <= Len(s) /\ SubSeq(s, i, i + Len(sub) - 1) = sub
 (* The 0-based positions where sub starts inside s[start:end], Python's indices already adjusted. *)
 Hits(s, sub, start, end) == {i \in start..(end - Len(sub)) : At(s, sub, i + 1)}
 SetMin(S) == CHOOSE i \in S : \A j \in S : i <= j
@@ -208,30 +208,34 @@ Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE Er
 CompareTypeError(op, a, b) ==
   Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
-RECURSIVE Lt(_, _), SeqLt(_, _)
-SeqLt(s, u) ==
-  IF s = <<>> THEN PyBool(u # <<>>)
-  ELSE IF u = <<>> THEN PyBool(FALSE)
-  ELSE IF Eq(Head(s), Head(u)) THEN SeqLt(Tail(s), Tail(u))
-  ELSE Lt(Head(s), Head(u))
+CmpInt(op, x, y) == CASE op = "<" -> x < y [] op = "<=" -> x <= y [] op = ">" -> x > y [] OTHER -> x >= y
+CmpStr(op, x, y) == CASE op = "<" -> StrLt(x, y) [] op = "<=" -> ~StrLt(y, x) [] op = ">" -> StrLt(y, x) [] OTHER -> ~StrLt(x, y)
+Subset(x, y) == \A e \in x : SetHas(y, e)
+CmpSet(op, x, y) ==
+  CASE op = "<" -> Subset(x, y) /\ ~Subset(y, x) [] op = "<=" -> Subset(x, y)
+    [] op = ">" -> Subset(y, x) /\ ~Subset(x, y) [] OTHER -> Subset(y, x)
 
-Lt(a, b) ==
-  IF IsNum(a) /\ IsNum(b) THEN PyBool(Num(a) < Num(b))
-  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN SeqLt(a.v, b.v)
-  ELSE IF a.t = "str" /\ b.t = "str" THEN PyBool(StrLt(a.v, b.v))
-  ELSE IF IsSet(a) /\ IsSet(b) THEN Gap("ordering sets")
-  ELSE CompareTypeError("<", a, b)
+RECURSIVE Order(_, _, _)
+(* a op b for op in <, <=, >, >=. Sequences compare at their first unequal item, with the same op. *)
+Order(op, a, b) ==
+  IF IsNum(a) /\ IsNum(b) THEN PyBool(CmpInt(op, Num(a), Num(b)))
+  ELSE IF a.t = "str" /\ b.t = "str" THEN PyBool(CmpStr(op, a.v, b.v))
+  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"}
+    THEN LET n == IF Len(a.v) < Len(b.v) THEN Len(a.v) ELSE Len(b.v)
+             diff == {i \in 1..n : ~Eq(a.v[i], b.v[i])}
+         IN IF diff = {} THEN PyBool(CmpInt(op, Len(a.v), Len(b.v))) ELSE Order(op, a.v[SetMin(diff)], b.v[SetMin(diff)])
+  ELSE IF IsSet(a) /\ IsSet(b) THEN PyBool(CmpSet(op, a.v, b.v))
+  ELSE CompareTypeError(op, a, b)
 
-Le(a, b) ==
-  IF IsNum(a) /\ IsNum(b) THEN PyBool(Num(a) <= Num(b))
-  ELSE LET l == Lt(a, b) IN IF IsExc(l) THEN l ELSE PyBool(l.v \/ Eq(a, b))
+Lt(a, b) == Order("<", a, b)
+Le(a, b) == Order("<=", a, b)
 
 PyEq(a, b) == PyBool(Eq(a, b))
 PyNe(a, b) == PyBool(~Eq(a, b))
-PyLt(a, b) == Lt(a, b)
-PyLe(a, b) == Le(a, b)
-PyGt(a, b) == Lt(b, a)
-PyGe(a, b) == Le(b, a)
+PyLt(a, b) == Order("<", a, b)
+PyLe(a, b) == Order("<=", a, b)
+PyGt(a, b) == Order(">", a, b)
+PyGe(a, b) == Order(">=", a, b)
 
 PyIn(x, c) ==
   CASE c.t \in SeqKinds -> PyBool(\E i \in 1..Len(c.v) : Eq(c.v[i], x))
@@ -301,7 +305,8 @@ GetField(x, name) == Gap("attribute access ." \o name)
 Iter(x) ==
   CASE x.t \in SeqKinds -> PyTuple(x.v)
     [] x.t = "dict" -> PyTuple(x.k)
-    [] IsSet(x) -> Gap("iterating a set, whose order is hash order")
+    [] IsSet(x) -> IF Cardinality(x.v) <= 1 THEN PyTuple(IF x.v = {} THEN <<>> ELSE <<CHOOSE y \in x.v : TRUE>>)
+                   ELSE Gap("iterating a set of several items, whose order is hash order")
     [] x.t = "str" -> PyTuple([i \in 1..Len(x.v) |-> PyStr(Ch(x.v, i))])
     [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
 
@@ -323,31 +328,6 @@ RECURSIVE AllHashable(_)
 AllHashable(s) == IF s = <<>> THEN PyNone ELSE IF Hashable(Head(s)) THEN AllHashable(Tail(s)) ELSE Unhashable(Head(s))
 
 ToSet(s) == LET h == AllHashable(s) IN IF IsExc(h) THEN h ELSE PySet(DedupeSeq(s, {}))
-
-RECURSIVE Insert(_, _)
-(* Insert x into the sorted sequence s, after equal items, as sorted() does. *)
-Insert(x, s) ==
-  IF s = <<>> THEN <<x>>
-  ELSE LET l == Lt(x, Head(s)) IN
-       IF IsExc(l) THEN <<l>>
-       ELSE IF l.v THEN <<x>> \o s
-       ELSE LET rest == Insert(x, Tail(s)) IN IF IsExc(Head(rest)) THEN rest ELSE <<Head(s)>> \o rest
-
-RECURSIVE PySorted(_, _)
-PySorted(s, done) ==
-  IF s = <<>> THEN PyList(done)
-  ELSE LET inserted == Insert(Head(s), done) IN
-       IF IsExc(Head(inserted)) THEN Head(inserted) ELSE PySorted(Tail(s), inserted)
-
-RECURSIVE Extreme(_, _, _)
-(* min (isMax FALSE) or max of a non-empty sequence; ties keep the first.  *)
-Extreme(s, best, isMax) ==
-  IF s = <<>> THEN best
-  ELSE LET l == IF isMax THEN Lt(best, Head(s)) ELSE Lt(Head(s), best) IN
-       IF IsExc(l) THEN l ELSE Extreme(Tail(s), IF l.v THEN Head(s) ELSE best, isMax)
-
-MinMax(s, isMax, name) ==
-  IF s = <<>> THEN Err("ValueError", name \o "() iterable argument is empty") ELSE Extreme(Tail(s), Head(s), isMax)
 
 RECURSIVE SumSeq(_, _)
 SumSeq(s, acc) == IF s = <<>> THEN acc ELSE LET n == Add(acc, Head(s)) IN IF IsExc(n) THEN n ELSE SumSeq(Tail(s), n)

@@ -10,6 +10,8 @@ NoArg == [t |-> "noarg"]
 Given(x) == x.t # "noarg"
 Opt(x, default) == IF Given(x) THEN x ELSE default
 IsIndex(x) == IsNum(x) \/ x.t = "none"
+(* How argument-checking messages name a value's type: None, unlike other values, by itself. *)
+ArgName(x) == IF x.t = "none" THEN "None" ELSE TypeName(x)
 NotInteger(x) == Err("TypeError", "'" \o TypeName(x) \o "' object cannot be interpreted as an integer")
 SliceTypeError == Err("TypeError", "slice indices must be integers or None or have an __index__ method")
 
@@ -182,21 +184,21 @@ MIsIdentifier(x) ==
   IF x.t # "str" THEN NoAttribute(x, "isidentifier")
   ELSE PyBool(x.v # "" /\ ~IsDigitC(Ch(x.v, 1)) /\ AllChars(x.v, Letters \cup Digits \cup {"_"}))
 
-(* find, rfind, index, rindex and count over x[start:end]. *)
+(* find, rfind, index, rindex over x[start:end]: the 0-based hits, or the exception in e. *)
 StrSearch(x, sub, start, end, name) ==
-  IF x.t # "str" THEN NoAttribute(x, name)
-  ELSE IF sub.t # "str" THEN Err("TypeError", "must be str, not " \o TypeName(sub))
-  ELSE IF ~BoundsOk(start, end) THEN SliceTypeError
+  IF x.t # "str" THEN [e |-> NoAttribute(x, name), h |-> {}]
+  ELSE IF sub.t # "str" THEN [e |-> Err("TypeError", "must be str, not " \o TypeName(sub)), h |-> {}]
+  ELSE IF ~BoundsOk(start, end) THEN [e |-> SliceTypeError, h |-> {}]
   ELSE LET l == Len(x.v)
            s == AdjustStart(start, l)
            e == AdjustEnd(end, l)
-       IN IF s > l THEN {} ELSE Hits(x.v, sub.v, s, e)
+       IN [e |-> PyNone, h |-> IF s > l THEN {} ELSE Hits(x.v, sub.v, s, e)]
 
 MFind(x, sub, start, end, name) ==
-  LET h == StrSearch(x, sub, start, end, name) IN
-  IF h \notin SUBSET Int THEN h
-  ELSE IF h = {} THEN (IF name \in {"index", "rindex"} THEN Err("ValueError", "substring not found") ELSE PyInt(-1))
-  ELSE PyInt(IF name \in {"find", "index"} THEN SetMin(h) ELSE SetMax(h))
+  LET r == StrSearch(x, sub, start, end, name) IN
+  IF IsExc(r.e) THEN r.e
+  ELSE IF r.h = {} THEN (IF name \in {"index", "rindex"} THEN Err("ValueError", "substring not found") ELSE PyInt(-1))
+  ELSE PyInt(IF name \in {"find", "index"} THEN SetMin(r.h) ELSE SetMax(r.h))
 
 RECURSIVE CountFrom(_, _, _, _)
 (* Non-overlapping occurrences of sub in s from 0-based position i up to e. *)
@@ -232,15 +234,19 @@ Tailmatch(s, p, start, end, atEnd) ==
   IN /\ b <= l /\ e - b >= Len(p)
      /\ IF atEnd THEN At(s, p, e - Len(p) + 1) ELSE At(s, p, b + 1)
 
+RECURSIVE MatchAny(_, _, _, _, _)
+(* Try a tuple's items in order: the first that matches wins before a later one can raise. *)
+MatchAny(s, ps, start, end, name) ==
+  IF ps = <<>> THEN PyBool(FALSE)
+  ELSE IF Head(ps).t # "str" THEN Err("TypeError", "tuple for " \o name \o " must only contain str, not " \o TypeName(Head(ps)))
+  ELSE IF Tailmatch(s, Head(ps).v, start, end, name = "endswith") THEN PyBool(TRUE)
+  ELSE MatchAny(s, Tail(ps), start, end, name)
+
 MStartsEnds(x, prefix, start, end, name) ==
   IF x.t # "str" THEN NoAttribute(x, name)
   ELSE IF ~BoundsOk(start, end) THEN SliceTypeError
   ELSE IF prefix.t = "str" THEN PyBool(Tailmatch(x.v, prefix.v, start, end, name = "endswith"))
-  ELSE IF prefix.t = "tuple" THEN
-    IF \E i \in 1..Len(prefix.v) : prefix.v[i].t # "str"
-      THEN Err("TypeError", "tuple for " \o name \o " must only contain str, not "
-                \o TypeName(prefix.v[CHOOSE i \in 1..Len(prefix.v) : prefix.v[i].t # "str" /\ \A j \in 1..(i - 1) : prefix.v[j].t = "str"]))
-    ELSE PyBool(\E i \in 1..Len(prefix.v) : Tailmatch(x.v, prefix.v[i].v, start, end, name = "endswith"))
+  ELSE IF prefix.t = "tuple" THEN MatchAny(x.v, prefix.v, start, end, name)
   ELSE Err("TypeError", name \o " first arg must be str or a tuple of str, not " \o TypeName(prefix))
 
 RECURSIVE ReplaceStr(_, _, _, _)
@@ -253,8 +259,8 @@ ReplaceStr(s, old, new, m) ==
 
 MReplace(x, old, new, count) ==
   IF x.t # "str" THEN NoAttribute(x, "replace")
-  ELSE IF old.t # "str" THEN Err("TypeError", "replace() argument 1 must be str, not " \o TypeName(old))
-  ELSE IF new.t # "str" THEN Err("TypeError", "replace() argument 2 must be str, not " \o TypeName(new))
+  ELSE IF old.t # "str" THEN Err("TypeError", "replace() argument 1 must be str, not " \o ArgName(old))
+  ELSE IF new.t # "str" THEN Err("TypeError", "replace() argument 2 must be str, not " \o ArgName(new))
   ELSE LET c == Opt(count, PyInt(-1)) IN
        IF ~IsNum(c) THEN NotInteger(c) ELSE PyStr(ReplaceStr(x.v, old.v, new.v, Num(c)))
 
@@ -350,27 +356,245 @@ MZfill(x, width) ==
 ----------------------------------------------------------------------------
 (* Format specs: [[fill]align][sign][0][width][,|_][d|s], already parsed.  *)
 
-RECURSIVE Grouped(_, _)
-(* Digits of n >= 0 in groups of three. *)
-Grouped(n, sep) == IF n < 1000 THEN ToString(n) ELSE Grouped(n \div 1000, sep) \o sep \o SubSeq(ToString(1000 + n % 1000), 2, 4)
+RECURSIVE GroupDigits(_, _)
+(* A string of digits in groups of three from the right. *)
+GroupDigits(d, sep) == IF Len(d) <= 3 THEN d ELSE GroupDigits(SubSeq(d, 1, Len(d) - 3), sep) \o sep \o SubSeq(d, Len(d) - 2, Len(d))
+(* Zero padding with a separator pads the digits, then groups them: the fewest digits reaching width m. *)
+ZeroGrouped(d, sep, m) ==
+  LET k == CHOOSE k \in Len(d)..(Len(d) + m) : k + (k - 1) \div 3 >= m /\ \A j \in Len(d)..(k - 1) : j + (j - 1) \div 3 < m
+  IN GroupDigits(Pad("0", k - Len(d)) \o d, sep)
 
-(* format(x, spec) for an int or str x; spec is a record of the parsed fields. *)
-FormatWith(x, spec) ==
-  LET isInt == IsNum(x) /\ spec.type \in {"", "d"}
-      body == IF isInt THEN (IF spec.grouping = "" THEN ToString(IF Num(x) < 0 THEN -Num(x) ELSE Num(x))
-                             ELSE Grouped(IF Num(x) < 0 THEN -Num(x) ELSE Num(x), spec.grouping))
-              ELSE x.v
-      sign == IF ~isInt THEN "" ELSE IF Num(x) < 0 THEN "-" ELSE IF spec.sign = "+" THEN "+" ELSE IF spec.sign = " " THEN " " ELSE ""
-      align == IF spec.align # "" THEN spec.align ELSE IF spec.zero THEN "=" ELSE IF isInt THEN ">" ELSE "<"
-      fill == IF spec.fill # "" THEN spec.fill ELSE IF spec.zero /\ spec.align = "" THEN "0" ELSE " "
-      marg == spec.width - Len(sign) - Len(body)
-  IN IF ~isInt /\ ~(x.t = "str" /\ spec.type \in {"", "s"} /\ spec.sign = "" /\ spec.grouping = "" /\ spec.align # "=")
-       THEN Gap("this format spec for " \o TypeName(x))
-     ELSE IF marg <= 0 THEN PyStr(sign \o body)
-     ELSE PyStr(CASE align = "<" -> sign \o body \o Pad(fill, marg)
-                  [] align = ">" -> Pad(fill, marg) \o sign \o body
-                  [] align = "=" -> sign \o Pad(fill, marg) \o body
-                  [] OTHER -> Pad(fill, marg \div 2) \o sign \o body \o Pad(fill, marg - marg \div 2))
+(* Lay out body (after its sign) in the spec's width. *)
+Align(sign, body, spec, align, fill) ==
+  LET marg == spec.width - Len(sign) - Len(body) IN
+  IF marg <= 0 THEN sign \o body
+  ELSE CASE align = "<" -> sign \o body \o Pad(fill, marg)
+         [] align = ">" -> Pad(fill, marg) \o sign \o body
+         [] align = "=" -> sign \o Pad(fill, marg) \o body
+         [] OTHER -> Pad(fill, marg \div 2) \o sign \o body \o Pad(fill, marg - marg \div 2)
+
+FormatInt(n, spec, typeName) ==
+  IF spec.type = "s" THEN Err("ValueError", "Unknown format code 's' for object of type '" \o typeName \o "'")
+  ELSE LET magnitude == IF n < 0 THEN -n ELSE n
+           sign == IF n < 0 THEN "-" ELSE IF spec.sign \in {"+", " "} THEN spec.sign ELSE ""
+           fill == IF spec.fill # "" THEN spec.fill ELSE IF spec.zero THEN "0" ELSE " "
+           align == IF spec.align # "" THEN spec.align ELSE IF spec.zero THEN "=" ELSE ">"
+           (* CPython pads zeros inside the groups when the fill is 0 after the sign. *)
+           body == IF spec.grouping = "" THEN ToString(magnitude)
+                   ELSE IF fill = "0" /\ align = "=" THEN ZeroGrouped(ToString(magnitude), spec.grouping, spec.width - Len(sign))
+                   ELSE GroupDigits(ToString(magnitude), spec.grouping)
+       IN PyStr(Align(sign, body, spec, align, fill))
+
+FormatText(s, spec) ==
+  CASE spec.type = "d" -> Err("ValueError", "Unknown format code 'd' for object of type 'str'")
+    [] spec.grouping # "" -> Err("ValueError", "Cannot specify '" \o spec.grouping \o "' with 's'.")
+    [] spec.sign = " " -> Err("ValueError", "Space not allowed in string format specifier")
+    [] spec.sign # "" -> Err("ValueError", "Sign not allowed in string format specifier")
+    [] spec.align = "=" -> Err("ValueError", "'=' alignment not allowed in string format specifier")
+    [] OTHER -> PyStr(Align("", s, spec, IF spec.align # "" THEN spec.align ELSE "<",
+                            IF spec.fill # "" THEN spec.fill ELSE IF spec.zero THEN "0" ELSE " "))
+
+NoSpec == [fill |-> "", align |-> "", sign |-> "", zero |-> FALSE, width |-> 0, grouping |-> "", type |-> ""]
+(* format(x, spec), spec parsed into its fields; an empty spec is str(x). *)
+FormatValue(x, spec) ==
+  CASE spec = NoSpec -> StrOf(x)
+    [] IsNum(x) -> FormatInt(Num(x), spec, x.t)
+    [] x.t = "str" -> FormatText(x.v, spec)
+    [] x.t \in {"none", "list", "tuple", "dict", "set", "frozenset"} ->
+         Err("TypeError", "unsupported format string passed to " \o (IF x.t = "none" THEN "NoneType" ELSE x.t) \o ".__format__")
+    [] OTHER -> Gap("format() of " \o TypeName(x))
+
+----------------------------------------------------------------------------
+(* Built-in functions                                                      *)
+
+PyOrd(c) ==
+  IF c.t # "str" THEN Err("TypeError", "ord() expected string of length 1, but " \o TypeName(c) \o " found")
+  ELSE IF Len(c.v) # 1 THEN Err("TypeError", "ord() expected a character, but string of length " \o ToString(Len(c.v)) \o " found")
+  ELSE PyInt(OrdTab[c.v])
+
+PyChr(i) ==
+  IF ~IsNum(i) THEN Err("TypeError", "'" \o TypeName(i) \o "' object cannot be interpreted as an integer")
+  ELSE IF Num(i) < 0 \/ Num(i) >= 1114112 THEN Err("ValueError", "chr() arg not in range(0x110000)")
+  ELSE IF Num(i) < 32 \/ Num(i) > 126 THEN Gap("chr() of a character that isn't printable ASCII")
+  ELSE PyStr(CharOf(Num(i)))
+
+PyDivmod(a, b) ==
+  IF ~(IsNum(a) /\ IsNum(b)) THEN Err("TypeError", "unsupported operand type(s) for divmod(): '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  ELSE IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
+  ELSE PyTuple(<<Div(a, b), Mod(a, b)>>)
+
+RECURSIVE Power(_, _)
+Power(b, e) == IF e = 0 THEN 1 ELSE b * Power(b, e - 1)
+PyPow(a, b) ==
+  IF ~(IsNum(a) /\ IsNum(b)) THEN Err("TypeError", "unsupported operand type(s) for ** or pow(): '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
+  ELSE IF Num(b) < 0 THEN Gap("a negative power, which makes a float")
+  ELSE PyInt(Power(Num(a), Num(b)))
+
+PyRound(x) == IF IsNum(x) THEN PyInt(Num(x)) ELSE Err("TypeError", "type " \o TypeName(x) \o " doesn't define __round__ method")
+
+(* math.floor, ceil and trunc of an int are the int; floats aren't modelled. *)
+MathInt(x, name) ==
+  IF IsNum(x) THEN PyInt(Num(x))
+  ELSE Err("TypeError", "must be real number, not " \o TypeName(x))
+
+RECURSIVE Gcd(_, _)
+Gcd(a, b) == IF b = 0 THEN a ELSE Gcd(b, a % b)
+MathGcd(a, b) ==
+  IF ~IsNum(a) THEN NotInteger(a) ELSE IF ~IsNum(b) THEN NotInteger(b)
+  ELSE PyInt(Gcd(IF Num(a) < 0 THEN -Num(a) ELSE Num(a), IF Num(b) < 0 THEN -Num(b) ELSE Num(b)))
+
+(* The first exception among computed keys, as Python computes them in order; PyNone when none. *)
+FirstExc(ks) ==
+  IF \E i \in DOMAIN ks : IsExc(ks[i])
+    THEN ks[CHOOSE i \in DOMAIN ks : IsExc(ks[i]) /\ \A j \in 1..(i - 1) : ~IsExc(ks[j])]
+  ELSE PyNone
+
+RECURSIVE InsertIdx(_, _, _, _), SortIdx(_, _, _, _)
+(* Insert position j into the sorted positions s, after equal keys: a stable sort. *)
+InsertIdx(j, s, ks, rev) ==
+  IF s = <<>> THEN [s |-> <<j>>, e |-> PyNone]
+  ELSE LET l == IF rev THEN Lt(ks[Head(s)], ks[j]) ELSE Lt(ks[j], ks[Head(s)]) IN
+       IF IsExc(l) THEN [s |-> <<>>, e |-> l]
+       ELSE IF l.v THEN [s |-> <<j>> \o s, e |-> PyNone]
+       ELSE LET r == InsertIdx(j, Tail(s), ks, rev) IN
+            IF IsExc(r.e) THEN r ELSE [s |-> <<Head(s)>> \o r.s, e |-> PyNone]
+SortIdx(i, done, ks, rev) ==
+  IF i > Len(ks) THEN [s |-> done, e |-> PyNone]
+  ELSE LET r == InsertIdx(i, done, ks, rev) IN IF IsExc(r.e) THEN r ELSE SortIdx(i + 1, r.s, ks, rev)
+
+(* Items in key order, or the exception a key or a comparison raised. *)
+SortItems(items, F(_), rev) ==
+  LET ks == [i \in 1..Len(items) |-> F(items[i])]
+      bad == FirstExc(ks)
+  IN IF IsExc(bad) THEN [s |-> <<>>, e |-> bad]
+     ELSE LET r == SortIdx(1, <<>>, ks, rev) IN
+          IF IsExc(r.e) THEN r ELSE [s |-> [i \in 1..Len(items) |-> items[r.s[i]]], e |-> PyNone]
+
+PySortedBy(it, F(_), rev) ==
+  LET items == Iter(it) IN
+  IF IsExc(items) THEN items
+  ELSE IF ~IsNum(rev) THEN NotInteger(rev)
+  ELSE LET r == SortItems(items.v, F, Truthy(rev)) IN IF IsExc(r.e) THEN r.e ELSE PyList(r.s)
+
+(* list.sort: a failed comparison leaves the list in an order CPython doesn't promise. *)
+MSort(c, F(_), rev) ==
+  IF c.t # "list" THEN NoAttribute(c, "sort")
+  ELSE IF ~IsNum(rev) THEN NotInteger(rev)
+  ELSE LET ks == [i \in 1..Len(c.v) |-> F(c.v[i])] IN
+       IF IsExc(FirstExc(ks)) THEN FirstExc(ks)
+       ELSE LET r == SortIdx(1, <<>>, ks, Truthy(rev)) IN
+            IF IsExc(r.e) THEN Gap("list.sort failing partway, which leaves the list in an order Python doesn't promise")
+            ELSE MethodResult([c EXCEPT !.v = [i \in 1..Len(c.v) |-> c.v[r.s[i]]]], PyNone)
+
+Reverse(s) == [i \in 1..Len(s) |-> s[Len(s) - i + 1]]
+MReverse(c) == IF c.t = "list" THEN MethodResult([c EXCEPT !.v = Reverse(@)], PyNone) ELSE NoAttribute(c, "reverse")
+
+RECURSIVE ExtremeKeyed(_, _, _, _, _)
+(* min (isMax FALSE) or max by key over items i..; ties keep the first, as CPython compares strictly. *)
+ExtremeKeyed(items, ks, i, best, isMax) ==
+  IF i > Len(items) THEN items[best]
+  ELSE IF IsExc(ks[i]) THEN ks[i]
+  ELSE LET l == Order(IF isMax THEN ">" ELSE "<", ks[i], ks[best]) IN
+       IF IsExc(l) THEN l ELSE ExtremeKeyed(items, ks, i + 1, IF l.v THEN i ELSE best, isMax)
+
+PyExtremeOf(it, F(_), isMax, name, default) ==
+  LET items == Iter(it) IN
+  IF IsExc(items) THEN items
+  ELSE IF items.v = <<>>
+    THEN IF Given(default) THEN default ELSE Err("ValueError", name \o "() iterable argument is empty")
+  ELSE LET ks == [i \in 1..Len(items.v) |-> F(items.v[i])] IN
+       IF IsExc(ks[1]) THEN ks[1] ELSE ExtremeKeyed(items.v, ks, 2, 1, isMax)
+
+----------------------------------------------------------------------------
+(* Iterators, consumed where they are made                                 *)
+
+PyEnumerate(it, start) ==
+  LET items == Iter(it) IN
+  IF IsExc(items) THEN items
+  ELSE IF ~IsNum(start) THEN NotInteger(start)
+  ELSE PyTuple([i \in 1..Len(items.v) |-> PyTuple(<<PyInt(Num(start) + i - 1), items.v[i]>>)])
+
+(* zip over a sequence of iterables; strict raises when their lengths differ, naming the first that does. *)
+PyZip(its, strict) ==
+  LET all == [i \in 1..Len(its) |-> Iter(its[i])] IN
+  IF \E i \in 1..Len(its) : IsExc(all[i]) THEN FirstExc(all)
+  ELSE IF Len(its) = 0 THEN PyTuple(<<>>)
+  ELSE LET n == SetMin({Len(all[i].v) : i \in 1..Len(its)}) IN
+       IF strict /\ \E i \in 1..Len(its) : Len(all[i].v) # n
+         THEN Gap("zip(strict=True) of iterables of different lengths")
+       ELSE PyTuple([j \in 1..n |-> PyTuple([i \in 1..Len(its) |-> all[i].v[j]])])
+
+PyReversed(x) ==
+  CASE x.t \in {"list", "tuple", "range", "str", "dict", "dict_keys", "dict_values", "dict_items"} ->
+         LET items == Iter(x) IN PyTuple(Reverse(items.v))
+    [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not reversible")
+
+(* dict(x): from a dict, or from an iterable of pairs. *)
+RECURSIVE DictPairs(_, _, _)
+DictPairs(d, items, i) ==
+  IF i > Len(items) THEN d
+  ELSE LET p == Iter(items[i]) IN
+       IF IsExc(p) THEN Err("TypeError", "cannot convert dictionary update sequence element #" \o ToString(i - 1) \o " to a sequence")
+       ELSE IF Len(p.v) # 2 THEN Err("ValueError", "dictionary update sequence element #" \o ToString(i - 1) \o " has length " \o ToString(Len(p.v)) \o "; 2 is required")
+       ELSE LET n == SetItem(d, p.v[1], p.v[2]) IN IF IsExc(n) THEN n ELSE DictPairs(n, items, i + 1)
+
+DictFrom(x) ==
+  IF x.t = "dict" THEN x
+  ELSE LET items == Iter(x) IN IF IsExc(items) THEN items ELSE DictPairs(PyDict(<<>>, <<>>), items.v, 1)
+DictSet(d, k, v) == IF IsExc(d) THEN d ELSE SetItem(d, k, v)
+
+----------------------------------------------------------------------------
+(* json.dumps, for the values a model holds: every str is printable ASCII, *)
+(* so ensure_ascii escapes only the quote and the backslash.               *)
+
+RECURSIVE JsonEscape(_)
+JsonEscape(s) ==
+  IF s = "" THEN ""
+  ELSE (IF Ch(s, 1) = "\"" THEN "\\\"" ELSE IF Ch(s, 1) = "\\" THEN "\\\\" ELSE Ch(s, 1)) \o JsonEscape(Rest(s))
+
+JsonKey(k) ==
+  CASE k.t = "str" -> [e |-> PyNone, s |-> "\"" \o JsonEscape(k.v) \o "\""]
+    [] k.t = "int" -> [e |-> PyNone, s |-> "\"" \o ToString(k.v) \o "\""]
+    [] k.t = "bool" -> [e |-> PyNone, s |-> IF k.v THEN "\"true\"" ELSE "\"false\""]
+    [] k.t = "none" -> [e |-> PyNone, s |-> "\"null\""]
+    [] OTHER -> [e |-> Err("TypeError", "keys must be str, int, float, bool or None, not " \o TypeName(k)), s |-> ""]
+
+RECURSIVE Json(_, _, _), JsonItems(_, _, _, _), JsonPairs(_, _, _, _, _)
+(* x as JSON: [e |-> the exception or PyNone, s |-> the text]; sep is [item, key, sort]. *)
+Json(x, sep, depth) ==
+  CASE x.t = "none" -> [e |-> PyNone, s |-> "null"]
+    [] x.t = "bool" -> [e |-> PyNone, s |-> IF x.v THEN "true" ELSE "false"]
+    [] x.t = "int" -> [e |-> PyNone, s |-> ToString(x.v)]
+    [] x.t = "str" -> [e |-> PyNone, s |-> "\"" \o JsonEscape(x.v) \o "\""]
+    [] x.t \in {"list", "tuple"} ->
+         LET r == JsonItems(x.v, 1, sep, depth) IN IF IsExc(r.e) THEN r ELSE [e |-> PyNone, s |-> "[" \o r.s \o "]"]
+    [] x.t = "dict" ->
+         LET order == IF sep.sort THEN SortIdx(1, <<>>, x.k, FALSE) ELSE [e |-> PyNone, s |-> [i \in 1..Len(x.k) |-> i]] IN
+         IF IsExc(order.e) THEN [e |-> order.e, s |-> ""]
+         ELSE LET r == JsonPairs(x, order.s, 1, sep, depth) IN IF IsExc(r.e) THEN r ELSE [e |-> PyNone, s |-> "{" \o r.s \o "}"]
+    [] OTHER -> [e |-> Err("TypeError", "Object of type " \o TypeName(x) \o " is not JSON serializable"), s |-> ""]
+JsonItems(items, i, sep, depth) ==
+  IF i > Len(items) THEN [e |-> PyNone, s |-> ""]
+  ELSE LET head == Json(items[i], sep, depth + 1) IN
+       IF IsExc(head.e) THEN head
+       ELSE LET rest == JsonItems(items, i + 1, sep, depth) IN
+            IF IsExc(rest.e) THEN rest ELSE [e |-> PyNone, s |-> head.s \o (IF i < Len(items) THEN sep.item ELSE "") \o rest.s]
+JsonPairs(d, order, i, sep, depth) ==
+  IF i > Len(order) THEN [e |-> PyNone, s |-> ""]
+  ELSE LET key == JsonKey(d.k[order[i]]) IN
+       IF IsExc(key.e) THEN key
+       ELSE LET value == Json(d.v[order[i]], sep, depth + 1) IN
+            IF IsExc(value.e) THEN value
+            ELSE LET rest == JsonPairs(d, order, i + 1, sep, depth) IN
+                 IF IsExc(rest.e) THEN rest
+                 ELSE [e |-> PyNone, s |-> key.s \o sep.key \o value.s \o (IF i < Len(order) THEN sep.item ELSE "") \o rest.s]
+
+JsonDumps(x, sortKeys, separators) ==
+  LET seps == IF separators.t = "none" THEN <<PyStr(", "), PyStr(": ")>> ELSE separators.v IN
+  IF separators.t \notin {"none", "tuple", "list"} \/ Len(seps) # 2 \/ seps[1].t # "str" \/ seps[2].t # "str"
+    THEN Gap("json.dumps with these separators")
+  ELSE LET r == Json(x, [item |-> seps[1].v, key |-> seps[2].v, sort |-> Truthy(sortKeys)], 0) IN
+       IF IsExc(r.e) THEN r.e ELSE PyStr(r.s)
 
 ----------------------------------------------------------------------------
 (* Bitwise operators on ints, as two's complement                          *)

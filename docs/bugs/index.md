@@ -1,5 +1,10 @@
 # Bugs
 
+- [tinycss2](tinycss2-chromatic-adaptation.md): tinycss2 converts xyz-d65 and Oklab colors to Lab without D65-to-D50 chromatic adaptation.
+- [tinycss2](tinycss2-color-schemes-dark.md): tinycss2.parse_color ignores a string color scheme other than normal.
+- [tinycss2](tinycss2-lightness-clamping.md): tinycss2 does not clamp Lab/Oklab lightness or Oklch chroma at parse time.
+- [tinycss2](tinycss2-hsl-negative-saturation.md): tinycss2 leaves negative hsl() saturation unclamped.
+- [tinycss2](tinycss2-rgb-clamping.md): tinycss2 does not clamp out-of-range rgb() components at parse time.
 - [tinycss2](tinycss2-device-cmyk-none.md): tinycss2 crashes on valid device-cmyk() colors containing none.
 - [tinycss2](tinycss2-light-dark-comma.md): tinycss2 accepts light-dark() colors missing the required comma.
 - [tinycss2](tinycss2-empty-color-function.md): tinycss2.parse_color crashes on an empty color() function.

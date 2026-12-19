@@ -157,15 +157,19 @@ def explain(model: Model) -> dict[str, str | None]:
     reasons: dict[str, str | None] = {}
     classes: Classes | None = None
     for name in [action.name for action in model.actions] + [prop.name for prop in model.properties]:
+        translator = None
         try:
             translator = _Translator(model, classes)
             classes = translator.classes
             translator._compile_functions([name])
         except TranslationError as error:
-            reasons[name] = str(error)
+            # A grafted library name reads as the code names it.
+            reasons[name] = translator.grafter.plain(str(error)) if translator else str(error)
         else:
             # Translated, but a call it certainly makes stops at run time: not checkable end to end.
-            reasons[name] = translator.run_time_stops[0] if translator.run_time_stops else None
+            reasons[name] = (
+                translator.grafter.plain(translator.run_time_stops[0]) if translator.run_time_stops else None
+            )
     return reasons
 
 

@@ -192,6 +192,7 @@ class Grafter:
                 sub.id = self.graft_class(value)  # type: ignore[arg-type]
                 continue
             alias = PREFIX + SAFE.sub("_", f"{module}.{sub.id}")
+            self.origins[alias] = f"{module}.{sub.id}"
             setattr(self.module, alias, value)
             sub.id = alias
         return ""

@@ -212,6 +212,28 @@ def test_a_library_class_that_subclasses_a_builtin_value_type_is_refused(
     assert "Table subclasses dict, which tla-py doesn't translate" in (explain(load_model(path))["count"] or "")
 
 
+def test_explain_names_library_code_as_the_library_names_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression: a reason quoted tla-py's grafted names (__tlapy_noisy_warnings.warn), not the library's."""
+    (tmp_path / "noisy.py").write_text("import warnings\n\n\ndef shout(x):\n    warnings.warn(x)\n    return x\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from noisy import shout
+
+        said = ""
+
+
+        def say() -> None:
+            global said
+            said = shout("a")
+        """,
+    )
+    reason = explain(load_model(path))["say"] or ""
+    assert "the call to noisy.warnings.warn" in reason
+    assert "__tlapy" not in reason
+
+
 @pytest.mark.parametrize(
     ("call", "reason"),
     [

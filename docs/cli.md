@@ -29,6 +29,7 @@ With more than one file, tla-py prints `Checking <file>` before each one (`Check
 | `--max-faults N` | Injected I/O failures per behaviour (default 1; 0 turns faults off) |
 | `--max-clock-steps N` | Times logical time may jump forward, to a key's expiry or a timeout (default 1) |
 | `--replay SCHEDULE` | Run one printed schedule against the real code, then stop |
+| `--every-order` | Let a framework's own tasks run in any order too, not only in asyncio's first-in, first-out order (a much larger search) |
 | `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
 | `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |
 | `--engine tlc\|python` | `tlc` translates to TLA+ and checks with TLC (default); `python` runs the Python directly |

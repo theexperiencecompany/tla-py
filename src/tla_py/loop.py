@@ -37,12 +37,20 @@ class CheckedLoop(asyncio.BaseEventLoop):
         self.stream_name: Callable[[asyncio.Task | None], str] = _callbacks_stream
         # Every async generator the code started, held so the collector never finalizes one at a random moment.
         self.async_generators: list[types.AsyncGeneratorType] = []
+        self.created = 0
 
     def time(self) -> float:
         return clock.now()
 
+    def task(self, coro: object, **options: object) -> asyncio.Task:
+        """A task whose hash is the order it was created in, so a set of tasks iterates the same on every replay."""
+        task = CheckedTask(coro, loop=self, **options)  # type: ignore[arg-type]
+        task.order = self.created
+        self.created += 1
+        return task
+
     def _create_task(self, loop: asyncio.AbstractEventLoop, coro: object, **options: object) -> asyncio.Task:
-        task = asyncio.Task(coro, loop=loop, **options)  # type: ignore[arg-type]
+        task = self.task(coro, **options)
         if self.on_task_created is not None:
             self.on_task_created(task)
         return task
@@ -62,6 +70,7 @@ class CheckedLoop(asyncio.BaseEventLoop):
                 close_async_generator(self.async_generators.pop())
         self._ready.clear()  # type: ignore[attr-defined]
         self._scheduled.clear()  # type: ignore[attr-defined]
+        self.created = 0
         self.callback_errors.clear()
 
     # --------------------------------------------------------------- running
@@ -176,6 +185,19 @@ class CheckedLoop(asyncio.BaseEventLoop):
         with self.running():
             SLEEP_CALLBACK(future, result)
         return True
+
+
+class CheckedTask(asyncio.Task):  # type: ignore[misc]
+    """An asyncio task hashed by its creation order instead of its address.
+
+    asyncio.wait returns a set of tasks, and code iterates it; with address hashes its order changes on every
+    replay. Equality stays identity, as for any task.
+    """
+
+    order: int = 0
+
+    def __hash__(self) -> int:
+        return self.order
 
 
 def close_async_generator(generator: types.AsyncGeneratorType) -> None:

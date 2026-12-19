@@ -290,7 +290,7 @@ class ClockDate(_REAL_DATE, metaclass=_ClockClass):  # type: ignore[misc]
 def _refuse_thread(what: str) -> None:
     error = ThreadStartError(
         f"{_call_site()} starts a thread ({what}); tla-py doesn't interleave threads yet, so it can't check this "
-        "step. Run the work on asyncio instead, or declare the call that starts it with tla_py.environment(...)"
+        "step. Check the framework's async path instead (an async def in place of a sync callback)"
     )
     streams.refused = error
     raise error

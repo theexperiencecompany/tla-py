@@ -161,7 +161,11 @@ State 7: <fan_out() resumes [task 1]>     count = 1, finished = True
 Replay it: tla-py fan_out.py --replay 'init 0; start fan_out 0; resume 3; resume 4; resume 3; resume 4; resume 1'
 ```
 
-Tasks your actions start are numbered after the ones tla-py starts (`--max-tasks`), in the order they were created. The same works for:
+Tasks your actions start are numbered after the ones tla-py starts (`--max-tasks`), in the order they were created.
+
+Which orders does tla-py try? Your own code (the files next to your model) can run in any order, at every `await`. A framework's own tasks keep the order asyncio gives them: asyncio runs ready tasks first in, first out, so one framework task never overtakes another unless something outside it changes the timing. Those outside things are all choices: which I/O call is answered first, when a timeout fires, when a request arrives, and what your code does in between. This is what keeps a whole framework run checkable: an openai-agents `Runner.run` starts about 60 small tasks, and trying every order of all of them would never finish. Add `--every-order` to try every order of the framework's tasks too.
+
+The same works for:
 
 - `asyncio.gather`, `asyncio.TaskGroup`, `create_task`, `ensure_future`, and anyio task groups on the asyncio backend
 - waiting on an `asyncio.Queue`, `Event`, `Semaphore`, `Condition` or `Lock`
@@ -245,6 +249,7 @@ Many frameworks have an async path that stays on one thread. For LangGraph, call
 ### Good to know
 
 - Real code is checked by running it, not by translating it to TLA+. tla-py picks this for you.
-- Checking a whole framework run is slower than checking a small model: expect tens of states per second, not thousands. Keep the run small (two or three tool calls), and turn off failures you don't need with `--max-faults 0`.
+- Checking a whole framework run is slower than checking a small model: expect tens of states per second, not thousands, because every state is reached by running the framework again from the start. Keep the run small (a few tool calls), and turn off failures you don't need with `--max-faults 0`. A long search prints its progress every minute.
+- tla-py only sees the state it can reach from your model and its tasks. A cache or counter a library keeps at module level is invisible to it; declare it with `tla.state(...)` if your rules depend on it.
 - A task cancelled before it ever ran never starts its body, exactly as in asyncio.
 - Not supported yet: threads (see above), and awaiting something that isn't an asyncio future. tla-py stops and names the line.

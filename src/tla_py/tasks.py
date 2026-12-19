@@ -23,6 +23,7 @@ import inspect
 import os
 import sys
 import sysconfig
+import time
 import types
 import warnings
 from collections import deque
@@ -281,8 +282,11 @@ class Run:
         max_clock_steps: int = 1,
         crashes: bool = False,
         expected: tuple[type[BaseException], ...] = (),
+        every_order: bool = False,
     ) -> None:
         self.model = model
+        self.every_order = every_order
+        self.own_code = str(_package_root(model.path))
         self.loop = loop
         self.max_tasks = max_tasks
         self.tasks: list[_Task | None] = [None] * max_tasks
@@ -396,11 +400,12 @@ class Run:
                 elif free is not None:
                     label = task_label(action.label(arguments), free + 1, is_resume=False)
                     transitions.append((Start(action, arguments), label, action.name))
+        library_turn = None if self.every_order else self._next_library_task()
         for task in self.live():
             pending = self._pending(task)
             if pending is not None and not pending.is_settled:
                 transitions.append((Settle(task.number), settle_label(task.number), task.action.name))
-            if self._is_runnable(task):
+            if self._is_runnable(task) and (library_turn is None or self._may_run_now(task, library_turn)):
                 transitions.append((Resume(task.number), self.label(Resume(task.number)), task.action.name))
         if self.environment is not None and self.clock_steps_left > 0:
             deadline = self.environment.next_deadline()
@@ -410,6 +415,32 @@ class Run:
             for index, timer in enumerate(self.loop.due_timers()):
                 transitions.append((Fire(index), self._timer_label(timer), self._timer_action(timer)))
         return transitions
+
+    def _next_library_task(self) -> _Task | None:
+        """The ready task running only library code that asyncio would run first: the first one it scheduled.
+
+        asyncio runs ready tasks first in, first out, so a framework's own tasks never overtake each other;
+        only what is outside it (an I/O answer, a timer, a request, the model's own code) changes the order.
+        """
+        position = {id(handle): index for index, handle in enumerate(self.loop._ready)}  # type: ignore[attr-defined]
+        ready = [
+            (position[id(handle)], task)
+            for task in self.live()
+            if not self._runs_own_code(task) and (handle := self.loop.ready_handle(task.task)) is not None
+        ]
+        return min(ready, key=lambda item: item[0])[1] if ready else None
+
+    def _may_run_now(self, task: _Task, library_turn: _Task) -> bool:
+        """Own code runs in any order; a library task runs when it is asyncio's turn, or ends a sleep."""
+        if task is library_turn or self._runs_own_code(task):
+            return True
+        return self.loop.ready_handle(task.task) is None
+
+    def _runs_own_code(self, task: _Task) -> bool:
+        frames = self._frames(task) or [task.coroutine]
+        return any(
+            (code := _code_of(frame)) is not None and _is_own_code(code.co_filename, self.own_code) for frame in frames
+        )
 
     def label(self, transition: Transition) -> str:
         """The label a trace shows for a transition from this configuration."""
@@ -499,7 +530,7 @@ class Run:
                 ordinal = self.runs.get(action.name, 0)
                 self.runs[action.name] = ordinal + 1
                 with self.loop.running():
-                    started = asyncio.Task(coroutine, loop=self.loop)
+                    started = self.loop.task(coroutine)
                 task = _Task(started, slot + 1, f"{action.name}#{ordinal}", action, copy.deepcopy(arguments))
                 self.tasks[slot] = task
                 self._by_task[id(started)] = task
@@ -867,7 +898,7 @@ class Run:
                 owners[id(found)] = f"module state {name}"
         if not owners:
             return
-        own_code = str(_package_root(self.model.path))
+        own_code = self.own_code
         for task in self.live():
             for frame in self._frames(task):
                 code = _code_of(frame)
@@ -892,6 +923,8 @@ class Run:
 
 
 TICK_NAME = "<clock>"
+# How often a long search says how far it got, as TLC does.
+PROGRESS_SECONDS = 60
 MAX_CLOSE_ATTEMPTS = 1_000
 CRASH = "crash"
 UNRETRIEVED = "unretrieved"
@@ -1134,6 +1167,7 @@ class _Search:
     max_clock_steps: int = 1
     crashes: bool = False
     expected: tuple[type[BaseException], ...] = ()
+    every_order: bool = False
     seen: dict[object, _Node] = field(default_factory=dict)
     queue: deque[object] = field(default_factory=deque)
     stepped: set[str] = field(default_factory=set)
@@ -1158,6 +1192,7 @@ class _Search:
             max_clock_steps=self.max_clock_steps,
             crashes=self.crashes,
             expected=self.expected,
+            every_order=self.every_order,
         )
 
     def fresh(self, node: _Node, key: object) -> Run:
@@ -1244,6 +1279,7 @@ def check_async(
     max_clock_steps: int = 1,
     crashes: bool = False,
     expected: tuple[type[BaseException], ...] = (),
+    every_order: bool = False,
 ) -> Result:
     """Start every async action with every argument list, and resume every task, from every reachable state."""
     environment = environment_of(model.module)
@@ -1255,7 +1291,17 @@ def check_async(
             # A discarded replay drops coroutines the code made to await later; that is no warning about the code.
             warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
             return _search(
-                _Search(model, loop, max_tasks, is_strict_throws, max_faults, max_clock_steps, crashes, expected),
+                _Search(
+                    model,
+                    loop,
+                    max_tasks,
+                    is_strict_throws,
+                    max_faults,
+                    max_clock_steps,
+                    crashes,
+                    expected,
+                    every_order,
+                ),
                 should_check_deadlock=should_check_deadlock,
                 max_states=max_states,
             )
@@ -1307,7 +1353,17 @@ def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) ->
         finally:
             run.close()
 
+    started = time.monotonic()
+    reported = started
     while search.queue:
+        if time.monotonic() - reported >= PROGRESS_SECONDS:
+            reported = time.monotonic()
+            print(
+                f"Progress ({reported - started:.0f}s): {search.generated:,} states generated, {len(search.seen):,} "
+                f"distinct, {len(search.queue):,} on queue, depth {search.seen[search.queue[0]].depth}.",
+                file=sys.stderr,
+                flush=True,
+            )
         key = search.queue.popleft()
         node = search.seen[key]
         run = search.fresh(node, key)

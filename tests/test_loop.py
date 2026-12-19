@@ -194,3 +194,50 @@ def test_awaiting_something_asyncio_cannot_wait_on_is_refused(tmp_path: Path):
     )
     with pytest.raises(UnschedulableAwaitError, match="no asyncio future"):
         check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+
+
+LIBRARY = """import asyncio
+
+finished = []
+
+
+async def _worker(index: int) -> None:
+    await asyncio.sleep(0)
+    finished.append(index)
+
+
+async def fan_out() -> None:
+    await asyncio.gather(_worker(0), _worker(1))
+"""
+OWN_MODEL = """import tla_py as tla
+import fanlib
+
+tla.state(fanlib.finished, name="finished")
+order: list[int] = []
+
+
+@tla.max_calls(1)
+async def run() -> None:
+    global order
+    await fanlib.fan_out()
+    order = list(fanlib.finished)
+
+
+def in_asyncio_order() -> bool:
+    return order in ([], [0, 1])
+"""
+
+
+def test_library_tasks_keep_asyncio_order_unless_every_order_is_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A framework's own tasks run first in, first out, as asyncio runs them; --every-order explores the rest."""
+    library, model = tmp_path / "library", tmp_path / "model"
+    library.mkdir()
+    model.mkdir()
+    (library / "fanlib.py").write_text(LIBRARY)
+    (model / "fan_model.py").write_text(OWN_MODEL)
+    monkeypatch.syspath_prepend(str(library))
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1_000}
+    assert check(load_model(model / "fan_model.py"), **settings).outcome is Outcome.PASSED
+    every = check(load_model(model / "fan_model.py"), **settings, every_order=True)
+    assert every.outcome is Outcome.INVARIANT
+    assert every.trace[-1].state["order"] == [1, 0]

@@ -26,6 +26,7 @@ def replay(
     is_strict_throws: bool = False,
     crashes: bool = False,
     expected: tuple[type[BaseException], ...] = (),
+    every_order: bool = False,
 ) -> Result:
     """Run a schedule; the result's trace is every step it took, up to the first one that breaks a rule."""
     initial, transitions = parse_schedule(model, schedule)
@@ -41,6 +42,7 @@ def replay(
         max_clock_steps=max_clock_steps,
         crashes=crashes,
         expected=expected,
+        every_order=every_order,
     )
     try:
         run.reset(initial)

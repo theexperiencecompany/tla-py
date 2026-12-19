@@ -4,8 +4,8 @@ import argparse
 import builtins
 import importlib
 import shlex
-import warnings
 import time
+import warnings
 from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
@@ -94,6 +94,8 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         "max_tasks": options.max_tasks,
     }
     real_code: dict[str, object] = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
+    if options.every_order:
+        real_code["every_order"] = True
     if options.crashes:
         try:
             expected = tuple(_exception_class(name, model) for name in options.expect)

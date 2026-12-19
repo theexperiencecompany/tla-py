@@ -21,3 +21,8 @@ def alpha_is_one_or_four() -> bool:
 
 def shorter_after_taking() -> bool:
     return len(taken) <= 5
+
+
+def every_taken_in_range() -> bool:
+    """Regression: a chained comparison in a generator crashed the translator (its placeholder had no line)."""
+    return all(0 <= item <= 4 for item in taken)

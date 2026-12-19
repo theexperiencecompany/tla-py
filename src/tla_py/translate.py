@@ -1797,7 +1797,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
         env: str,
         renames: dict[str, str],
     ) -> str:
-        placeholder = ast.Name(id="__tla_py_left__")
+        placeholder = ast.copy_location(ast.Name(id="__tla_py_left__", ctx=ast.Load()), comparators[0])
         inner = self._compare(placeholder, ops, comparators, function, env, {**renames, "__tla_py_left__": "__left__"})
         return inner.replace(f"{env}.__left__", left_name)
 

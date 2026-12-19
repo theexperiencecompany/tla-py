@@ -163,6 +163,9 @@ class LibraryCalls:
             raise TranslationError(f"tla-py can't translate the call to {ast.unparse(func)} (line {node.lineno})")
         if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
             return self._str_format(func.value.value, node, function, env, renames)
+        if func.attr == "format" and isinstance(owner, str):
+            # A module-level template nothing reassigns: its fields are known before the model runs.
+            return self._str_format(owner, node, function, env, renames)
         callee = READ_METHODS.get(func.attr)
         if func.attr == "replace" and node.keywords and not node.args:
             callee = DATETIME_REPLACE

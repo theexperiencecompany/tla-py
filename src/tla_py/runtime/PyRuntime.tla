@@ -32,6 +32,40 @@ TypeName(x) == IF x.t = "none" THEN "NoneType" ELSE x.t
 IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 
+----------------------------------------------------------------------------
+(* Strings. Every str a model holds is printable ASCII: literals must be,   *)
+(* and no operation makes another character, so these tables are exact.   *)
+
+Ascii == " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+Ch(s, i) == SubSeq(s, i, i)
+Rest(s) == SubSeq(s, 2, Len(s))
+(* ord(c) for each printable character. *)
+OrdTab == [c \in {Ch(Ascii, i) : i \in 1..95} |-> 31 + CHOOSE i \in 1..95 : Ch(Ascii, i) = c]
+CharOf(n) == Ch(Ascii, n - 31)
+
+RECURSIVE StrLt(_, _)
+StrLt(a, b) ==
+  IF a = "" THEN b # "" ELSE IF b = "" THEN FALSE
+  ELSE IF Ch(a, 1) = Ch(b, 1) THEN StrLt(Rest(a), Rest(b)) ELSE OrdTab[Ch(a, 1)] < OrdTab[Ch(b, 1)]
+
+(* Is sub at 1-based position i of s? *)
+At(s, sub, i) == SubSeq(s, i, i + Len(sub) - 1) = sub
+(* The 0-based positions where sub starts inside s[start:end], Python's indices already adjusted. *)
+Hits(s, sub, start, end) == {i \in start..(end - Len(sub)) : At(s, sub, i + 1)}
+SetMin(S) == CHOOSE i \in S : \A j \in S : i <= j
+SetMax(S) == CHOOSE i \in S : \A j \in S : i >= j
+(* str.find over the whole of s: a 1-based position, or 0. *)
+Find(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMin(h) + 1
+RFind(s, sub) == LET h == Hits(s, sub, 0, Len(s)) IN IF h = {} THEN 0 ELSE SetMax(h) + 1
+
+RECURSIVE EscapeStr(_, _)
+(* repr's escaping of a printable ASCII string quoted with q. *)
+EscapeStr(s, q) ==
+  IF s = "" THEN ""
+  ELSE (IF Ch(s, 1) = "\\" THEN "\\\\" ELSE IF Ch(s, 1) = q THEN "\\" \o q ELSE Ch(s, 1)) \o EscapeStr(Rest(s), q)
+StrRepr(s) ==
+  IF Find(s, "'") > 0 /\ Find(s, "\"") = 0 THEN "\"" \o EscapeStr(s, "\"") \o "\"" ELSE "'" \o EscapeStr(s, "'") \o "'"
+
 RECURSIVE Join(_)
 Join(s) == IF s = <<>> THEN "" ELSE IF Len(s) = 1 THEN Head(s) ELSE Head(s) \o ", " \o Join(Tail(s))
 
@@ -40,7 +74,7 @@ Repr(x) ==
   CASE x.t = "int" -> ToString(x.v)
     [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
     [] x.t = "none" -> "None"
-    [] x.t = "str" -> "'" \o x.v \o "'"
+    [] x.t = "str" -> StrRepr(x.v)
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
     [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
@@ -184,7 +218,7 @@ SeqLt(s, u) ==
 Lt(a, b) ==
   IF IsNum(a) /\ IsNum(b) THEN PyBool(Num(a) < Num(b))
   ELSE IF a.t = b.t /\ a.t \in {"list", "tuple"} THEN SeqLt(a.v, b.v)
-  ELSE IF a.t = "str" /\ b.t = "str" THEN Gap("ordering strings")
+  ELSE IF a.t = "str" /\ b.t = "str" THEN PyBool(StrLt(a.v, b.v))
   ELSE IF IsSet(a) /\ IsSet(b) THEN Gap("ordering sets")
   ELSE CompareTypeError("<", a, b)
 
@@ -204,7 +238,7 @@ PyIn(x, c) ==
     [] c.t = "dict" -> IF Hashable(x) THEN PyBool(KeyIndex(c.k, x) > 0) ELSE Unhashable(x)
     [] IsSet(c) -> IF Hashable(x) THEN PyBool(SetHas(c.v, x)) ELSE Unhashable(x)
     [] c.t = "str" -> IF x.t # "str" THEN Err("TypeError", "'in <string>' requires string as left operand, not " \o TypeName(x))
-                      ELSE IF x.v = c.v \/ x.v = "" THEN PyBool(TRUE) ELSE Gap("substring search")
+                      ELSE PyBool(Find(c.v, x.v) > 0)
     [] OTHER -> Err("TypeError", "argument of type '" \o TypeName(c) \o "' is not iterable")
 
 PyNotIn(x, c) == LET r == PyIn(x, c) IN IF IsExc(r) THEN r ELSE PyBool(~r.v)
@@ -233,7 +267,10 @@ GetItem(c, i) ==
          IF ~IsNum(i) THEN Err("TypeError", c.t \o " indices must be integers or slices, not " \o TypeName(i))
          ELSE LET j == Position(Num(i), Len(c.v)) IN
               IF j < 0 THEN Err("IndexError", c.t \o " index out of range") ELSE c.v[j + 1]
-    [] c.t = "str" -> Gap("indexing strings")
+    [] c.t = "str" ->
+         IF ~IsNum(i) THEN Err("TypeError", "string indices must be integers, not '" \o TypeName(i) \o "'")
+         ELSE LET j == Position(Num(i), Len(c.v)) IN
+              IF j < 0 THEN Err("IndexError", "string index out of range") ELSE PyStr(Ch(c.v, j + 1))
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object is not subscriptable")
 
 SetItem(c, i, x) ==
@@ -265,7 +302,7 @@ Iter(x) ==
   CASE x.t \in SeqKinds -> PyTuple(x.v)
     [] x.t = "dict" -> PyTuple(x.k)
     [] IsSet(x) -> Gap("iterating a set, whose order is hash order")
-    [] x.t = "str" -> Gap("iterating a string")
+    [] x.t = "str" -> PyTuple([i \in 1..Len(x.v) |-> PyStr(Ch(x.v, i))])
     [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
 
 (* The n items of x for a, b = x, or the error Python raises.             *)

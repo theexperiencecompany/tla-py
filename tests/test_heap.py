@@ -343,6 +343,23 @@ def not_both() -> bool:
 """
 
 
+DICT_COPY_SHARES = """
+from typing import Literal
+
+table: dict[str, list[int]] = {"a": []}
+
+
+def add(key: Literal["a"]) -> None:
+    copy = dict(table)
+    if len(copy[key]) < 2:
+        copy[key].append(1)
+
+
+def short() -> bool:
+    return len(table["a"]) < 2
+"""
+
+
 @pytest.mark.parametrize(
     ("source", "outcome"),
     [
@@ -364,6 +381,7 @@ def not_both() -> bool:
         (HELPER_PARAMETER, Outcome.INVARIANT),
         (CHAINED, Outcome.INVARIANT),
         (ROW_BEFORE_ARGUMENT, Outcome.PASSED),
+        (DICT_COPY_SHARES, Outcome.INVARIANT),
     ],
     ids=[
         "aliased-names",
@@ -384,6 +402,7 @@ def not_both() -> bool:
         "helper-parameter",
         "chained",
         "row-before-argument",
+        "dict-copy-shares",
     ],
 )
 def test_shared_containers_agree_with_python(source: str, outcome: Outcome, tmp_path: Path):

@@ -41,7 +41,9 @@ def find_java() -> str:
 
 def tlc_command(java: str, *arguments: str) -> list[str]:
     """Run TLC from the pinned jar with these arguments."""
-    return [java, "-XX:+UseParallelGC", "-cp", str(find_jar()), "tlc2.TLC", *arguments]
+    # Modules are UTF-8 and so is what TLC prints, whatever the locale: a string past ASCII stays intact.
+    encodings = ["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"]
+    return [java, "-XX:+UseParallelGC", *encodings, "-cp", str(find_jar()), "tlc2.TLC", *arguments]
 
 
 def search_workers() -> int:
@@ -116,7 +118,9 @@ class _Run:
 
     def __init__(self, command: list[str]) -> None:
         self.started = time.monotonic()
-        self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8"
+        )
         if self.process.stdout is None:
             raise TlcLaunchError("TLC started without an output pipe")
         self.stdout = self.process.stdout

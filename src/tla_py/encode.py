@@ -7,7 +7,7 @@ import enum
 from collections.abc import Callable
 
 from tla_py.errors import TranslationError
-from tla_py.library import float_literal, string_literal, time_literal
+from tla_py.library import TLC_INT_MAX, float_literal, string_literal, time_literal
 
 DATACLASS_FACTORY = dataclasses._HAS_DEFAULT_FACTORY  # type: ignore[attr-defined]
 UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
@@ -26,6 +26,8 @@ def to_tla(value: object, refer: Callable[[object], str] | None = None) -> str:
     if isinstance(value, bool):
         return f"PyBool({'TRUE' if value else 'FALSE'})"
     if isinstance(value, int):
+        if not -TLC_INT_MAX - 1 <= value <= TLC_INT_MAX:
+            raise TranslationError(f"tla-py can't hold the int {value}: it is past TLC's 32-bit integers")
         return f"PyInt({value})"
     if isinstance(value, str):
         return f"PyStr({string_literal(value)})"

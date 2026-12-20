@@ -281,6 +281,67 @@ def test_a_library_raises_its_own_exception_class_and_stops_only_at_a_statement_
     _agrees(path, tmp_path / "tlc")
 
 
+def test_a_library_cache_filled_in_when_none_is_computed_on_each_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression: urllib.parse._unquote_impl's lazy _hextobyte table refused it as "it changes a module global"."""
+    (tmp_path / "caches.py").write_text(
+        "_TABLE = None\n\n\ndef lookup(key):\n    global _TABLE\n    if _TABLE is None:\n"
+        "        _TABLE = {c: ord(c) for c in 'abc'}\n    return _TABLE.get(key, 0)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        from caches import lookup
+
+        code = 0
+
+
+        def read(key: Literal["a", "z"]) -> None:
+            global code
+            code = lookup(key)
+
+
+        def known() -> bool:
+            return code in (0, 97)
+        """,
+    )
+    assert explain(load_model(path)) == {"read": None, "known": None}
+    _agrees(path, tmp_path / "tlc")
+
+
+def test_an_int_past_tlcs_range_stops_only_the_library_line_that_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression: ipaddress's 2**32 - 1 reached TLC, which stopped without a verdict instead of naming it."""
+    (tmp_path / "limits.py").write_text(
+        "LIMIT = 2**32 - 1\n\n\ndef clamp(x):\n    if x > 5:\n        return LIMIT\n    return x\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        from limits import clamp
+
+        value = 0
+
+
+        def set_value(x: Literal[1, 2]) -> None:
+            global value
+            value = clamp(x)
+
+
+        def small() -> bool:
+            return value < 3
+        """,
+    )
+    assert "past TLC's 32-bit integers" in (explain(load_model(path))["set_value"] or "")
+    _agrees(path, tmp_path / "tlc")
+
+
 @pytest.mark.parametrize(
     ("call", "reason"),
     [

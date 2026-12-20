@@ -206,7 +206,9 @@ def _write_module(directory: Path, source: "str | Spec", config_text: str | None
 
 def _run(command: list[str], cwd: Path, on_print: Callable[[str], None] | None) -> tuple[str, int]:
     lines = []
-    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+    with subprocess.Popen(
+        command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8"
+    ) as process:
         if process.stdout is None:
             raise TlcLaunchError("TLC started without an output pipe")
         for line in process.stdout:

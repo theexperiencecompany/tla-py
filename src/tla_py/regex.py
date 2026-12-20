@@ -15,10 +15,8 @@ import re._parser as parser
 from dataclasses import dataclass
 
 from tla_py.errors import TranslationError
-from tla_py.library import ALPHABET, string_literal
+from tla_py.library import CURRENT_ALPHABET, string_literal
 
-# Every character a model's str may hold.
-UNIVERSE = ALPHABET
 SINGLE = {constants.LITERAL, constants.NOT_LITERAL, constants.IN, constants.ANY}
 ANCHORS = {
     constants.AT_BEGINNING_STRING: "bos",
@@ -50,7 +48,13 @@ def compile_pattern(pattern: str, flags: int, line: int) -> Compiled:
     state = parsed.state
     all_flags = flags | state.flags
     nodes, nullable = _nodes(parsed.data, state, all_flags, line)
-    words = "{" + ", ".join(string_literal(c) for c in UNIVERSE if re.fullmatch(r"\w", c, all_flags & re.ASCII)) + "}"
+    words = (
+        "{"
+        + ", ".join(
+            string_literal(c) for c in CURRENT_ALPHABET.get().chars if re.fullmatch(r"\w", c, all_flags & re.ASCII)
+        )
+        + "}"
+    )
     names = dict(state.groupdict)
     name_list = " @@ ".join(f"{string_literal(name)} :> {index}" for name, index in names.items())
     record = (
@@ -131,5 +135,5 @@ def _node(opcode: object, argument: object, state: parser.State, flags: int, lin
 def _matching(data: list, state: parser.State, flags: int) -> str:
     """The set of characters a one-character node matches, by asking CPython for each one."""
     code = compiler.compile(parser.SubPattern(state, data), flags)
-    chars = [char for char in UNIVERSE if code.fullmatch(char)]
+    chars = [char for char in CURRENT_ALPHABET.get().chars if code.fullmatch(char)]
     return "{" + ", ".join(string_literal(char) for char in chars) + "}"

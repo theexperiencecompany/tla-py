@@ -2212,8 +2212,9 @@ def _texts(tree: ast.Module, library: Iterable[ast.AST], namespace: dict[str, ob
         elif isinstance(value, list | tuple | set | frozenset):
             stack.extend(value)
         elif isinstance(value, type) and value.__module__ != "builtins":
-            stack.extend(item for item in vars(value).values() if not callable(item))
-        elif is_instance(value):
+            # A class's data: its plain constants (a Pydantic class's attributes are machinery, not data).
+            stack.extend(item for item in vars(value).values() if isinstance(item, str | bytes | tuple | frozenset))
+        elif is_instance(value) and not hasattr(type(value), "model_fields"):
             stack.extend(instance_fields(value).values())
 
 

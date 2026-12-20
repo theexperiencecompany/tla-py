@@ -1,4 +1,5 @@
 ---
+category: crash
 library: markupsafe
 version: 3.0.4
 stars: 705

@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: cpython
 version: 3.15.2
 stars: 76870

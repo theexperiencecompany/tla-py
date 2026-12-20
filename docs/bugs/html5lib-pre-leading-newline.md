@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: html5lib
 version: 1.1
 stars: 1223

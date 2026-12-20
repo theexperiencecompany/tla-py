@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: rfc3986
 version: 2.0.0
 stars: 190

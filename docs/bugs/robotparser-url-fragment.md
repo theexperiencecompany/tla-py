@@ -18,7 +18,7 @@ issue: python/cpython#164088
 
 <span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164088](https://github.com/python/cpython/issues/164088) <span class="gh-muted">· open</span>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python/cpython#164097](https://github.com/python/cpython/pull/164097) <span class="gh-muted">· open · by</span> [@devashish10079](https://github.com/devashish10079) <span class="gh-muted">·</span> <span class="fix-add">+13</span> <span class="fix-del">−1</span>
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python/cpython#164097](https://github.com/python/cpython/pull/164097) <span class="gh-muted">· open · by</span> [@devashish10079](https://github.com/devashish10079) <span class="gh-muted">·</span> <span class="fix-add">+19</span> <span class="fix-del">−4</span>
 
 </div>
 
@@ -26,7 +26,7 @@ issue: python/cpython#164088
 
     ```diff
     diff --git a/Lib/test/test_robotparser.py b/Lib/test/test_robotparser.py
-    index 504180a282da370..e212842889d6c5e 100644
+    index 504180a282da370..7ab26ac1b32722b 100644
     --- a/Lib/test/test_robotparser.py
     +++ b/Lib/test/test_robotparser.py
     @@ -511,6 +511,15 @@ class DisallowQueryStringTest(BaseRobotTest, unittest.TestCase):
@@ -34,7 +34,7 @@ issue: python/cpython#164088
      
      
     +class URLFragmentTest(BaseRobotTest, unittest.TestCase):
-    +    robots_txt = """\\
+    +    robots_txt = """\
     +User-agent: *
     +Disallow: /*private
     +"""
@@ -45,8 +45,38 @@ issue: python/cpython#164088
      class PercentEncodingTest(BaseRobotTest, unittest.TestCase):
          robots_txt = """\
      User-agent: *
+    @@ -545,7 +554,7 @@ class PercentEncodingTest(BaseRobotTest, unittest.TestCase):
+             '/u2/%F0', '/u2/%f0',
+             '/u3/%F0', '/u3/%f0',
+             '/p1%2525xy', '/p2%f0', '/p3%2525xy', '/p4%xy', '/p4%25xy',
+    -        '/question?q=v',
+    +        '/question?q=v', '/hash#f',
+             '/dollar', '/asterisk',
+             '/query/eq?q=v',
+             '/query/amp?q=v&a',
+    @@ -567,7 +576,7 @@ class PercentEncodingTest(BaseRobotTest, unittest.TestCase):
+             '/john%20doe', '/john doe',
+             '/trailingspace%20', '/trailingspace ',
+             '/question%3Fq=v',
+    -        '/hash#f', '/hash%23f',
+    +        '/hash%23f',
+             '/dollar$', '/dollar%24',
+             '/asterisk*', '/asterisk%2A',
+             '/sub/dir', '/sub%2Fdir',
+    @@ -582,7 +591,10 @@ class PercentEncodingTest(BaseRobotTest, unittest.TestCase):
+             robots_txt += f'Disallow: /raw{c}\nDisallow: /pc%{ord(c):02X}\n'
+             bad.append(f'/raw{c}')
+             bad.append(f'/raw%{ord(c):02X}')
+    -        bad.append(f'/pc{c}')
+    +        if c == '#':
+    +            good.append(f'/pc{c}')
+    +        else:
+    +            bad.append(f'/pc{c}')
+             bad.append(f'/pc%{ord(c):02X}')
+     
+     
     diff --git a/Lib/urllib/robotparser.py b/Lib/urllib/robotparser.py
-    index d50cb70e03813ea..c4071dabfc227b2 100644
+    index d50cb70e03813ea..6194fe6815dbb89 100644
     --- a/Lib/urllib/robotparser.py
     +++ b/Lib/urllib/robotparser.py
     @@ -217,7 +217,9 @@ def can_fetch(self, useragent, url):
@@ -55,7 +85,7 @@ issue: python/cpython#164088
              parsed_url = urllib.parse._urlsplit(url, '')
     -        url = urllib.parse._urlunsplit(None, None, *parsed_url[2:])
     +        url = urllib.parse._urlunsplit(
-    +            None, None, parsed_url.path, parsed_url.query, None
+    +            None, None, parsed_url[2], parsed_url[3], None
     +        )
              url = normalize_uri(url)
              if not url:

@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: hyperlink
 version: 21.0.0
 stars: 298

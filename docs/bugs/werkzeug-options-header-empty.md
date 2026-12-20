@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: werkzeug
 version: 3.1.9
 stars: 6892

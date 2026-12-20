@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: httpx
 version: 0.29.0
 stars: 16061

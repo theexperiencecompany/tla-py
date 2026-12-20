@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: urllib3
 version: 2.8.1
 stars: 4093

@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: bitmath
 version: 2.1.1
 stars: 95

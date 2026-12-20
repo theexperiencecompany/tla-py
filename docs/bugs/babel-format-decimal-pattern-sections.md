@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: babel
 version: 2.19.0
 stars: 1474

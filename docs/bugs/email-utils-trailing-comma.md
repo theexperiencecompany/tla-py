@@ -19,9 +19,68 @@ issue: python/cpython#164086
 
 <span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164086](https://github.com/python/cpython/issues/164086) <span class="gh-muted">· open</span>
 
-<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python/cpython#164127](https://github.com/python/cpython/pull/164127) <span class="gh-muted">· open · by</span> [@Shiva-Chunbuk](https://github.com/Shiva-Chunbuk) <span class="gh-muted">·</span> <span class="fix-add">+24</span> <span class="fix-del">−0</span>
 
 </div>
+
+??? note pr-diff "Diff of #164127"
+
+    ```diff
+    diff --git a/Lib/email/utils.py b/Lib/email/utils.py
+    index 959cf41aa7ef899..d4641a482a53528 100644
+    --- a/Lib/email/utils.py
+    +++ b/Lib/email/utils.py
+    @@ -187,6 +187,9 @@ def getaddresses(fieldvalues, *, strict=True):
+             v = _strip_quoted_realnames(v)
+             # Expected number of addresses: 1 + number of commas
+             n += 1 + v.count(',')
+    +    # The parser consumes a final comma without starting another address.
+    +    if addr.endswith(','):
+    +        n -= 1
+         if len(result) != n:
+             return [('', '')]
+     
+    diff --git a/Lib/test/test_email/test_email.py b/Lib/test/test_email/test_email.py
+    index b526952d03037d3..17e981b66554a49 100644
+    --- a/Lib/test/test_email/test_email.py
+    +++ b/Lib/test/test_email/test_email.py
+    @@ -3406,6 +3406,25 @@ def test_getaddresses(self):
+                [('Al Person', 'aperson@dom.ain'),
+                 ('Bud Person', 'bperson@dom.ain')])
+     
+    +    def test_getaddresses_trailing_comma(self):
+    +        alice = ('', 'alice@example.com')
+    +        bob = ('', 'bob@example.com')
+    +        empty = ('', '')
+    +        for fields, expected in (
+    +            (['alice@example.com,'], [alice]),
+    +            (['alice@example.com', 'bob@example.com,'], [alice, bob]),
+    +            (['alice@example.com,', 'bob@example.com'], [alice, empty, bob]),
+    +            (['alice@example.com, '], [alice, empty]),
+    +        ):
+    +            with self.subTest(fields=fields):
+    +                self.assertEqual(utils.getaddresses(fields), expected)
+    +
+    +        # A trailing comma must not hide a missing separator.
+    +        self.assertEqual(
+    +            utils.getaddresses(['alice@example.com <bob@example.com>,']),
+    +            [empty],
+    +        )
+    +
+         def test_getaddresses_comma_in_name(self):
+             """GH-106669 regression test."""
+             self.assertEqual(
+    diff --git a/Misc/NEWS.d/next/Library/2026-12-20-18-01-24.gh-issue-164086.aQ9fK2.rst b/Misc/NEWS.d/next/Library/2026-12-20-18-01-24.gh-issue-164086.aQ9fK2.rst
+    new file mode 100644
+    index 000000000000000..69fba2bbcf7bcda
+    --- /dev/null
+    +++ b/Misc/NEWS.d/next/Library/2026-12-20-18-01-24.gh-issue-164086.aQ9fK2.rst
+    @@ -0,0 +1,2 @@
+    +Fix :func:`email.utils.getaddresses` rejecting a valid address list ending
+    +in a comma in strict mode.
+    ```
+
+    [Full diff on GitHub](https://github.com/python/cpython/pull/164127.diff)
 
 <!-- status:end -->
 

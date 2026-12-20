@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: netaddr
 version: 1.3.0
 stars: 831

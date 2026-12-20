@@ -1,4 +1,5 @@
 ---
+category: correctness
 library: parsedatetime
 version: 2.6
 stars: 711

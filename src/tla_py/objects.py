@@ -28,6 +28,7 @@ from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.heap import CONTAINER, container_operators
 from tla_py.library import string_literal
 from tla_py.toplevel import live_definitions, module_statements
+from tla_py.value_classes import is_value_class, load_class
 
 HEAP = "tlapy_heap"
 HEAP_FIELD = f"g_{HEAP}"
@@ -133,7 +134,8 @@ class Classes:
             cls = getattr(module, name, None)
             if isinstance(cls, type) and issubclass(cls, enum.Enum):
                 self.enums[cls.__name__] = cls
-            elif isinstance(cls, type):
+            elif isinstance(cls, type) and not is_value_class(cls):
+                # A namedtuple or dict subclass is a value (tla_py.value_classes), not an object.
                 self._add(cls, node)
         for value in values:
             for found in instances(value):
@@ -481,7 +483,12 @@ class Decoder:
             if entry["cls"] == CONTAINER:  # type: ignore[index]
                 kind = entry["v"]["t"]  # type: ignore[index]
                 # An iterator is built once every container it may walk exists.
-                built.append(None if kind == "iter" else _EMPTY_CONTAINERS[kind]())
+                if kind == "iter":
+                    built.append(None)
+                elif "cls" in entry["v"]:  # type: ignore[operator]
+                    built.append(dict.__new__(load_class(entry["v"]["cls"])))  # type: ignore[index, arg-type]
+                else:
+                    built.append(_EMPTY_CONTAINERS[kind]())
                 continue
             cls = self.classes[str(entry["cls"])]  # type: ignore[index]
             built.append(cls.model_construct() if hasattr(cls, "model_construct") else object.__new__(cls))
@@ -502,6 +509,9 @@ class Decoder:
                 contents = decode(entry["v"], resolve)  # type: ignore[index]
                 if isinstance(instance, list):
                     instance.extend(contents)  # type: ignore[arg-type]
+                elif isinstance(instance, dict):
+                    # dict.update, past a subclass's own update; contents decoded as the plain dict.
+                    dict.update(instance, contents)  # type: ignore[call-overload]
                 else:
                     instance.update(contents)  # type: ignore[attr-defined]
                 continue

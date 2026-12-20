@@ -259,6 +259,7 @@ READ_METHODS: dict[str, Callee] = {
     "keys": signature("", "MKeys({self})"),
     "values": signature("", "MValues({self})"),
     "items": signature("", "MItems({self})"),
+    "_asdict": signature("", "NtAsdict({self})"),
     "copy": signature("", "MCopy({self})"),
 }
 

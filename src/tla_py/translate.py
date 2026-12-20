@@ -31,7 +31,7 @@ from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
-from tla_py.lambdas import CLOSURE, lambda_signature, lift_lambdas
+from tla_py.lambdas import CLOSURE, lift_lambdas, signature_of
 from tla_py.library import (
     ASCII_ALPHABET,
     CURRENT_ALPHABET,
@@ -49,6 +49,8 @@ from tla_py.properties import PropertyKind
 from tla_py.toplevel import live_definitions
 from tla_py.translate_heap import BINDABLE, CALLEE, HeapTranslation
 from tla_py.translate_objects import FACTORY_SENTINEL, ObjectTranslation
+from tla_py.value_classes import class_key, is_dict_subclass, is_value_class
+from tla_py.value_classes import refusal as value_refusal
 from tla_py.walrus import has_walrus, hoist
 
 MODULE_NAME = "TlaPyModel"
@@ -112,6 +114,10 @@ MUTATING_METHODS: dict[str, dict[int, str]] = {
 LITERAL = re.compile(r'PyNone|PyBool\((?:TRUE|FALSE)\)|PyInt\(-?\d+\)|PyStr\("(?:[^"\\]|\\.)*"\)')
 # A record built with state fields, rather than an EXCEPT on one: the code may write any field.
 WHOLE_STATE_RECORD = re.compile(r"\bg_\w+ \|->")
+# The module functions dict subclasses' __missing__ methods become, and what d[k] binds for the call.
+MISSING_PREFIX = "_tlapy_missing_"
+MISSING_SELF = "__tlapy_missing_self__"
+MISSING_KEY = "__tlapy_missing_key__"
 # The names [[]] * n binds its new items to (_bind_repeated_items).
 REPEAT_PREFIX = "_tlapy_item"
 # Built-ins _builtin translates itself; every other built-in call goes through the library table.
@@ -235,6 +241,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             + [node for name, node in self.grafter.nodes.items() if node not in self.tree.body]
         )
         self.function_nodes.update({name: lifted.node for name, lifted in self.lambdas.items()})
+        # Each module dict subclass's __missing__, as a module function d[k] calls on a KeyError.
+        self.missing_methods = self._missing_methods()
         # Every string the program may hold, so the alphabet has a stand-in for each character past ASCII.
         self.alphabet = alphabet_for(_texts(self.tree, self.grafter.nodes.values(), vars(model.module), model))
         CURRENT_ALPHABET.set(self.alphabet)
@@ -282,6 +290,25 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self.before_params = {
             rule.name: next(iter(inspect.signature(rule.function).parameters)) for rule in declarations.step_rules
         }
+
+    def _missing_methods(self) -> dict[str, str]:
+        """The function each module dict subclass's __missing__ became, by the class's key."""
+        found = {}
+        for node in self.statements:
+            cls = getattr(self.model.module, node.name, None) if isinstance(node, ast.ClassDef) else None
+            if not (isinstance(cls, type) and is_dict_subclass(cls)):
+                continue
+            method = next(
+                (item for item in node.body if isinstance(item, ast.FunctionDef) and item.name == "__missing__"), None
+            )
+            if method is None:
+                continue
+            name = f"{MISSING_PREFIX}{node.name}"
+            lifted = copy.deepcopy(method)
+            lifted.name = name
+            self.function_nodes[name] = lifted
+            found[class_key(cls)] = name
+        return found
 
     def _graft_library_code(self) -> None:
         """Graft every library function and class the model's code reaches before anything is translated.
@@ -1305,8 +1332,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
 
     def _definition(self, name: str, *, as_callee: bool) -> Callable[..., object]:
         """Return the def a module name runs; refuse a decorator whose own code would run instead."""
-        if name in self.lambdas:
-            return lambda_signature(self.lambdas[name])
+        if name in self.lambdas or name in self.missing_methods.values():
+            # A function tla-py made (a lambda's, a __missing__'s): no module name holds it.
+            return signature_of(self.function_nodes[name])  # type: ignore[arg-type]
         if name in self.grafter.nodes:
             # A function from another module, grafted undecorated: its own def runs.
             return getattr(self.model.module, name)
@@ -1747,7 +1775,13 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                     lambda values: self._hooked(
                         "__getitem__",
                         values[0],
-                        f"GetItem({self._shallow(values[0], env)}, {values[1]})",
+                        self._missing_or(
+                            values[0],
+                            values[1],
+                            f"GetItem({self._shallow(values[0], env)}, {values[1]})",
+                            function,
+                            env,
+                        ),
                         lambda: self._hook("__getitem__", values[0], [values[1]], env, node.lineno),
                     ),
                 )
@@ -2061,7 +2095,60 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 )
         if isinstance(func, ast.Name) and target is getattr(builtins, func.id, None):
             return self._builtin(func.id, node, function, env, renames, raw=raw)
+        if is_value_class(target):
+            return self._value_construction(target, node, function, env, renames)  # type: ignore[arg-type]
         return self._library_call(node, function, env, renames)
+
+    def _value_construction(
+        self, cls: type, node: ast.Call, function: _Function, env: str, renames: dict[str, str]
+    ) -> str:
+        """Point(x, y) or Tally(...): the tuple or dict, carrying its class (tla_py.value_classes)."""
+        refused = value_refusal(cls)
+        if refused is not None:
+            raise TranslationError(f"{refused} (line {node.lineno})")
+        if is_dict_subclass(cls):
+            made = ast.copy_location(
+                ast.Call(func=ast.Name(id="dict", ctx=ast.Load()), args=node.args, keywords=node.keywords), node
+            )
+            plain = self._builtin("dict", made, function, env, renames, raw=True)
+            return f"TagDict({plain}, {string_literal(cls.__name__)}, {string_literal(class_key(cls))})"
+        try:
+            binding = bind(node, cls.__name__, inspect.signature(cls))
+        except BindingError as error:
+            raise TranslationError(str(error)) from error
+        assemble = self._assembler(binding)
+        fields = ", ".join(map(string_literal, cls._fields))  # type: ignore[attr-defined]
+        named = f"{string_literal(cls.__name__)}, {string_literal(class_key(cls))}, <<{fields}>>"
+        return self._strict(
+            [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments],
+            lambda values: f"PyNamedTuple({named}, <<{', '.join(assemble(values))}>>)",
+        )
+
+    def _missing_or(self, container: str, key: str, read: str, function: _Function, env: str) -> str:
+        """d[k], and on a KeyError from a dict subclass with __missing__, what __missing__ returns."""
+        if not self.missing_methods:
+            return read
+        got, target, missing_key = self._fresh("g"), self._fresh("ms"), self._fresh("mk")
+        function.extra_fields += [target, missing_key]
+        inner = {MISSING_SELF: target, MISSING_KEY: missing_key}
+        arms = []
+        for key_of_class, name in sorted(self.missing_methods.items()):
+            self._require(name)
+            call = ast.Call(
+                func=ast.Name(id=name, ctx=ast.Load()),
+                args=[ast.Name(id=MISSING_SELF, ctx=ast.Load()), ast.Name(id=MISSING_KEY, ctx=ast.Load())],
+                keywords=[],
+            )
+            called = self._expr(ast.fix_missing_locations(call), function, "me", inner, raw=True)
+            # Bound with @@, not EXCEPT: an invariant's env is the state record, without these fields.
+            bound = f"[{target} |-> {container}, {missing_key} |-> {key}] @@ {env}"
+            arms.append(f"c.cls = {string_literal(key_of_class)} -> LET me == {bound} IN {called}")
+        dispatch = " [] ".join([*arms, 'OTHER -> Gap("__missing__ of a dict subclass from another module")'])
+        return (
+            f"(LET {got} == {read} c == D({env}.{HEAP_FIELD}, {container}) IN "
+            f'IF IsExc({got}) /\\ {got}.cls = "KeyError" /\\ c.t = "dict" /\\ "cls" \\in DOMAIN c '
+            f"THEN (CASE {dispatch}) ELSE {got})"
+        )
 
     def _builtin(
         self, name: str, node: ast.Call, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False

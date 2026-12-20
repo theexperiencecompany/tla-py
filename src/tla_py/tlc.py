@@ -19,6 +19,7 @@ from tla_py.tla_values import TlaValueError, read_state
 from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
 from tla_py.tlc_run import PASSED_LINE, TlcLaunchError, find_java, search
 from tla_py.translate import BOUND_INVARIANT, LAST, STATE, Spec
+from tla_py.value_classes import load_class
 from tla_py.verdict import INITIAL_LABEL, Lasso, Outcome, Result, Step, is_user_throw
 
 STATE_HEADER = re.compile(r"^State (\d+): <(.*)>$")
@@ -238,9 +239,15 @@ def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | No
     if kind == "list":
         return [decode(item, resolve) for item in items]
     if kind == "tuple":
-        return tuple(decode(item, resolve) for item in items)
+        decoded = tuple(decode(item, resolve) for item in items)
+        return load_class(value["cls"])(*decoded) if "cls" in value else decoded  # type: ignore[arg-type]
     if kind == "dict":
-        return {decode(key, resolve): decode(item, resolve) for key, item in zip(value["k"], items, strict=True)}
+        pairs = {decode(key, resolve): decode(item, resolve) for key, item in zip(value["k"], items, strict=True)}
+        if "cls" not in value:
+            return pairs
+        made = dict.__new__(load_class(value["cls"]))  # type: ignore[arg-type]
+        dict.update(made, pairs)
+        return made
     if kind == "set":
         return {decode(item, resolve) for item in items}
     if kind == "frozenset":

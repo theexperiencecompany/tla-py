@@ -182,6 +182,14 @@ class LibraryCalls:
         if func.attr == "format" and isinstance(fixed, str):
             # A module-level template nothing reassigns: its fields are known before the model runs.
             return self._str_format(fixed, node, function, env, renames)
+        if func.attr == "_replace" and not node.args and all(keyword.arg for keyword in node.keywords):
+            # A namedtuple's _replace(field=value, ...); its fields keep the lists they hold.
+            names = ", ".join(string_literal(keyword.arg) for keyword in node.keywords)  # type: ignore[arg-type]
+            parts = [self._shallow(self._expr(func.value, function, env, renames, raw=True), env)]
+            parts += [self._expr(keyword.value, function, env, renames, raw=True) for keyword in node.keywords]
+            return self._strict(
+                parts, lambda values: f"NtReplace({values[0]}, <<{names}>>, <<{', '.join(values[1:])}>>)"
+            )
         callee = READ_METHODS.get(func.attr)
         if func.attr == "replace" and node.keywords and not node.args:
             callee = DATETIME_REPLACE
@@ -500,7 +508,7 @@ class LibraryCalls:
             f"{operator}(e, s, i, n) ==\n"
             f"  LET m == IF n = 0 THEN PyNone ELSE SearchFrom({record}, s, i) IN\n"
             '  IF m.t # "match" THEN PyTuple(IF i <= Len(s) THEN <<PyStr(SubSeq(s, i, Len(s)))>> ELSE <<>>)\n'
-            f"  ELSE LET se == [e EXCEPT !.{match} = m] r == {returned} IN\n"
+            f"  ELSE LET se == [{match} |-> m] @@ e r == {returned} IN\n"
             "       IF IsExc(r) THEN r\n"
             f"       ELSE LET rest == {operator}(e, s, m.e, n - 1) IN\n"
             "            IF IsExc(rest) THEN rest\n"
@@ -512,8 +520,8 @@ class LibraryCalls:
         return (
             f"(IF IsExc(ReArgs({record}, {text})) THEN ReArgs({record}, {text}) "
             f"ELSE IF ~IsNum({count}) THEN NotInteger({count}) "
-            f"ELSE IF SearchFrom({record}, {text}.v, 1).t # \"match\" \\/ Num({count}) < 0 THEN {text} "
-            f"ELSE SubJoin({operator}([{env} EXCEPT !.{replacement} = {evaluated[0]}], {text}.v, 1, {limit})))"
+            f'ELSE IF SearchFrom({record}, {text}.v, 1).t # "match" \\/ Num({count}) < 0 THEN {text} '
+            f"ELSE SubJoin({operator}([{replacement} |-> {evaluated[0]}] @@ {env}, {text}.v, 1, {limit})))"
         )
 
     def _regex_call(

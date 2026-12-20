@@ -108,7 +108,7 @@ GetSlice(c, lo, hi, st) ==
          IF st.t = "none" \/ Num(st) = 1
            THEN [c EXCEPT !.v = IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1)]
          ELSE [c EXCEPT !.v = Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)])]
-  ELSE LET ps == SlicePositions(Len(c.v), lo, hi, st) IN [c EXCEPT !.v = [i \in DOMAIN ps |-> c.v[ps[i] + 1]]]
+  ELSE LET ps == SlicePositions(Len(c.v), lo, hi, st) IN [Plain(c) EXCEPT !.v = [i \in DOMAIN ps |-> c.v[ps[i] + 1]]]
 
 ----------------------------------------------------------------------------
 (* str() and repr()                                                        *)
@@ -130,7 +130,10 @@ Shown(x) ==
     [] x.t = "frozenset" -> IF x.v = {} THEN "frozenset()" ELSE "frozenset({" \o Shown(CHOOSE y \in x.v : TRUE) \o "})"
     [] x.t \in {"dict_keys", "dict_values", "dict_items"} -> x.t \o "([" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o "])"
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o "]"
-    [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
+    [] x.t = "tuple" /\ "f" \in DOMAIN x ->
+         x.n \o "(" \o Join([i \in 1..Len(x.v) |-> x.f[i] \o "=" \o Shown(x.v[i])]) \o ")"
+    [] x.t = "tuple" /\ "f" \notin DOMAIN x ->
+         "(" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Shown(x.k[i]) \o ": " \o Shown(x.v[i])]) \o "}"
     [] OTHER -> Repr(x)
 
@@ -718,7 +721,7 @@ DictPairs(d, items, i) ==
        ELSE LET n == SetItem(d, p.v[1], p.v[2]) IN IF IsExc(n) THEN n ELSE DictPairs(n, items, i + 1)
 
 DictFrom(x) ==
-  IF x.t = "dict" THEN x
+  IF x.t = "dict" THEN Plain(x)
   ELSE LET items == Iter(x) IN IF IsExc(items) THEN items ELSE DictPairs(PyDict(<<>>, <<>>), items.v, 1)
 RECURSIVE KeysInto(_, _, _)
 KeysInto(d, items, v) == IF items = <<>> THEN d ELSE LET n == SetItem(d, Head(items), v) IN IF IsExc(n) THEN n ELSE KeysInto(n, Tail(items), v)
@@ -850,6 +853,8 @@ PyTypeName(x) ==
     [] x.t = "none" -> PyStr("NoneType")
     [] x.t = "tz" -> PyStr("timezone")
     [] x.t = "match" -> PyStr("Match")
+    [] x.t \in {"tuple", "dict"} /\ "n" \in DOMAIN x -> PyStr(x.n)
+    [] x.t \in {"tuple", "dict"} /\ "n" \notin DOMAIN x -> PyStr(x.t)
     [] OTHER -> PyStr(x.t)
 
 ----------------------------------------------------------------------------

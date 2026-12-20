@@ -17,7 +17,7 @@ from tla_py.binding import Binding, BindingError, bind
 from tla_py.effects import BUILTIN_MUTATORS
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
-from tla_py.objects import HEAP_FIELD, OBJECT_INIT, ClassInfo, Method, MethodKind, method_operator
+from tla_py.objects import HEAP_FIELD, OBJECT_EQ, OBJECT_INIT, ClassInfo, Method, MethodKind, case_arms, method_operator
 
 if TYPE_CHECKING:
     from tla_py.translate import _Function, _Translator
@@ -126,10 +126,51 @@ class ObjectTranslation:
 
     # ------------------------------------------------------------ comparing
 
-    def _equality(self: "_Translator", is_equal: bool, left: str, right: str, env: str) -> str:
+    def _equality(self: "_Translator", is_equal: bool, left: str, right: str, env: str, line: int = 0) -> str:
         if not self.classes.is_used:
             return f"{'PyEq' if is_equal else 'PyNe'}({left}, {right})"
-        return f"{'PyEqH' if is_equal else 'PyNeH'}({self._heap(env)}, {left}, {right})"
+        plain = f"{'PyEqH' if is_equal else 'PyNeH'}({self._heap(env)}, {left}, {right})"
+        if not (self.has_hook("__eq__") or self.has_hook("__ne__")):
+            return plain
+        return self._rich_equality(is_equal, left, right, env, plain, line)
+
+    def _rich_equality(
+        self: "_Translator", is_equal: bool, left: str, right: str, env: str, plain: str, line: int
+    ) -> str:
+        """== and != when a class defines __eq__ or __ne__: Python's order, the left operand's method, then the
+        right's reflected, then identity. A right operand of a subclass, which Python asks first, is a gap."""
+
+        def side(a: str, b: str) -> str:
+            eq = self._hooked("__eq__", a, "PyNotImplemented", lambda: self._hook("__eq__", a, [b], env, line))
+            if is_equal:
+                return eq
+            ne_from_eq = self._hooked(
+                "__eq__", a, "PyNotImplemented", lambda: f"HookNe({self._hook('__eq__', a, [b], env, line)})"
+            )
+            return self._hooked("__ne__", a, ne_from_eq, lambda: self._hook("__ne__", a, [b], env, line))
+
+        first, second = self._fresh("eq"), self._fresh("eq")
+        same = f'({left}.t = "ref" /\\ {right}.t = "ref" /\\ {left}.id = {right}.id)'
+        fallback = f"PyBool({same})" if is_equal else f"PyBool(~{same})"
+        rich = (
+            f'(LET {first} == {side(left, right)} IN IF IsExc({first}) \\/ {first}.t # "notimpl" THEN {first} '
+            f"ELSE LET {second} == {side(right, left)} IN "
+            f'IF IsExc({second}) \\/ {second}.t # "notimpl" THEN {second} ELSE {fallback})'
+        )
+        pairs = [
+            f'<<"{sub.name}", "{sup.name}">>'
+            for sub in self.classes.by_name.values()
+            for sup in self.classes.by_name.values()
+            if sub is not sup and issubclass(sub.cls, sup.cls) and sub.hooks & {"__eq__", "__ne__"}
+        ]
+        if pairs:
+            gap = 'Gap("== with a right operand of a subclass that defines __eq__, which Python asks first")'
+            subclass = f"<<{right}.cls, {left}.cls>> \\in {{{', '.join(pairs)}}}"
+            rich = f'IF {left}.t = "ref" /\\ {right}.t = "ref" /\\ {subclass} THEN {gap} ELSE {rich}'
+        custom = " \\/ ".join(
+            f'({value}.t = "ref" /\\ {value}.hk \\cap {{"eq", "ne"}} # {{}})' for value in (left, right)
+        )
+        return f"(IF {custom} THEN {rich} ELSE {plain})"
 
     def _identity(self, left: ast.expr, left_name: str, right: ast.expr, right_name: str) -> str:
         """x is y as a TLA+ boolean: objects by id, Enum members by member, None/True/False by value."""
@@ -139,7 +180,7 @@ class ObjectTranslation:
         return (
             f'IF {left_name}.t = "ref" /\\ {right_name}.t = "ref" THEN {left_name}.id = {right_name}.id '
             f"ELSE IF {left_name}.t # {right_name}.t THEN FALSE "
-            f'ELSE IF {left_name}.t \\in {{"none", "bool", "enum"}} THEN {left_name} = {right_name} '
+            f'ELSE IF {left_name}.t \\in {{"none", "bool", "enum", "type", "notimpl"}} THEN {left_name} = {right_name} '
             f'ELSE Assert(FALSE, "tla-py-gap: is between two {left_name}.t values")'
         )
 
@@ -246,7 +287,9 @@ class ObjectTranslation:
         invoke: Callable[[Method, list[str]], str],
     ) -> str:
         """CASE over the receiver's class: each class's own method, AttributeError for the rest."""
-        if candidates and all(method.node is None and method is not OBJECT_INIT for method in candidates.values()):
+        if candidates and all(
+            method.node is None and method not in (OBJECT_INIT, OBJECT_EQ) for method in candidates.values()
+        ):
             owners = ", ".join(sorted(candidates))
             self.run_time_stops.append(
                 f"the library method .{call.func.attr} of {owners} is not translated, so the call stops the check "  # type: ignore[attr-defined]
@@ -257,6 +300,12 @@ class ObjectTranslation:
             if method is OBJECT_INIT:
                 # super().__init__() reaching object: nothing runs.
                 arms.append(f'{receiver}.cls = "{owner}" -> [{env} EXCEPT !.ctl = "normal", !.ret = PyNone]')
+                continue
+            if method is OBJECT_EQ:
+                other = values[0]
+                same = f'{other}.t = "ref" /\\ {other}.id = {receiver}.id'
+                answer = f"IF {same} THEN PyBool(TRUE) ELSE PyNotImplemented"
+                arms.append(f'{receiver}.cls = "{owner}" -> [{env} EXCEPT !.ctl = "normal", !.ret = {answer}]')
                 continue
             if method.node is None:
                 arms.append(f'{receiver}.cls = "{owner}" -> Raise({env}, Gap("the library method .{call.func.attr}"))')  # type: ignore[attr-defined]
@@ -270,6 +319,79 @@ class ObjectTranslation:
         )
         not_object = f'Raise({env}, Gap("calling .{call.func.attr} on a " \\o TypeName({receiver})))'  # type: ignore[attr-defined]
         return f'IF {receiver}.t # "ref" THEN {not_object} ELSE CASE {" [] ".join([*arms, f"OTHER -> {missing}"])}'
+
+    def has_hook(self: "_Translator", hook: str) -> bool:
+        """Does some class the model may hold objects of have this special method?"""
+        return any(hook in info.hooks for info in self.classes.by_name.values())
+
+    def _hook(self: "_Translator", hook: str, receiver: str, arguments: list[str], env: str, line: int) -> str:
+        """receiver.<hook>(*arguments) for an object whose class has the special method: its value or exception.
+
+        The call runs the class's translated method; a class whose method tla-py can't translate, or one written
+        by dataclasses or Pydantic, stops the check there. A special method that changes state is refused, as
+        the operations that run one are expressions.
+        """
+        gap = (
+            f'[{env} EXCEPT !.ctl = "raise", !.exc = Gap("the special method " \\o TypeName({receiver}) \\o ".{hook}")]'
+        )
+        arms = []
+        for info in self.classes.by_name.values():
+            method = info.methods.get(hook)
+            if hook not in info.hooks:
+                continue
+            if method is None or method.node is None:
+                arms.append(f'{receiver}.cls = "{info.name}" -> {gap}')
+                continue
+            if method.node.name in self.effects.methods:
+                raise TranslationError(
+                    f"{info.cls.__qualname__}.{hook} changes state, which tla-py doesn't translate (line {line})"
+                )
+            parameters = [argument.arg for argument in method.node.args.args]
+            if len(parameters) != len(arguments) + 1 or method.node.args.vararg or method.node.args.kwonlyargs:
+                raise TranslationError(f"tla-py translates {info.cls.__qualname__}.{hook} with its plain parameters")
+            arms.append(f'{receiver}.cls = "{info.name}" -> {self._invoke(method, [receiver, *arguments], env)}')
+        result = self._fresh("hk")
+        body = case_arms([*arms, f"OTHER -> {gap}"])
+        return f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+
+    def _truth(self: "_Translator", value: str, env: str, line: int) -> str:
+        """bool(value): an object's __bool__, else its __len__, else Python's truth for the value."""
+        size = self._fresh("n")
+        by_len = self._hooked(
+            "__len__", value, f"PyBool(Truthy({value}))",
+            lambda: (
+                f"(LET {size} == HookLen({self._hook('__len__', value, [], env, line)}) IN "
+                f"IF IsExc({size}) THEN {size} ELSE PyBool({size}.v # 0))"
+            ),
+        )  # fmt: skip
+        return self._hooked(
+            "__bool__", value, by_len, lambda: f"HookBool({self._hook('__bool__', value, [], env, line)})"
+        )
+
+    def _text_or_type(self: "_Translator", target: type, value: str, env: str, line: int) -> str:
+        """type(value), str(value) or repr(value), running an object's __str__ or __repr__."""
+        if target is type:
+            return f"PyTypeOf({value})"
+        as_repr = self._hooked(
+            "__repr__", value, f"ReprOf({value})",
+            lambda: f'HookText({self._hook("__repr__", value, [], env, line)}, "__repr__")',
+        )  # fmt: skip
+        if target is repr:
+            return as_repr
+        plain = self._hooked(
+            "__repr__", value, f"StrOf({value})",
+            lambda: f'HookText({self._hook("__repr__", value, [], env, line)}, "__repr__")',
+        )  # fmt: skip
+        return self._hooked(
+            "__str__", value, plain, lambda: f'HookText({self._hook("__str__", value, [], env, line)}, "__str__")'
+        )
+
+    def _hooked(self: "_Translator", hook: str, value: str, plain: str, run: Callable[[], str]) -> str:
+        """plain, or run() when value is an object whose class has the special method hook."""
+        if not self.has_hook(hook):
+            return plain
+        short = hook.strip("_")
+        return f'(IF {value}.t = "ref" /\\ "{short}" \\in {value}.hk THEN {run()} ELSE {plain})'
 
     def _argument_expressions(
         self: "_Translator", call: ast.Call, candidates: dict[str, Method], function: "_Function", env: str,

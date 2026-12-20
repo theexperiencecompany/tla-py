@@ -37,23 +37,40 @@ def fingerprint(value: object, hook: Hook | None = None) -> object:
     return _Walk(hook).key(value)
 
 
+# CPython's Py_TPFLAGS_HEAPTYPE: set on every class a class statement creates.
+HEAP_TYPE = 1 << 9
+
+
 def is_instance(value: object) -> bool:
     """True for a class instance whose attributes are its state (not a function, class or module)."""
     if isinstance(value, BaseException | type | types.ModuleType | enum.Enum) or callable(value):
         return False
-    return hasattr(value, "__dict__") or (dataclasses.is_dataclass(value) and not isinstance(value, type))
+    if hasattr(value, "__dict__") or dataclasses.is_dataclass(value):
+        return True
+    # A class statement's class with __slots__ and no __dict__.
+    return bool(type(value).__flags__ & HEAP_TYPE) and any(_slots(base) for base in type(value).__mro__)
 
 
 def instance_fields(value: object) -> dict[str, object]:
     """An object's attributes; a Pydantic model's private and extra attributes too, when it has any."""
-    fields = dict(vars(value)) if hasattr(value, "__dict__") else {}
-    if not hasattr(value, "__dict__"):
-        fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}  # type: ignore[arg-type]
+    if hasattr(value, "__dict__"):
+        fields = dict(vars(value))
+    elif dataclasses.is_dataclass(value):
+        fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
+    else:
+        # __slots__ alone: the slots that hold a value, in the order the classes name them.
+        names = [name for base in type(value).__mro__ for name in _slots(base)]
+        fields = {name: getattr(value, name) for name in names if hasattr(value, name)}
     for name in PYDANTIC_EXTRAS:
         extra = getattr(value, name, None)
         if extra:
             fields[name] = extra
     return fields
+
+
+def _slots(cls: type) -> tuple[str, ...]:
+    slots = vars(cls).get("__slots__", ())
+    return (slots,) if isinstance(slots, str) else tuple(slots)
 
 
 class _Walk:

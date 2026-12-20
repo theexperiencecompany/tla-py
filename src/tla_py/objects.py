@@ -31,9 +31,16 @@ from tla_py.toplevel import live_definitions, module_statements
 HEAP = "tlapy_heap"
 HEAP_FIELD = f"g_{HEAP}"
 # Library hooks that would change what an attribute access, truth test or iteration does.
-CUSTOM_HOOKS = ("__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__bool__", "__len__", "__iter__")
-COMPARISON_HOOKS = ("__eq__", "__ne__", "__hash__")
+CUSTOM_HOOKS = ("__getattr__", "__getattribute__", "__setattr__", "__delattr__")
+# Special methods a class may define: an operation that would run one runs it, or stops the check with a gap.
+# Each is named in the TLA+ ref record by the method's name without its underscores.
+DUNDER_HOOKS = (
+    "__bool__", "__len__", "__iter__", "__next__", "__contains__", "__getitem__", "__eq__", "__ne__", "__hash__"
+)  # fmt: skip
+# Text hooks count even when dataclasses or Pydantic wrote them: tla-py builds no object's text itself.
+TEXT_HOOKS = ("__repr__", "__str__")
 INIT_METHODS = ("__init__", "__post_init__")
+TRANSLATED_DUNDERS = INIT_METHODS + DUNDER_HOOKS + TEXT_HOOKS
 # Built-in types whose instances are values to tla-py: a subclass's objects would need their behaviour too.
 BUILTIN_VALUE_TYPES = (tuple, list, dict, set, frozenset, str, bytes, int, float, bool)
 
@@ -75,16 +82,23 @@ class ClassInfo:
     methods: dict[str, Method] = field(default_factory=dict)
     library_names: frozenset[str] = frozenset()
     bases: tuple[str, ...] = ()
+    # The special methods the class has (DUNDER_HOOKS and TEXT_HOOKS), its own or inherited.
+    hooks: frozenset[str] = frozenset()
+    # The attributes __slots__ allows, or None when objects have a __dict__.
+    slots: frozenset[str] | None = None
 
     def ref(self, index: str) -> str:
         return (
             f'[t |-> "ref", id |-> {index}, cls |-> "{self.name}", cn |-> {string_literal(self.cls.__name__)}, '
-            f'eq |-> "{self.eq}", hash |-> "{self.hash}"]'
+            f'eq |-> "{self.eq}", hash |-> "{self.hash}", '
+            f"hk |-> {{{', '.join(chr(34) + hook.strip('_') + chr(34) for hook in sorted(self.hooks))}}}]"
         )
 
 
 # What super().__init__() runs when the next class in the MRO is object: nothing.
 OBJECT_INIT = Method("object", None, MethodKind.METHOD)
+# What super().__eq__(other) runs at object: True for the object itself, else NotImplemented.
+OBJECT_EQ = Method("object", None, MethodKind.STATIC)
 
 
 def method_operator(owner: str, method: str) -> str:
@@ -144,17 +158,23 @@ class Classes:
     def _describe(self, info: ClassInfo) -> None:
         cls = info.cls
         is_pydantic = hasattr(cls, "model_fields") and hasattr(cls, "model_validate")
-        for hook in CUSTOM_HOOKS + COMPARISON_HOOKS:
+        for hook in CUSTOM_HOOKS:
             owner = _owner(cls, hook)
             if owner is None or owner is object or _is_generated(vars(owner)[hook]):
                 continue
             info.refusal = f"{cls.__qualname__} defines {hook}, which tla-py doesn't translate"
+        info.hooks = frozenset(
+            hook
+            for hook in DUNDER_HOOKS + TEXT_HOOKS
+            if (owner := _owner(cls, hook)) not in (None, object)
+            and (hook in TEXT_HOOKS or not _is_generated(vars(owner)[hook]))
+        )
         builtin_base = next((base for base in cls.__mro__[1:] if base in BUILTIN_VALUE_TYPES), None)
         if builtin_base is not None:
             info.refusal = f"{cls.__qualname__} subclasses {builtin_base.__name__}, which tla-py doesn't translate"
-        if hasattr(cls, "__slots__") and not is_pydantic and "__dict__" not in getattr(cls, "__slots__", ()):
-            info.refusal = f"{cls.__qualname__} has __slots__, which tla-py doesn't translate"
-        info.eq = "id" if cls.__eq__ is object.__eq__ else "value"
+        if not is_pydantic:
+            info.slots = _slot_names(cls)
+        info.eq = "id" if cls.__eq__ is object.__eq__ else "custom" if "__eq__" in info.hooks else "value"
         info.hash = "none" if cls.__hash__ is None else "id" if cls.__hash__ is object.__hash__ else "value"
         if dataclasses.is_dataclass(cls):
             parameters = cls.__dataclass_params__  # type: ignore[attr-defined]
@@ -177,7 +197,11 @@ class Classes:
             else:
                 module_bases.append(base_node.name)
             for name, value in vars(base).items():
-                if (_is_dunder(name) and name not in INIT_METHODS) or name in info.methods or name in info.data:
+                if (
+                    (_is_dunder(name) and name not in INIT_METHODS + DUNDER_HOOKS + TEXT_HOOKS)
+                    or name in info.methods
+                    or name in info.data
+                ):
                     continue
                 if base_node is None:
                     if name in INIT_METHODS:
@@ -263,6 +287,8 @@ class Classes:
             if base is object:
                 if name == "__init__":
                     return OBJECT_INIT
+                if name == "__eq__":
+                    return OBJECT_EQ
                 break
             base_info = self.by_class.get(base)
             method = base_info.methods.get(name) if base_info is not None else None
@@ -375,7 +401,7 @@ class Classes:
             for name in [*info.methods, *(info.library_names - set(info.data) - set(info.methods))]:
                 arms.append(f'c = "{info.name}" /\\ name = "{name}" -> Gap("the method {info.name}.{name} as a value")')
         missing = 'Err("AttributeError", "\'" \\o c \\o "\' object has no attribute \'" \\o name \\o "\'")'
-        return "ClassAttr(c, name) ==\n  " + _case([*arms, f"OTHER -> {missing}"])
+        return "ClassAttr(c, name) ==\n  " + case_arms([*arms, f"OTHER -> {missing}"])
 
     def _set_attribute(self) -> str:
         arms = []
@@ -394,6 +420,12 @@ class Classes:
                     f'x.cls = "{info.name}" -> IF name \\in {{{fields}}} THEN WriteAttr(h, x, name, v) '
                     f'ELSE Err("ValueError", "\\"{info.cls.__name__}\\" object has no field \\"" \\o name \\o "\\"")'
                 )
+            elif info.slots is not None:
+                allowed = ", ".join(string_literal(name) for name in sorted(info.slots - properties))
+                arms.append(
+                    f'x.cls = "{info.name}" -> IF name \\in {{{allowed}}} THEN WriteAttr(h, x, name, v) '
+                    'ELSE Gap("setting ." \\o name \\o ", which the class\'s __slots__ or property governs")'
+                )
             elif properties:
                 names = ", ".join(f'"{name}"' for name in sorted(properties))
                 arms.append(
@@ -404,7 +436,7 @@ class Classes:
         return (
             "SetAttr(h, x, name, v) ==\n"
             '  IF x.t # "ref" THEN Gap("setting attribute ." \\o name \\o " of a " \\o TypeName(x))\n'
-            "  ELSE " + _case(arms)
+            "  ELSE " + case_arms(arms)
         )
 
     def _compared_names(self) -> str:
@@ -412,7 +444,7 @@ class Classes:
             f'c = "{info.name}" -> {{{", ".join(string_literal(name) for name in info.compared)}}}'
             for info in self.by_name.values()
         ]
-        return "ComparedNames(c) == " + _case([*arms, "OTHER -> {}"])
+        return "ComparedNames(c) == " + case_arms([*arms, "OTHER -> {}"])
 
     def decoder(self) -> "Decoder":
         return Decoder({info.name: info.cls for info in self.by_name.values()}, dict(self.enums))
@@ -441,17 +473,18 @@ class Decoder:
 
         for instance, entry in zip(built, heap, strict=True):
             fields = entry["f"] if isinstance(entry["f"], Mapping) else {}  # type: ignore[index]
-            attributes = vars(instance)
-            attributes.clear()
+            if hasattr(instance, "__dict__"):
+                vars(instance).clear()
             for name, value in fields.items():
-                attributes[name] = decode(value, resolve)
+                # object.__setattr__ writes a slot or the __dict__ alike, past a frozen class's guard.
+                object.__setattr__(instance, name, decode(value, resolve))
         return resolve
 
     def enum(self, value: dict[str, object]) -> object:
         return self.enums[str(value["cls"])][str(value["n"])]
 
 
-def _case(arms: list[str]) -> str:
+def case_arms(arms: list[str]) -> str:
     """A TLA+ CASE over arms whose last is OTHER; with only OTHER, just its value."""
     if len(arms) == 1:
         return arms[0].removeprefix("OTHER -> ")
@@ -515,8 +548,11 @@ def _equality_operators() -> list[str]:
     return [
         "RECURSIVE DeepEq(_, _, _)",
         "DeepEq(h, a, b) ==",
-        '  IF a.t = "ref" /\\ b.t = "ref" THEN',
-        "    a.id = b.id",
+        '  IF a.t = "ref" /\\ b.t = "ref" /\\ a.id = b.id THEN TRUE',
+        '  ELSE IF (a.t = "ref" /\\ a.eq = "custom") \\/ (b.t = "ref" /\\ b.eq = "custom")',
+        '    THEN Assert(FALSE, "tla-py-gap: comparing an object whose class defines __eq__ inside a value")',
+        '  ELSE IF a.t = "ref" /\\ b.t = "ref" THEN',
+        "    FALSE",
         '    \\/ (a.cls = b.cls /\\ a.eq = "value"',
         "        /\\ \\A n \\in ComparedNames(a.cls) :",
         "             /\\ (n \\in DOMAIN h[a.id].f) = (n \\in DOMAIN h[b.id].f)",
@@ -583,6 +619,17 @@ def _check_unshared_containers(values: list[object]) -> None:
 
     for value in values:
         walk(value)
+
+
+def _slot_names(cls: type) -> frozenset[str] | None:
+    """Every attribute the classes' __slots__ allow, or None when some class in the MRO gives a __dict__."""
+    names: set[str] = set()
+    for base in cls.__mro__[:-1]:
+        slots = vars(base).get("__slots__")
+        if slots is None:
+            return None
+        names |= {slots} if isinstance(slots, str) else set(slots)
+    return None if "__dict__" in names else frozenset(names)
 
 
 def _owner(cls: type, name: str) -> type | None:

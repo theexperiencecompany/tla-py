@@ -111,7 +111,7 @@ class LibraryCalls:
         return UNRESOLVED
 
     def _type_name(self, node: ast.Attribute, function: "_Function", env: str, renames: dict[str, str]) -> str | None:
-        """type(x).__name__ (or __qualname__), the one use of type() tla-py translates; None for other attributes."""
+        """type(x).__name__ (or __qualname__), the class's own name; None for any other attribute."""
         call = node.value
         if not (
             node.attr in ("__name__", "__qualname__")
@@ -732,6 +732,10 @@ class LibraryCalls:
         ):
             raise TranslationError(f"tla-py translates only a fixed format spec (line {line})")
         text = "" if spec is None else "".join(str(v.value) for v in spec.values)  # type: ignore[attr-defined]
+        if not text and conversion in (None, "s", "r") and (self.has_hook("__str__") or self.has_hook("__repr__")):
+            # {x} and {x!r} of an object run its __str__ or __repr__, as str() and repr() do.
+            text_of = repr if conversion == "r" else str
+            return self._strict([inner], lambda values: self._text_or_type(text_of, values[0], env, line))
         return self._strict([inner], lambda values: self._format_field(values[0], conversion, text, line))
 
     # ------------------------------------------------------------- iteration

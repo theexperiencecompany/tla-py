@@ -17,6 +17,9 @@ PyDict(ks, vs) == [t |-> "dict", k |-> ks, v |-> vs]
 PySet(s) == [t |-> "set", v |-> s]
 PyFrozenSet(s) == [t |-> "frozenset", v |-> s]
 Unbound == [t |-> "unbound"]
+PyNotImplemented == [t |-> "notimpl"]
+(* A class as a value, by its name: a built-in type's own, "ref:" or "enum:" and tla-py's name for a model's. *)
+PyType(n) == [t |-> "type", n |-> n]
 MethodResult(c, r) == [t |-> "mres", c |-> c, r |-> r]
 
 Exc(cls, msg, user) == [t |-> "exc", cls |-> cls, msg |-> msg, user |-> user]
@@ -32,7 +35,7 @@ Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable refe
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) ==
   CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
-    [] x.t = "tz" -> "datetime.timezone" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] OTHER -> x.t
+    [] x.t = "tz" -> "datetime.timezone" [] x.t = "notimpl" -> "NotImplementedType" [] x.t = "type" -> "type" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] OTHER -> x.t
 (* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
 IsRef(x) == x.t = "ref"
 (* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
@@ -215,6 +218,8 @@ Repr(x) ==
   CASE x.t = "int" -> ToString(x.v)
     [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
     [] x.t = "none" -> "None"
+    [] x.t = "notimpl" -> "NotImplemented"
+    [] x.t = "type" -> "<class '" \o x.n \o "'>"
     [] x.t = "str" -> StrRepr(x.v)
     [] x.t = "bytes" -> "b" \o StrRepr(x.v)
     [] x.t = "float" -> FloatText(x)
@@ -243,6 +248,9 @@ Eq(a, b) ==
   IF a.t = "str" /\ b.t # "enum" THEN b.t = "str" /\ a.v = b.v
   ELSE IF a.t = "int" /\ b.t = "int" THEN a.v = b.v
   ELSE IF a.t = "enum" \/ b.t = "enum" THEN EnumEq(a, b)
+  ELSE IF a.t = "ref" /\ b.t = "ref" /\ a.id = b.id THEN TRUE
+  ELSE IF (a.t = "ref" /\ a.eq = "custom") \/ (b.t = "ref" /\ b.eq = "custom")
+    THEN Assert(FALSE, "tla-py-gap: comparing an object whose class defines __eq__ inside a value")
   ELSE IF a.t = "ref" /\ b.t = "ref"
     THEN a.id = b.id
          \/ (a.cls = b.cls /\ a.eq = "value"
@@ -297,6 +305,7 @@ Truthy(x) ==
     [] x.t = "float" -> x.n # 0
     [] x.t = "timedelta" -> x # [t |-> "timedelta", d |-> 0, s |-> 0, us |-> 0]
     [] x.t = "none" -> FALSE
+    [] x.t = "ref" -> ({"bool", "len"} \cap x.hk = {} \/ Assert(FALSE, "tla-py-gap: the truth of an object whose class defines __bool__ or __len__"))
     [] x.t \in {"str", "bytes"} -> x.v # ""
     [] x.t \in SeqKinds -> x.v # <<>>
     [] x.t = "dict" -> x.k # <<>>

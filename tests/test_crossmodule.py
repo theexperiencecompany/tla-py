@@ -234,6 +234,53 @@ def test_explain_names_library_code_as_the_library_names_it(tmp_path: Path, monk
     assert "__tlapy" not in reason
 
 
+def test_a_library_raises_its_own_exception_class_and_stops_only_at_a_statement_it_cant_translate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression: raise ParseError(...) of a library's own class, and one untranslatable line, refused it all."""
+    (tmp_path / "dates.py").write_text(
+        textwrap.dedent(
+            """
+            class ParseError(ValueError):
+                \"\"\"A date that doesn't parse.\"\"\"
+
+
+            def parse(text):
+                if text == "":
+                    raise ParseError("empty")
+                if text == "now":
+                    return eval("1")
+                return len(text)
+            """
+        )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from typing import Literal
+
+        import dates
+
+        status = "ok"
+
+
+        def read(text: Literal["", "ab"]) -> None:
+            global status
+            try:
+                status = str(dates.parse(text))
+            except dates.ParseError:
+                status = "rejected"
+
+
+        def known() -> bool:
+            return status in ("ok", "rejected", "2")
+        """,
+    )
+    assert "in dates.parse" in (explain(load_model(path))["read"] or "")
+    _agrees(path, tmp_path / "tlc")
+
+
 @pytest.mark.parametrize(
     ("call", "reason"),
     [

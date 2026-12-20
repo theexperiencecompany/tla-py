@@ -243,7 +243,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Deadlock checking (`--check-deadlock`)
 - [x] Say which functions can't be checked and why (`--explain`)
 - [x] Classes and objects, data models (Pydantic, dataclasses, attrs) and decorated functions as checked code ([#7](https://github.com/theexperiencecompany/tla-py/pull/7))
-- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source; library classes with their own `__eq__`, `__len__`, `__iter__` or `__slots__`, generators, and C code with no pure-Python version don't yet
+- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source; subclasses of `dict` and `tuple` (namedtuples), generators, strings beyond ASCII, and C code with no pure-Python version don't yet
 
 **Properties**
 
@@ -321,7 +321,11 @@ Classes, dataclasses, Pydantic models and Enum members work in both engines. An 
 - A call that changes state (a function that writes module state, a method that sets attributes, a constructor) may sit inside an expression: tla-py moves it into a statement of its own after the operands Python evaluates first, so evaluation order is unchanged. On the right of `and`/`or` or in one arm of an if-expression it becomes the `if` statement Python runs, so it runs only when Python would. Inside a comprehension or a while test it is refused.
 - Keyword arguments in any order, defaults, keyword-only parameters, `*args` and `**kwargs` in a def, in both engines.
 
-Lists, dicts and sets are still values in TLA+, not objects: code that changes a container in place through an attribute is translated only when every assignment to that attribute gives it a fresh container (a literal, `list(...)`, `.copy()`, a `default_factory`), and two places in the initial state holding one list are refused. `super().method(...)` with no arguments runs the next class's method in the receiver's MRO, as Python does, and `super().__init__()` reaching `object` does nothing. A set of objects, a class with its own `__eq__`, `__hash__`, `__getattr__`, `__setattr__`, `__bool__`, `__len__`, `__iter__` or `__slots__`, and objects in a model with async actions are not translated yet.
+Lists, dicts and sets are still values in TLA+, not objects: code that changes a container in place through an attribute is translated only when every assignment to that attribute gives it a fresh container (a literal, `list(...)`, `.copy()`, a `default_factory`), and two places in the initial state holding one list are refused. `super().method(...)` with no arguments runs the next class's method in the receiver's MRO, as Python does, and `super().__init__()` reaching `object` does nothing.
+
+- A class's own `__eq__`, `__ne__`, `__len__`, `__bool__`, `__contains__`, `__getitem__`, `__repr__` and `__str__` run for `==`, `!=`, `len()`, `bool()`, `in`, `x[k]`, `str()`, `repr()` and f-strings, in Python's order (the left operand's `__eq__`, then the right's, then identity). Any other operation that would run a special method (an object's truth in an `if`, hashing it, comparing it inside a list, iterating it) stops the check with a gap. `__slots__` classes, `type(x)` as a value, and a library's own exception classes work too.
+
+A set of objects, a class with its own `__getattr__`, `__setattr__` or `__delattr__`, a subclass of `dict`, `tuple` or another built-in value type, and objects in a model with async actions are not translated yet.
 
 ## Library code
 

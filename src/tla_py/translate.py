@@ -209,8 +209,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
         self.compiled: set[str] = set()
         self.library_receivers: set[str] = set()
         # Functions and classes from other modules the model calls, translated from their own source.
-        self.grafter = Grafter(model.module, self._is_modeled)
+        self.grafter = Grafter(model.module, self._is_modeled, self.exceptions)
         self._graft_library_code()
+        self.exceptions.update(self.grafter.exceptions)
         self.discarded_call: ast.expr | None = None
         # Calls translated as a stop at run time on every path through them (a library method's code).
         self.run_time_stops: list[str] = []
@@ -955,6 +956,27 @@ class _Translator(ObjectTranslation, LibraryCalls):
         return f'(LET {after} == {first} IN IF {after}.ctl # "normal" THEN {after} ELSE {rest})'
 
     def _statement(self, node: ast.stmt, function: _Function, env: str, renames: dict[str, str]) -> str:
+        if not self._is_library(function):
+            return self._translated_statement(node, function, env, renames)
+        built = (len(self.definitions), len(self.recursive), len(function.code))
+        try:
+            return self._translated_statement(node, function, env, renames)
+        except TranslationError as error:
+            # Library code: a statement tla-py can't translate stops the check only when it runs.
+            del self.definitions[built[0] :], self.recursive[built[1] :], function.code[built[2] :]
+            reason = self.grafter.plain(f"in {self.grafter.origin(function.name)}: {error}")
+            self.run_time_stops.append(reason)
+            spelled = reason.encode("ascii", "backslashreplace").decode("ascii")
+            return f"Raise({env}, Gap({string_literal(spelled)}))"
+
+    def _is_library(self, function: _Function) -> bool:
+        """Is this a function or method grafted from another module?"""
+        if function.name in self.grafter.nodes:
+            return True
+        owner = self.classes.owner_of(function.name)
+        return owner is not None and owner.node is not None and owner.node.name in self.grafter.classes
+
+    def _translated_statement(self, node: ast.stmt, function: _Function, env: str, renames: dict[str, str]) -> str:
         if has_walrus(node) and (rewritten := hoist(node)) is not None:
             return self._block(rewritten, function, env, renames)
         match node:
@@ -1596,6 +1618,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
         target = self._module_object(node)
         if not (isinstance(target, type) and issubclass(target, BaseException)):
             return None
+        if target in self.grafter.exception_names:
+            return self.grafter.exception_names[target]
         name = target.__name__
         is_builtin = getattr(builtins, name, None) is target
         is_model_class = target.__module__ == self.model.module.__name__ and name not in BUILTIN_EXCEPTIONS
@@ -1658,7 +1682,12 @@ class _Translator(ObjectTranslation, LibraryCalls):
                     return self._slice(value, key, function, env, renames)
                 return self._strict(
                     [self._expr(value, function, env, renames), self._expr(key, function, env, renames)],
-                    lambda values: f"GetItem({values[0]}, {values[1]})",
+                    lambda values: self._hooked(
+                        "__getitem__",
+                        values[0],
+                        f"GetItem({values[0]}, {values[1]})",
+                        lambda: self._hook("__getitem__", values[0], [values[1]], env, node.lineno),
+                    ),
                 )
             case ast.List(elts=elements) | ast.Tuple(elts=elements) | ast.Set(elts=elements):
                 kind = {ast.List: "PyList", ast.Tuple: "PyTuple", ast.Set: "ToSet"}[type(node)]
@@ -1752,10 +1781,25 @@ class _Translator(ObjectTranslation, LibraryCalls):
             read = f"{env}.g_{name}"
             self.plain_reads.add(read)
             return read
-        if hasattr(self.model.module, name):
-            value = getattr(self.model.module, name)
-            if not callable(value) and not isinstance(value, type) and typing.get_origin(value) is None:
-                return to_tla(value)
+        value = getattr(self.model.module, name, getattr(builtins, name, None))
+        if isinstance(value, type) and value in self.classes.by_class:
+            return f'PyType("ref:{self.classes.by_class[value].name}")'
+        if (
+            isinstance(value, type)
+            and value.__name__ in self.classes.enums
+            and self.classes.enums[value.__name__] is value
+        ):
+            return f'PyType("enum:{value.__name__}")'
+        if value is NotImplemented or (isinstance(value, type) and value.__module__ == "builtins"):
+            # NotImplemented, and a built-in type as a value (type(x) is int): constants of PyRuntime's.
+            return to_tla(value)
+        if (
+            hasattr(self.model.module, name)
+            and not callable(value)
+            and not isinstance(value, type)
+            and typing.get_origin(value) is None
+        ):
+            return to_tla(value)
         raise TranslationError(f"tla-py can't translate the name {name} in {function.name} (line {line})")
 
     def _bool_op(
@@ -1800,7 +1844,20 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 raise TranslationError(f"tla-py can't translate {type(op).__name__} comparisons")
             outcome = f"{operator}({left_name}, {right_name})"
             if isinstance(op, ast.Eq | ast.NotEq):
-                outcome = self._equality(isinstance(op, ast.Eq), left_name, right_name, env)
+                outcome = self._equality(
+                    isinstance(op, ast.Eq), left_name, right_name, env, getattr(right, "lineno", 0)
+                )
+            elif isinstance(op, ast.In | ast.NotIn):
+                line = getattr(right, "lineno", 0)
+                positive = "TRUE" if isinstance(op, ast.In) else "FALSE"
+                outcome = self._hooked(
+                    "__contains__",
+                    right_name,
+                    outcome,
+                    lambda: (
+                        f"HookContains({self._hook('__contains__', right_name, [left_name], env, line)}, {positive})"
+                    ),
+                )
         if len(ops) == 1:
             result = outcome
         else:
@@ -1890,7 +1947,15 @@ class _Translator(ObjectTranslation, LibraryCalls):
                     f"(line {node.lineno})"
                 )
             return self._library_call(node, function, env, renames)
-        if isinstance(func, ast.Name) and self._static(func, function, renames) is getattr(builtins, func.id, None):
+        target = self._static(func, function, renames) if isinstance(func, ast.Name) else None
+        if target in (builtins.type, builtins.str, builtins.repr) and len(node.args) == 1 and not node.keywords:
+            [argument] = node.args
+            if not isinstance(argument, ast.Starred):
+                return self._strict(
+                    [self._expr(argument, function, env, renames)],
+                    lambda values: self._text_or_type(target, values[0], env, node.lineno),  # type: ignore[arg-type]
+                )
+        if isinstance(func, ast.Name) and target is getattr(builtins, func.id, None):
             return self._builtin(func.id, node, function, env, renames)
         return self._library_call(node, function, env, renames)
 
@@ -1911,9 +1976,14 @@ class _Translator(ObjectTranslation, LibraryCalls):
             return f"(LET {items} == Iter({value}) IN IF IsExc({items}) THEN {items} ELSE {make(items)})"
 
         unary: dict[str, Callable[[str], str]] = {
-            "len": lambda value: f"PyLen({value})",
+            "len": lambda value: self._hooked(
+                "__len__",
+                value,
+                f"PyLen({value})",
+                lambda: f"HookLen({self._hook('__len__', value, [], env, node.lineno)})",
+            ),
             "abs": lambda value: f"Abs({value})",
-            "bool": lambda value: f"PyBool(Truthy({value}))",
+            "bool": lambda value: self._truth(value, env, node.lineno),
             "list": lambda value: over_items(value, lambda items: f"PyList({items}.v)"),
             "tuple": lambda value: f"Iter({value})",
             "set": lambda value: over_items(value, lambda items: f"ToSet({items}.v)"),

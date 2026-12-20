@@ -21,22 +21,24 @@ import re
 import sys
 import textwrap
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
+from tla_py.callables import is_docstring
+from tla_py.fingerprint import HEAP_TYPE
 from tla_py.toplevel import module_statements
 
 PREFIX = "__tlapy_"
 # Grafted names, mapped back to what the code under check calls them, for messages.
 SAFE = re.compile(r"[^A-Za-z0-9_]")
 GRAFTED = re.compile(PREFIX + r"\w+")
-# CPython's Py_TPFLAGS_HEAPTYPE: set on every class a class statement creates, never on a C type.
-HEAP_TYPE = 1 << 9
 
 
 class Grafter:
     """Grafts other modules' functions, and the globals they read, into the model module's namespace."""
 
-    def __init__(self, module: types.ModuleType, is_modeled: Callable[[object], bool]) -> None:
+    def __init__(
+        self, module: types.ModuleType, is_modeled: Callable[[object], bool], exceptions: Iterable[str] = ()
+    ) -> None:
         self.module = module
         self.is_modeled = is_modeled
         self.grafted: dict[int, str] = {}
@@ -49,6 +51,10 @@ class Grafter:
         # Classes from other modules, by grafted name: their class statements, which join the model's tree.
         self.classes: dict[str, ast.ClassDef] = {}
         self.class_names: dict[type, str] = {}
+        # Exception classes from other modules, by the name exceptions carry in TLA+: their base's name.
+        self.exceptions: dict[str, str] = {}
+        self.exception_names: dict[type, str] = {}
+        self.taken_exception_names = set(exceptions)
         # Methods of grafted classes tla-py can't translate, by (grafted class name, method name): the reason.
         self.method_refusals: dict[tuple[str, str], str] = {}
 
@@ -88,6 +94,36 @@ class Grafter:
             elif self.is_foreign_class(target):
                 name = self.graft_class(target)  # type: ignore[arg-type]
                 call.func = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), call.func)
+            elif (name := self.exception_name(target)) is not None:
+                call.func = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), call.func)
+
+    def exception_name(self, value: object) -> str | None:
+        """The name exceptions of a library exception class carry, registering it and its bases; None when
+        value isn't one tla-py translates (a class with a body of its own, or more than one base)."""
+        if not isinstance(value, type):
+            return None
+        if value in self.exception_names:
+            return self.exception_names[value]
+        if not (
+            issubclass(value, BaseException)
+            and value.__module__ not in (self.module.__name__, "builtins")
+            and len(value.__bases__) == 1
+            and (node := _class_def(value)) is not None
+            and all(isinstance(item, ast.Pass) or is_docstring(item) for item in node.body)
+        ):
+            return None
+        [base] = value.__bases__
+        base_name = base.__name__ if getattr(builtins, base.__name__, None) is base else self.exception_name(base)
+        if base_name is None:
+            return None
+        name = value.__name__
+        if name in self.taken_exception_names:
+            name = PREFIX + SAFE.sub("_", f"{value.__module__}.{value.__qualname__}")
+            self.origins[name] = f"{value.__module__}.{value.__qualname__}"
+        self.taken_exception_names.add(name)
+        self.exception_names[value] = name
+        self.exceptions[name] = base_name
+        return name
 
     def graft_class(self, cls: type) -> str:
         """The grafted name of a class from another module, grafting its class statement, bases and methods.
@@ -190,6 +226,9 @@ class Grafter:
                 continue
             if self.is_foreign_class(value):
                 sub.id = self.graft_class(value)  # type: ignore[arg-type]
+                continue
+            if (name := self.exception_name(value)) is not None:
+                sub.id = name
                 continue
             alias = PREFIX + SAFE.sub("_", f"{module}.{sub.id}")
             self.origins[alias] = f"{module}.{sub.id}"

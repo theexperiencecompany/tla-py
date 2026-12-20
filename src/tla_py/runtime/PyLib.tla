@@ -15,6 +15,27 @@ ArgName(x) == IF x.t = "none" THEN "None" ELSE TypeName(x)
 NotInteger(x) == Err("TypeError", "'" \o TypeName(x) \o "' object cannot be interpreted as an integer")
 SliceTypeError == Err("TypeError", "slice indices must be integers or None or have an __index__ method")
 IsText(x) == x.t \in {"str", "bytes"}
+(* type(x): a built-in value's type by name, an object's or Enum member's class by tla-py's name for it. *)
+PyTypeOf(x) ==
+  CASE x.t = "ref" -> PyType("ref:" \o x.cls) [] x.t = "enum" -> PyType("enum:" \o x.cls)
+    [] x.t \in {"exc", "match", "pattern", "lock", "factory"} -> Gap("type() of a " \o x.t)
+    [] OTHER -> PyType(TypeName(x))
+(* len(x) for the value an object's __len__ returned. *)
+HookLen(r) ==
+  IF IsExc(r) THEN r
+  ELSE IF ~IsNum(r) THEN Err("TypeError", "'" \o TypeName(r) \o "' object cannot be interpreted as an integer")
+  ELSE IF Num(r) < 0 THEN Err("ValueError", "__len__() should return >= 0")
+  ELSE PyInt(Num(r))
+(* bool(x) for the value an object's __bool__ returned. *)
+HookBool(r) ==
+  IF IsExc(r) \/ r.t = "bool" THEN r ELSE Err("TypeError", "__bool__ should return bool, returned " \o TypeName(r))
+(* x in c (positive) or x not in c for the value c's __contains__ returned. *)
+HookContains(r, positive) == IF IsExc(r) THEN r ELSE PyBool(Truthy(r) = positive)
+(* What object.__ne__ makes of __eq__'s answer. *)
+HookNe(r) == IF IsExc(r) \/ r.t = "notimpl" THEN r ELSE PyBool(~Truthy(r))
+(* str(x) or repr(x) for the value an object's __str__ or __repr__ returned. *)
+HookText(r, name) ==
+  IF IsExc(r) \/ r.t = "str" THEN r ELSE Err("TypeError", name \o " returned non-string (type " \o TypeName(r) \o ")")
 NotBytesLike(x) == Err("TypeError", "a bytes-like object is required, not '" \o TypeName(x) \o "'")
 SearchTypeError(x, sub) ==
   IF x.t = "str" THEN Err("TypeError", "must be str, not " \o TypeName(sub))
@@ -94,7 +115,8 @@ GetSlice(c, lo, hi, st) ==
 RECURSIVE Showable(_)
 (* Can repr show x exactly? A set of two or more items prints in hash order. *)
 Showable(x) ==
-  CASE x.t \in {"int", "bool", "none", "str", "bytes", "timedelta", "datetime", "tz"} -> TRUE
+  CASE x.t \in {"int", "bool", "none", "str", "bytes", "timedelta", "datetime", "tz", "notimpl"} -> TRUE
+    [] x.t = "type" -> \A i \in 1..Len(x.n) : Ch(x.n, i) # ":"
     [] x.t = "float" -> FloatShowable(x)
     [] x.t \in {"list", "tuple", "dict_keys", "dict_values", "dict_items"} -> \A i \in 1..Len(x.v) : Showable(x.v[i])
     [] x.t = "dict" -> \A i \in 1..Len(x.k) : Showable(x.k[i]) /\ Showable(x.v[i])

@@ -160,7 +160,8 @@ def bug_row(bug: Bug, href: str, child: bool) -> str:
     return (
         f'<tr class="tp-bug{" tp-child" if child else ""}" data-href="{href}{bug.slug}/" '
         f'data-cat="{bug.category}" data-search="{search}"{" hidden" if child else ""}>'
-        f'{first}<td class="tp-title"><a href="{href}{bug.slug}/">{inline_code(bug.title)}</a></td>'
+        f'{first}<td class="tp-title"><a href="{href}{bug.slug}/" title="{html.escape(bug.title.replace("`", ""))}">'
+        f"{inline_code(bug.title)}</a></td>"
         f'{nums}<td class="tp-num tp-fix">{fix_badge(bug)}</td><td class="tp-status">{status_cell(bug)}</td></tr>'
     )
 
@@ -193,7 +194,10 @@ def filters(bugs: list[Bug]) -> str:
         for cat, n in sorted(counts.items(), key=lambda kv: -kv[1])
         if n
     ]
-    search = '<input class="tp-search" type="search" placeholder="Search library or bug" aria-label="Search bugs">'
+    search = (
+        f'<label class="tp-search-field">{svg(ICONS / "search-16.svg", "tp-search-icon")}'
+        '<input class="tp-search" type="search" placeholder="Search library or bug" aria-label="Search bugs"></label>'
+    )
     return (
         f'<div class="tp-toolbar"><div class="tp-pills" role="group" aria-label="Category">{"".join(pills)}</div>'
         f"{search}</div>"
@@ -206,7 +210,11 @@ def table(bugs: list[Bug]) -> str:
         '<th class="tp-num">Fix</th><th>Status</th></tr></thead>'
     )
     body = "".join(group_rows(group, "") for group in by_library(bugs))
-    table_html = f'<table class="tp-table">{head}{body}</table>'
+    cols = (
+        '<colgroup><col class="tp-col-lib"><col><col class="tp-col-num"><col class="tp-col-num">'
+        '<col class="tp-col-fix"><col class="tp-col-status"></colgroup>'
+    )
+    table_html = f'<table class="tp-table">{cols}{head}{body}</table>'
     return (
         f'<div class="tp-bugs">{filters(bugs)}<div class="tp-table-wrap">{table_html}'
         '<p class="tp-empty" hidden>No bug matches.</p></div></div>'

@@ -1,8 +1,3 @@
----
-hide:
-  - navigation
-  - toc
----
 # tla-py
 
 <p class="tp-lede">Formally verify Python with <a href="https://lamport.azurewebsites.net/tla/tla.html">TLA+</a>: every input, every order of calls, every interleaving.</p>
@@ -124,28 +119,31 @@ Under the hood it translates your Python into a TLA+ spec and checks it with [TL
   <div class="tp-stat"><span class="tp-stat-value">443</span><span class="tp-stat-label">tests in the suite</span></div>
 </div>
 
-<div class="tp-chart" role="img" aria-label="Conformance: 11,569 agree, 160 gaps by design, 3 refused, 0 disagree, of 11,732 cases">
-  <div class="tp-chart-title">Conformance: each case is a Python expression run by CPython and by TLC</div>
+<figure class="tp-chart" role="img" aria-label="TLC time on large models before and after the speedup">
+  <figcaption class="tp-chart-title">TLC time on tla-py's translation, before and after <a href="https://github.com/theexperiencecompany/tla-py/pull/8">#8</a></figcaption>
+  <div class="tp-bars">
+    <span class="tp-bar-label">link_code<small>70,252 states</small></span><span class="tp-bar-value">487.1 s → 20.9 s<b>23.3×</b></span><span class="tp-bar"><span style="width: 4.29%"></span></span>
+    <span class="tp-bar-label">effect_claims<small>18,199 states</small></span><span class="tp-bar-value">85.9 s → 6.6 s<b>13.0×</b></span><span class="tp-bar"><span style="width: 7.66%"></span></span>
+    <span class="tp-bar-label">subagent_dispatch<small>715 states</small></span><span class="tp-bar-value">2.6 s → 0.6 s<b>4.2×</b></span><span class="tp-bar"><span style="width: 23.92%"></span></span>
+    <span class="tp-axis"><span>0%</span><span>100% of the time before</span></span>
+  </div>
+  <p class="tp-chart-note">Wall-clock time from <code>benchmarks/bench.py</code> on an M4 Mac mini (after: median of 3 runs; before: 1 run); verdicts, state counts and traces unchanged.</p>
+</figure>
+
+<figure class="tp-chart" role="img" aria-label="Conformance: 11,569 agree, 160 gaps by design, 3 refused, 0 disagree, of 11,732 cases">
+  <figcaption class="tp-chart-title">Conformance: each case is a Python expression run by CPython and by TLC</figcaption>
   <div class="tp-stack">
     <span class="tp-seg tp-seg-agree" style="width: 98.61%"></span>
     <span class="tp-seg tp-seg-gap" style="width: 1.36%"></span>
     <span class="tp-seg tp-seg-refused" style="width: 0.03%"></span>
   </div>
   <div class="tp-legend">
-    <span><i class="tp-seg-agree"></i>11,569 agree</span>
-    <span><i class="tp-seg-gap"></i>160 gaps by design</span>
-    <span><i class="tp-seg-refused"></i>3 refused</span>
-    <span><i class="tp-seg-disagree"></i>0 disagree</span>
+    <span><i class="tp-seg-agree"></i><b>11,569</b> agree</span>
+    <span><i class="tp-seg-gap"></i><b>160</b> gaps by design</span>
+    <span><i class="tp-seg-refused"></i><b>3</b> refused</span>
+    <span><b>0</b> disagree</span>
   </div>
-  <div class="tp-chart-note">Values, exception classes and messages must match. Measured in <a href="https://github.com/theexperiencecompany/tla-py/pull/16">#16</a>.</div>
-</div>
-
-<div class="tp-chart" role="img" aria-label="TLC time on large models before and after the speedup">
-  <div class="tp-chart-title">TLC time on tla-py's translation, before and after <a href="https://github.com/theexperiencecompany/tla-py/pull/8">#8</a></div>
-  <div class="tp-bar-row"><span class="tp-bar-label">link_code, 70,252 states</span><span class="tp-bar"><span style="width: 4.29%"></span></span><span class="tp-bar-value">487.1 s → 20.9 s <b>23.3×</b></span></div>
-  <div class="tp-bar-row"><span class="tp-bar-label">effect_claims, 18,199 states</span><span class="tp-bar"><span style="width: 7.66%"></span></span><span class="tp-bar-value">85.9 s → 6.6 s <b>13.0×</b></span></div>
-  <div class="tp-bar-row"><span class="tp-bar-label">subagent_dispatch, 715 states</span><span class="tp-bar"><span style="width: 23.92%"></span></span><span class="tp-bar-value">2.6 s → 0.6 s <b>4.2×</b></span></div>
-  <div class="tp-chart-note">Filled bar: time after, as a share of the time before. Wall-clock time from <code>benchmarks/bench.py</code> on an M4 Mac mini (after: median of 3 runs; before: 1 run); verdicts, state counts and traces unchanged.</div>
-</div>
+  <p class="tp-chart-note">Values, exception classes and messages must match. Measured in <a href="https://github.com/theexperiencecompany/tla-py/pull/16">#16</a>.</p>
+</figure>
 
 <p class="tp-muted">Fuzz: 500 seeds in each of 7 lanes on <a href="https://github.com/theexperiencecompany/tla-py/pull/26">#26</a>; 22 env-lane seeds stopped at the state bound. Tests: <code>pytest --collect-only</code> on main.</p>

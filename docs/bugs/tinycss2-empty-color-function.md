@@ -5,8 +5,11 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+2 −0"
+category: crash
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 9)"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2.parse_color crashes on an empty color() function.
 

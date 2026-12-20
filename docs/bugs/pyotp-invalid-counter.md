@@ -5,10 +5,63 @@ stars: 3362
 downloads: 45439133
 verified: 2026-12-20
 fix: "+2 −0"
+category: correctness
+featured: true
 engine: python
 blocked: "tla-py can't translate the method .endswith (line 8)"
+issue: pyauth/pyotp#220
 ---
 # pyotp.parse_uri accepts negative and oversized HOTP counters.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [pyauth/pyotp#220](https://github.com/pyauth/pyotp/issues/220) <span class="gh-muted">· open</span>
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [pyauth/pyotp#221](https://github.com/pyauth/pyotp/pull/221) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+10</span> <span class="fix-del">−0</span>
+
+</div>
+
+??? note pr-diff "Diff of #221"
+
+    ```diff
+    diff --git a/src/pyotp/__init__.py b/src/pyotp/__init__.py
+    index c60d9f6..04318cf 100644
+    --- a/src/pyotp/__init__.py
+    +++ b/src/pyotp/__init__.py
+    @@ -124,6 +124,8 @@ def parse_uri(uri: str, *, hotp_factory: Callable[..., HOTP] = HOTP, totp_factor
+         if parsed_uri.netloc == "totp":
+             return totp_factory(secret, **otp_data)
+         elif parsed_uri.netloc == "hotp":
+    +        if not 0 <= otp_data.get("initial_count", 0) < 2**64:
+    +            raise ValueError("HOTP counter must be an unsigned 64-bit integer")
+             return hotp_factory(secret, **otp_data)
+     
+         raise ValueError("Not a supported OTP type")
+    diff --git a/test.py b/test.py
+    index 1c039d4..8527fee 100755
+    --- a/test.py
+    +++ b/test.py
+    @@ -917,6 +917,14 @@ class LegacyHOTP(pyotp.HOTP):
+             self.assertEqual(otp.byte_secret(), b"123456789")
+             self.assertEqual((otp.issuer, otp.name, otp.initial_count), ("Issuer", "Name", 7))
+     
+    +    def test_hotp_counter_out_of_range(self):
+    +        base = "otpauth://hotp/Example?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter="
+    +        for counter in ("-1", str(2**64)):
+    +            with self.subTest(counter=counter):
+    +                with self.assertRaises(ValueError):
+    +                    pyotp.parse_uri(base + counter)
+    +        self.assertEqual(pyotp.parse_uri(base + "0").initial_count, 0)
+    +
+         def test_totp_factory_can_override_minimum_secret_length(self):
+             class LegacyTOTP(pyotp.TOTP):
+                 min_secret_length_bits: ClassVar[int] = 72
+    ```
+
+    [Full diff on GitHub](https://github.com/pyauth/pyotp/pull/221.diff)
+
+<!-- status:end -->
 
 `parse_uri` accepts `counter=-1` and `counter=18446744073709551616` (2^64). HOTP counters are 8-byte unsigned integers per RFC 4226, and pyotp itself raises `ValueError` when asked to generate with a negative counter.
 

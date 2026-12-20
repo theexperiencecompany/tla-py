@@ -12,10 +12,15 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from tla_py.library import READ_METHODS
 from tla_py.objects import HEAP_FIELD
 
 if TYPE_CHECKING:
     from tla_py.translate import _Function, _Translator
+
+
+# The name a call through a variable binds the bound method's container to, inside each arm.
+BOUND = "__tlapy_bound__"
 
 
 class Use(StrEnum):
@@ -41,6 +46,8 @@ METHOD_ARGUMENTS: dict[str, tuple[Use, ...]] = {
     "reverse": (),
     "sort": (Use.VALUE,),
 }
+# Built-in methods a value may hold bound to its receiver: x.append, d.get.
+BINDABLE = frozenset(METHOD_ARGUMENTS) | frozenset(READ_METHODS)
 # x op= y on a list or set changes it in place: the operator's own test of x, and the new container.
 IN_PLACE: dict[type[ast.operator], tuple[str, str]] = {
     ast.Add: ('{x}.t = "list"', "LET m == MExtend({x}, {y}) IN IF IsExc(m) THEN m ELSE m.c"),
@@ -56,6 +63,7 @@ class HeapTranslation:
     """Translator methods for containers in the heap; self is the _Translator."""
 
     holds_containers: bool
+    _used_values: tuple[frozenset[str], frozenset[str]] | None = None
 
     @property
     def has_heap(self: "_Translator") -> bool:
@@ -118,6 +126,105 @@ class HeapTranslation:
             return f"{result}.ret"
         lift = "Lift" if raw else "LiftLoad"
         return f"{lift}({env}.{HEAP_FIELD}, {result}.{HEAP_FIELD}, {result}.ret)"
+
+    def _values_used(self: "_Translator") -> tuple[frozenset[str], frozenset[str]]:
+        """The built-in method names read as values (x.append, not x.append(...)), and the module functions
+        named as values: what a call through a variable may run."""
+        if self._used_values is None:
+            nodes = [*self.function_nodes.values(), *self.method_nodes.values()]
+            called = {id(sub.func) for node in nodes for sub in ast.walk(node) if isinstance(sub, ast.Call)}
+            methods: set[str] = set()
+            functions: set[str] = set()
+            for node in nodes:
+                for sub in ast.walk(node):
+                    if id(sub) in called or not isinstance(getattr(sub, "ctx", None), ast.Load):
+                        continue
+                    if isinstance(sub, ast.Attribute) and sub.attr in BINDABLE:
+                        methods.add(sub.attr)
+                    elif isinstance(sub, ast.Name) and isinstance(self.function_nodes.get(sub.id), ast.FunctionDef):
+                        functions.add(sub.id)
+            self._used_values = (frozenset(methods), frozenset(functions))
+        return self._used_values
+
+    def _bound_method(
+        self: "_Translator", node: ast.Attribute, function: "_Function", env: str, renames: dict[str, str]
+    ) -> str:
+        """x.append as a value: the method bound to the container x refers to; an object's attribute as before."""
+        receiver = self._fresh("bm")
+        bound = f'[t |-> "bound", r |-> {receiver}, m |-> "{node.attr}"]'
+        attribute = self._attribute(node, function, env, renames) if self.classes.is_used else bound
+        return (
+            f"(LET {receiver} == {self._expr(node.value, function, env, renames, raw=True)} IN "
+            f'IF IsExc({receiver}) THEN {receiver} ELSE IF {receiver}.t = "ref" THEN {attribute} ELSE {bound})'
+        )
+
+    def is_dynamic_call(self: "_Translator", call: ast.Call, function: "_Function", renames: dict[str, str]) -> bool:
+        """A call through a variable: write(x) after write = parts.append, or a function passed as an argument."""
+        return (
+            self.holds_containers
+            and isinstance(call.func, ast.Name)
+            and call.func.id not in self.function_nodes
+            and (call.func.id in function.locals or call.func.id in renames or call.func.id in self.state)
+        )
+
+    def _dynamic_call(
+        self: "_Translator",
+        call: ast.Call,
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        then: Callable[[str, str], str] | None,
+    ) -> str:
+        """Call what a variable holds: a bound method runs on its container, a function value runs. With then,
+        a statement; without, an expression, where a method that changes its container stops the check."""
+        methods, functions = self._values_used()
+        callee = self._fresh("f")
+        field = self._fresh("bound")
+        function.extra_fields.append(field)
+        inner = {**renames, BOUND: field}
+        arm_env = self._fresh("e")
+        arms = []
+        for method in sorted(methods):
+            if then is None and method in METHOD_ARGUMENTS:
+                body = f'Gap("calling .{method} through a variable inside an expression; call it in a statement")'
+            else:
+                target = ast.Attribute(value=ast.Name(id=BOUND, ctx=ast.Load()), attr=method, ctx=ast.Load())
+                made = ast.fix_missing_locations(
+                    ast.copy_location(ast.Call(func=target, args=call.args, keywords=call.keywords), call)
+                )
+                body = self._run(made, function, arm_env, inner, then)
+            arms.append(f'{callee}.t = "bound" /\\ {callee}.m = "{method}" -> {body}')
+        for name in sorted(functions):
+            self._require(name)
+            made = ast.fix_missing_locations(
+                ast.copy_location(
+                    ast.Call(func=ast.Name(id=name, ctx=ast.Load()), args=call.args, keywords=call.keywords), call
+                )
+            )
+            arms.append(
+                f'{callee}.t = "fn" /\\ {callee}.n = "{name}" -> {self._run(made, function, arm_env, inner, then)}'
+            )
+        unknown = 'Gap("calling a value tla-py doesn\'t model calling")'
+        arms.append(f"OTHER -> {unknown if then is None else f'Raise({env}, {unknown})'}")
+        dispatch = "CASE " + "\n    [] ".join(arms) if len(arms) > 1 else arms[0].removeprefix("OTHER -> ")
+        reached = f'[{env} EXCEPT !.{field} = IF {callee}.t = "bound" THEN {callee}.r ELSE PyNone]'
+        return self._with_value(
+            self._expr(call.func, function, env, renames, raw=True),
+            env,
+            lambda value: f"(LET {callee} == {value} IN LET {arm_env} == {reached} IN {dispatch})",
+        )
+
+    def _run(
+        self: "_Translator",
+        call: ast.Call,
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        then: Callable[[str, str], str] | None,
+    ) -> str:
+        if then is None:
+            return self._expr(call, function, env, renames, raw=True)
+        return self._effect(call, function, env, renames, then)
 
     def is_advance(self: "_Translator", call: ast.Call) -> bool:
         """next(it) or next(it, default) on an iterator a name holds: a change of the heap, so a statement."""
@@ -214,7 +321,7 @@ class HeapTranslation:
         def change(container: str, values: list[str], heap: str) -> str:
             if method == "remove":
                 return f"MRemoveH({heap}, {container}, {values[0]})"
-            return operator([container, *values]).replace("LAMBDA x: x,", f"LAMBDA x: Load({heap}, x),")
+            return operator([container, *values])
 
         receiver = self._expr(call.func.value, function, env, renames, raw=True)  # type: ignore[attr-defined]
         return self._change_container(receiver, arguments, env, change, then)

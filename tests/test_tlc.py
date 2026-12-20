@@ -9,7 +9,7 @@ from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
 from tla_py.tlc import run_tlc
-from tla_py.translate import TranslationError, translate
+from tla_py.translate import translate
 from tla_py.verdict import Outcome
 
 ROOT = Path(__file__).parent
@@ -60,17 +60,6 @@ def test_deposit_race_trace_comes_back_from_tlc(tmp_path: Path):
         "write('bob')",
     ]
     assert result.trace[-1].state["balance"] == 1
-
-
-def test_helper_that_changes_its_parameter_is_refused(tmp_path: Path):
-    source = tmp_path / "alias.py"
-    source.write_text(
-        "items = []\n\n\ndef _add(target: list, value: int) -> None:\n    target.append(value)\n\n\n"
-        "def push() -> None:\n    if len(items) < 2:\n        _add(items, 1)\n"
-    )
-    model = load_model(source)
-    with pytest.raises(TranslationError, match="changes its parameter target in place"):
-        translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
 
 
 def test_failing_call_label_raises_the_error_tlc_reported(tmp_path: Path):

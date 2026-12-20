@@ -25,7 +25,6 @@ class Hoister:
         is_effect: Callable[[ast.Call], bool],
         is_container_method: Callable[[ast.Call], bool],
         is_isolated: Callable[[ast.Call, ast.expr], bool],
-        changed_in_place: frozenset[str] = frozenset(),
         changed_names: frozenset[str] = frozenset(),
     ) -> None:
         """is_container_method: a call that may change a list, dict or set receiver in place, which has no
@@ -34,7 +33,6 @@ class Hoister:
         self.is_effect = is_effect
         self.is_container_method = is_container_method
         self.is_isolated = is_isolated
-        self.changed_in_place = changed_in_place
         self.changed_names = changed_names
         self.globals: set[str] = set()
         self.counter = itertools.count(1)
@@ -236,11 +234,7 @@ class Hoister:
 
     def _check_held(self, operand: ast.expr, effects: list[ast.Call]) -> None:
         """An operand read before a state change holds a copy in TLA+; refuse when the change could alter it."""
-        reads_container = any(
-            (isinstance(sub, ast.Attribute) and sub.attr in self.changed_in_place)
-            or (isinstance(sub, ast.Name) and sub.id in self.changed_names)
-            for sub in ast.walk(operand)
-        )
+        reads_container = any(isinstance(sub, ast.Name) and sub.id in self.changed_names for sub in ast.walk(operand))
         if reads_container and not all(self.is_isolated(effect, operand) for effect in effects):
             raise self._error("a call that changes state after reading a container it may change", operand)
 

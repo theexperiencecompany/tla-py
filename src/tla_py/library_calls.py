@@ -37,6 +37,7 @@ from tla_py.library import (
     signature,
     string_literal,
 )
+from tla_py.objects import HEAP_FIELD
 from tla_py.regex import compile_pattern, template
 
 if TYPE_CHECKING:
@@ -732,6 +733,9 @@ class LibraryCalls:
         """list.sort(key=..., reverse=...): the operator, and the call left with reverse as its one argument."""
         bound = self._named(signature("*, key=, reverse=", ""), call)
         keyed = self._key_function(bound["key"], function, env, renames)
+        if keyed == IDENTITY and self.holds_containers:
+            # Items that refer to lists compare by what the lists hold.
+            keyed = f"LAMBDA x: Load({env}.{HEAP_FIELD}, x)"
         reverse = bound["reverse"] if bound["reverse"] is not None else ast.Constant(value=False)
         return (
             lambda values: f"MSort({values[0]}, {keyed}, {values[1]})",

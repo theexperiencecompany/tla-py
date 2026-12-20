@@ -346,8 +346,6 @@ class Classes:
 
         for value in values:
             visit(value)
-        if not self.holds_containers:
-            _check_unshared_containers(values)
 
         def refer(value: object) -> str | None:
             if isinstance(value, list | dict | set):
@@ -538,6 +536,7 @@ def _walk_operators() -> list[str]:
         "         IF \\E i \\in 1..Len(seen) : seen[i] = v.id THEN seen ELSE Visit(h, h[v.id].v, Append(seen, v.id))",
         "    [] v.t \\in SeqKinds -> VisitSeq(h, v.v, seen)",
         '    [] v.t = "iter" -> VisitSeq(h, <<v.s>> \\o v.v, seen)',
+        '    [] v.t = "bound" -> Visit(h, v.r, seen)',
         '    [] v.t = "dict" -> VisitSeq(h, [i \\in 1..(2 * Len(v.k)) |->',
         "                          IF i % 2 = 1 THEN v.k[(i + 1) \\div 2] ELSE v.v[i \\div 2]], seen)",
         '    [] v.t \\in {"set", "frozenset"} ->',
@@ -557,6 +556,7 @@ def _walk_operators() -> list[str]:
         '  CASE v.t \\in {"ref", "cref"} -> [v EXCEPT !.id = HeapPosition(seen, @)]',
         "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
         '    [] v.t = "iter" -> [v EXCEPT !.s = Renumber(@, seen), !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]',
+        '    [] v.t = "bound" -> [v EXCEPT !.r = Renumber(@, seen)]',
         '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Renumber(@[i], seen)],',
         "                               !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
         "    [] OTHER -> v",
@@ -570,6 +570,7 @@ def _walk_operators() -> list[str]:
         '  CASE v.t \\in {"ref", "cref"} -> [v EXCEPT !.id = @ + k]',
         "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",
         '    [] v.t = "iter" -> [v EXCEPT !.s = Shift(@, k), !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]',
+        '    [] v.t = "bound" -> [v EXCEPT !.r = Shift(@, k)]',
         '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Shift(@[i], k)],',
         "                               !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",
         "    [] OTHER -> v",
@@ -627,37 +628,6 @@ def instances(value: object) -> Iterator[object]:
         elif is_instance(current):
             yield current
             stack.extend(instance_fields(current).values())
-
-
-def _check_unshared_containers(values: list[object]) -> None:
-    """Refuse a list, dict or set reachable twice: TLA+ copies containers, so sharing one would be lost."""
-    seen: set[int] = set()
-    visited: set[int] = set()
-
-    def walk(value: object) -> None:
-        if isinstance(value, list | dict | set):
-            if id(value) in seen:
-                raise TranslationError(
-                    "two places in the state hold one list, dict or set, which tla-py's TLA+ copies; "
-                    "give each its own copy"
-                )
-            seen.add(id(value))
-        if id(value) in visited:
-            return
-        visited.add(id(value))
-        if isinstance(value, list | tuple | set | frozenset):
-            for item in value:
-                walk(item)
-        elif isinstance(value, dict):
-            for key, item in value.items():
-                walk(key)
-                walk(item)
-        elif is_instance(value):
-            for item in instance_fields(value).values():
-                walk(item)
-
-    for value in values:
-        walk(value)
 
 
 def _slot_names(cls: type) -> frozenset[str] | None:

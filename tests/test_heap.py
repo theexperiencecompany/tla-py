@@ -6,7 +6,6 @@ import pytest
 
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
-from tla_py.heap import SWITCH
 from tla_py.model import load_model
 from tla_py.tlc import run_tlc
 from tla_py.translate import translate
@@ -196,9 +195,152 @@ def take() -> None:
 """
 
 
-@pytest.fixture
-def heap(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(SWITCH, "1")
+# Once refused, as the translation copied containers: a class given the caller's list, a container
+# read into a name before it changes, a shared list stored inside a new one, a helper that changes its parameter.
+CALLERS_LIST = """
+class Bag:
+    def __init__(self, items: list[int]) -> None:
+        self.items = items
+
+
+bag = Bag([])
+
+
+def add() -> None:
+    if len(bag.items) < 2:
+        bag.items.append(1)
+"""
+
+ESCAPED = """
+class Box:
+    def __init__(self) -> None:
+        self.items = []
+
+
+box = Box()
+seen = 0
+
+
+def step() -> None:
+    global seen
+    alias = box.items
+    if len(alias) < 2:
+        box.items.append(1)
+        seen = len(alias)
+
+
+def seen_every_append() -> bool:
+    return seen == len(box.items)
+"""
+
+NESTED_SHARED = """
+class Box:
+    def __init__(self) -> None:
+        self.rows = [[]]
+
+
+box = Box()
+shared: list[int] = []
+
+
+def share() -> None:
+    if not box.rows[0]:
+        box.rows = [shared]
+
+
+def grow() -> None:
+    if len(box.rows[0]) < 1:
+        box.rows[0].append(1)
+
+
+def shared_stays_empty() -> bool:
+    return not shared
+"""
+
+HELPER_PARAMETER = """
+items = []
+
+
+def _add(target: list, value: int) -> None:
+    target.append(value)
+
+
+def push() -> None:
+    if len(items) < 2:
+        _add(items, 1)
+
+
+def at_most_one() -> bool:
+    return len(items) <= 1
+"""
+
+CHAINED = """
+root: list[list[int]] = []
+done = False
+
+
+def build() -> None:
+    global root, done
+    if done:
+        return
+    top = tokens = []
+    inner = []
+    tokens.append(inner)
+    tokens = inner
+    tokens.append(1)
+    root = top
+    done = True
+
+
+def nested_once() -> bool:
+    return root != [[1]]
+"""
+
+# rows[i].append(_bump()) appends to the row rows[i] named before _bump() changed i, as Python does.
+ROW_BEFORE_ARGUMENT = """
+i = 0
+rows = [[], []]
+
+
+def _bump() -> int:
+    global i
+    i = 1
+    return 7
+
+
+def step() -> None:
+    if not rows[0]:
+        rows[i].append(_bump())
+
+
+def second_row_empty() -> bool:
+    return not rows[1]
+"""
+
+BOUND_METHODS = """
+parts: list[str] = []
+
+
+def _emit_all(write, words):
+    for word in words:
+        write(word)
+
+
+def _shout(word: str) -> str:
+    return word.upper()
+
+
+def emit() -> None:
+    if len(parts) < 2:
+        write = parts.append
+        _emit_all(write, ["a"])
+        transform = _shout
+        parts.append(transform("b"))
+
+
+def not_both() -> bool:
+    return "".join(parts) != "aB"
+"""
 
 
 @pytest.mark.parametrize(
@@ -215,13 +357,36 @@ def heap(monkeypatch: pytest.MonkeyPatch) -> None:
         (REMOVE_WHILE_ITERATING, Outcome.INVARIANT),
         (DICT_GROWS_IN_LOOP, Outcome.EXCEPTION),
         (EXHAUSTED, Outcome.EXCEPTION),
+        (BOUND_METHODS, Outcome.INVARIANT),
+        (CALLERS_LIST, Outcome.PASSED),
+        (ESCAPED, Outcome.PASSED),
+        (NESTED_SHARED, Outcome.INVARIANT),
+        (HELPER_PARAMETER, Outcome.INVARIANT),
+        (CHAINED, Outcome.INVARIANT),
+        (ROW_BEFORE_ARGUMENT, Outcome.PASSED),
     ],
     ids=[
-        "aliased-names", "parameter", "local-row", "objects", "augmented", "dict-set", "for-rows",
-        "iterators", "remove-while-iterating", "dict-grows-in-loop", "exhausted",
-    ],  # fmt: skip
+        "aliased-names",
+        "parameter",
+        "local-row",
+        "objects",
+        "augmented",
+        "dict-set",
+        "for-rows",
+        "iterators",
+        "remove-while-iterating",
+        "dict-grows-in-loop",
+        "exhausted",
+        "bound-methods",
+        "callers-list",
+        "escaped",
+        "nested-shared",
+        "helper-parameter",
+        "chained",
+        "row-before-argument",
+    ],
 )
-def test_shared_containers_agree_with_python(heap: None, source: str, outcome: Outcome, tmp_path: Path):
+def test_shared_containers_agree_with_python(source: str, outcome: Outcome, tmp_path: Path):
     path = tmp_path / "model.py"
     path.write_text(source)
     model = load_model(path)

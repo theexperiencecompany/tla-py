@@ -1,8 +1,8 @@
 """Turn a state into a hashable key, so two equal states are searched once.
 
-Objects (class instances) are keyed by where they sit in the state, not by address: each
-gets the number of the order a fixed walk first reaches it, so two names holding one object
-and two names holding equal copies key differently, and renumbering doesn't. The walk visits
+Objects (class instances) and lists, dicts and sets are keyed by where they sit in the state, not
+by address: each gets the number of the order a fixed walk first reaches it, so two names holding
+one list and two names holding equal copies key differently, and renumbering doesn't. The walk visits
 values left to right, a dict's keys and values item by item, and an object's attributes in
 name order; objects.Canon walks the TLA+ heap in the same order.
 """
@@ -16,8 +16,6 @@ import types
 import uuid
 from collections import deque
 from collections.abc import Callable
-
-from tla_py.heap import heap_collections
 
 PLAIN_TYPES = (bool, int, float, complex, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.timedelta, uuid.UUID, pathlib.PurePath)
@@ -78,7 +76,6 @@ def _slots(cls: type) -> tuple[str, ...]:
 class _Walk:
     def __init__(self, hook: Hook | None) -> None:
         self.hook = hook
-        self.shares_containers = heap_collections()
         self.numbers: dict[int, int] = {}
         # Keep each numbered object alive so its id can't be reused within one walk.
         self.held: list[object] = []
@@ -96,13 +93,13 @@ class _Walk:
             return (type(value).__name__, repr(value))
         if isinstance(value, enum.Enum):
             return ("enum", type(value).__qualname__, value.name)
-        if self.shares_containers and isinstance(value, list | dict | set):
+        if isinstance(value, list | dict | set):
             # A list, dict or set two names hold is one object, as in the TLA+ heap: keyed like objects.
             number = self.numbers.get(id(value))
             if number is not None:
                 return ("ref", number)
             return (type(value).__name__, self._number(value), self._contents(value))
-        if isinstance(value, list | tuple | deque | dict | set | frozenset):
+        if isinstance(value, tuple | deque | frozenset):
             return (type(value).__name__, self._contents(value))
         if is_instance(value):
             number = self.numbers.get(id(value))

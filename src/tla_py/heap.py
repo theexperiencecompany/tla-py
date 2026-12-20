@@ -14,19 +14,10 @@ the items keep their references. After every step objects.Canon renumbers the he
 what nothing reaches, so two states that differ only in heap numbering are one state.
 """
 
-import os
-
-# Set to 1 to translate lists, dicts and sets as shared heap objects; the default copies them.
-SWITCH = "TLA_PY_HEAP_COLLECTIONS"
 # The cls of a heap entry that holds a list, dict or set.
 CONTAINER = "#c"
 # The tags of the values Alloc moves into the heap: the mutable containers.
 MUTABLE = ("list", "dict", "set", "iter")
-
-
-def heap_collections() -> bool:
-    """Are lists, dicts and sets heap objects in this translation?"""
-    return os.environ.get(SWITCH) == "1"
 
 
 def container_operators() -> list[str]:
@@ -52,6 +43,7 @@ def container_operators() -> list[str]:
         f'         ELSE [h |-> Append(s.h, [cls |-> "{CONTAINER}", v |-> [x EXCEPT !.v = s.v]]),',
         "               v |-> CRef(Len(s.h) + 1)]",
         f'    [] x.t = "set" -> [h |-> Append(h, [cls |-> "{CONTAINER}", v |-> x]), v |-> CRef(Len(h) + 1)]',
+        '    [] x.t = "bound" -> LET a == Alloc(h, x.r) IN [h |-> a.h, v |-> [x EXCEPT !.r = a.v]]',
         "    [] OTHER -> [h |-> h, v |-> x]",
         "AllocSeq(h, s) ==",
         "  IF s = <<>> THEN [h |-> h, v |-> <<>>]",
@@ -65,6 +57,7 @@ def container_operators() -> list[str]:
         '    [] x.t = "ref" ->',
         '         IF x.id > n THEN Assert(FALSE, "tla-py-gap: an object made by a call inside an expression") ELSE x',
         "    [] x.t \\in Holders -> [x EXCEPT !.v = [i \\in 1..Len(@) |-> Inline(h, n, @[i])]]",
+        '    [] x.t = "bound" -> [x EXCEPT !.r = Inline(h, n, @)]',
         "    [] OTHER -> x",
         "(* Did a call that ran on heap h0 and left h1 change nothing that was there before? *)",
         "Kept(h0, h1) == Len(h1) >= Len(h0) /\\ SubSeq(h1, 1, Len(h0)) = h0",

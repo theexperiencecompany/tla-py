@@ -29,7 +29,6 @@ from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
-from tla_py.heap import heap_collections
 from tla_py.hoist import Hoister
 from tla_py.library import (
     ASCII_ALPHABET,
@@ -46,8 +45,8 @@ from tla_py.model import Action, Model
 from tla_py.objects import HEAP, HEAP_FIELD, Classes, Decoder, instances
 from tla_py.properties import PropertyKind
 from tla_py.toplevel import live_definitions
-from tla_py.translate_heap import HeapTranslation
-from tla_py.translate_objects import FACTORY_SENTINEL, AttributeRoot, ObjectTranslation, attribute_safety
+from tla_py.translate_heap import BINDABLE, HeapTranslation
+from tla_py.translate_objects import FACTORY_SENTINEL, ObjectTranslation, names_changed_in_place
 from tla_py.walrus import has_walrus, hoist
 
 MODULE_NAME = "TlaPyModel"
@@ -235,8 +234,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self.classes = classes or Classes(
             model.module, self.tree, _model_values(model), set(self.exceptions), self.grafter.method_refusals
         )
-        # Lists, dicts and sets as shared heap objects (tla_py.heap); async models still copy them.
-        self.holds_containers = heap_collections() and not model.is_async
+        # Lists, dicts and sets are shared heap objects (tla_py.heap); a model with async actions copies them.
+        self.holds_containers = not model.is_async
         self.classes.holds_containers = self.holds_containers
         if self.has_heap:
             if HEAP in self.state:
@@ -258,7 +257,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             - MUTATING_METHODS.keys()
         )
         self.raw_store_functions: set[str] = set()
-        self.attributes = attribute_safety(self.tree)
         self.constant_objects = _constant_objects(self.tree, model)
         methods_by_name: dict[str, list[ast.FunctionDef]] = {}
         for node in self.method_nodes.values():
@@ -269,12 +267,14 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             [name for name, written in model.writes.items() if written],
             self.classes.by_name,
         )
+        # A container in the heap is a reference a temporary can hold, so a call may move out of the
+        # arguments of a method that changes it; copied containers (an async model's) have no identity to keep.
+        copies = not self.holds_containers
         self.hoister = Hoister(
             lambda call: self.effects.must_be_statement(call) or self.is_advance(call),
-            lambda call: isinstance(call.func, ast.Attribute) and call.func.attr in MUTATING_METHODS,
+            lambda call: copies and isinstance(call.func, ast.Attribute) and call.func.attr in MUTATING_METHODS,
             self.is_isolated_effect,
-            self.attributes.in_place,
-            self.attributes.names_in_place,
+            names_changed_in_place(self.tree) if copies else frozenset(),
         )
         # Reads of a field that can't hold an exception: state, and parameters no except clause rebinds.
         self.plain_reads: set[str] = set()
@@ -1162,6 +1162,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             return self._mutating_method(value, function, env, renames, then)
         if isinstance(value, ast.Call) and self.is_advance(value):
             return self._advance(value, function, env, renames, then)
+        if isinstance(value, ast.Call) and self.is_dynamic_call(value, function, renames):
+            return self._dynamic_call(value, function, env, renames, then)
         return self._with_value(
             self._expr(value, function, env, renames, raw=True), env, lambda result: then(env, result)
         )
@@ -1319,7 +1321,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
 
     def _path_update(
         self,
-        root: "str | AttributeRoot",
+        root: str,
         keys: list[ast.expr],
         function: _Function,
         env: str,
@@ -1327,9 +1329,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         change: Callable[[str, Callable[[str, str], str]], str],
         then: Callable[[str, str], str],
     ) -> str:
-        """Read root[k1]...[kn], let change() replace it, and write each level back."""
-        if isinstance(root, AttributeRoot):
-            return self._attribute_update(root, keys, function, env, renames, change, then)
+        """Read root[k1]...[kn], let change() replace it, and write each level back: a copied container
+        (an async model's) changes by replacing every level that holds it."""
         field_name = self._field(root, function, renames, line=None)
         root_value = f"{env}.{field_name}"
         if field_name.startswith("g_"):
@@ -1365,10 +1366,15 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
     def _assign_all(
         self, targets: list[ast.expr], value: str, function: _Function, env: str, renames: dict[str, str]
     ) -> str:
-        result = env
-        for target in targets:
-            result = self._assign_in(target, value, function, result, renames)
-        return result
+        """a = b = value: the value is stored once, so every target holds the one list Python made."""
+
+        def assign(after: str, stored: str) -> str:
+            result = after
+            for target in targets:
+                result = self._assign_in(target, stored, function, result, renames)
+            return result
+
+        return self._stored(value, env, assign) if len(targets) > 1 else assign(env, value)
 
     def _assign(self, target: ast.expr, value: str, function: _Function, env: str, renames: dict[str, str]) -> str:
         return self._assign_in(target, value, function, env, renames)
@@ -1458,29 +1464,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         operator = _binary_operator(op, target.lineno)
         if self.holds_containers and isinstance(target, ast.Name | ast.Attribute | ast.Subscript):
             return self._heap_augmented(target, op, value, operator, function, env, renames)
-        if isinstance(target, ast.Attribute):
-            # += on a list changes it in place; another holder of that list would see it, which TLA+ values can't.
-            shared = target.attr not in self.attributes.safe
-
-            def combine(old: str, right: str) -> str:
-                result = f"{operator}({old}, {right})"
-                if not shared:
-                    return result
-                return f'IF {old}.t \\in {{"list", "dict", "set"}} THEN Gap("+= on a shared container") ELSE {result}'
-
-            return self._with_value(
-                self._attribute(target, function, env, renames),
-                env,
-                lambda old: self._with_value(
-                    self._expr(value, function, env, renames),
-                    env,
-                    lambda right: self._with_value(
-                        combine(old, right),
-                        env,
-                        lambda new: self._set_attribute(target, new, function, env, renames),
-                    ),
-                ),
-            )
         if isinstance(target, ast.Name):
             current = self._expr(target, function, env, renames)
             return self._with_value(
@@ -1935,6 +1918,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 value = self._attribute_value(node, function, renames)
                 if value is not UNRESOLVED:
                     return to_tla(value)
+                if self.holds_containers and node.attr in BINDABLE:
+                    bound = self._bound_method(node, function, env, renames)
+                    return bound if raw else self._load(bound, env)
                 attribute = self._attribute(node, function, env, renames)
                 return attribute if raw else self._load(attribute, env)
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
@@ -1980,6 +1966,10 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             read = f"{env}.g_{name}"
             self.plain_reads.add(read)
             return read
+        if self.holds_containers and isinstance(self.function_nodes.get(name), ast.FunctionDef):
+            # A module function as a value: calling what holds it runs the function (see _dynamic_call).
+            self._require(name)
+            return f'[t |-> "fn", n |-> "{name}"]'
         value = getattr(self.model.module, name, getattr(builtins, name, None))
         if isinstance(value, type) and value in self.classes.by_class:
             return f'PyType("ref:{self.classes.by_class[value].name}")'
@@ -2109,6 +2099,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self, node: ast.Call, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False
     ) -> str:
         func = node.func
+        if self.is_dynamic_call(node, function, renames):
+            called = self._dynamic_call(node, function, env, renames, None)
+            return called if raw else self._load(called, env)
         if isinstance(func, ast.Name) and func.id in self.function_nodes:
             if self.model.writes.get(func.id):
                 raise TranslationError(
@@ -2471,16 +2464,14 @@ def _identity_test(right: ast.expr, right_name: str, left: ast.expr, left_name: 
     raise TranslationError("tla-py translates `is` only against None, True or False")
 
 
-def _path(node: ast.expr) -> tuple[str | AttributeRoot | None, list[ast.expr]]:
-    """Split a[k1][k2] into the root name a and the keys [k1, k2]; x.a[k1] has the object attribute x.a as root."""
+def _path(node: ast.expr) -> tuple[str | None, list[ast.expr]]:
+    """Split a[k1][k2] into the root name a and the keys [k1, k2]."""
     keys: list[ast.expr] = []
     while isinstance(node, ast.Subscript):
         if isinstance(node.slice, ast.Slice):
             return None, []
         keys.insert(0, node.slice)
         node = node.value
-    if isinstance(node, ast.Attribute):
-        return AttributeRoot(node.value, node.attr), keys
     return (node.id, keys) if isinstance(node, ast.Name) else (None, [])
 
 

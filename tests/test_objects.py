@@ -185,17 +185,6 @@ def test_two_names_for_one_object_see_each_others_changes():
     assert result.message == "Invariant total_small is violated."
 
 
-def test_changing_an_attribute_assigned_a_callers_list_is_refused(tmp_path: Path):
-    source = tmp_path / "shared_list.py"
-    source.write_text(
-        "class Bag:\n    def __init__(self, items: list[int]) -> None:\n        self.items = items\n\n\n"
-        "bag = Bag([])\n\n\ndef add() -> None:\n    if len(bag.items) < 2:\n        bag.items.append(1)\n"
-    )
-    model = load_model(source)
-    with pytest.raises(TranslationError, match=r"code changes \.items in place"):
-        translate(model, **SETTINGS)
-
-
 def test_explain_keeps_stdout_one_json_line_per_file_when_a_module_prints(tmp_path: Path, capsys):
     """Regression (GAIA scan): a module that printed while imported broke the scan's JSON lines."""
     source = tmp_path / "noisy.py"
@@ -310,35 +299,6 @@ def test_a_validator_that_changes_an_argument_does_not_change_the_next_combinati
     assert Tagged.model_construct(tags=[True], flag=True) in values
 
 
-def test_changing_an_attribute_whose_container_escaped_is_refused(tmp_path: Path):
-    model = load_model(
-        _write(
-            tmp_path,
-            "escaped",
-            "class Box:\n    def __init__(self) -> None:\n        self.items = []\n\n\nbox = Box()\nseen = 0\n\n\n"
-            "def step() -> None:\n    global seen\n    alias = box.items\n    if len(alias) < 2:\n"
-            "        box.items.append(1)\n        seen = len(alias)\n",
-        )
-    )
-    with pytest.raises(TranslationError, match=r"code changes \.items in place"):
-        translate(model, **SETTINGS)
-
-
-def test_a_shared_list_inside_a_fresh_one_is_refused_when_changed_in_place(tmp_path: Path):
-    model = load_model(
-        _write(
-            tmp_path,
-            "nested",
-            "class Box:\n    def __init__(self) -> None:\n        self.rows = [[]]\n\n\n"
-            "box = Box()\nshared: list[int] = []\n\n\n"
-            "def share() -> None:\n    if not box.rows[0]:\n        box.rows = [shared]\n\n\n"
-            "def grow() -> None:\n    if len(box.rows[0]) < 1:\n        box.rows[0].append(1)\n",
-        )
-    )
-    with pytest.raises(TranslationError, match=r"inside \.rows in place"):
-        translate(model, **SETTINGS)
-
-
 def test_an_augmented_global_whose_value_changes_it_is_refused(tmp_path: Path):
     """Review: n += bump() read n after bump() ran; Python reads it before."""
     model = load_model(
@@ -350,20 +310,6 @@ def test_an_augmented_global_whose_value_changes_it_is_refused(tmp_path: Path):
         )
     )
     with pytest.raises(TranslationError, match="augmented assignment"):
-        translate(model, **SETTINGS)
-
-
-def test_a_container_method_whose_argument_changes_the_receiver_path_is_refused(tmp_path: Path):
-    """Review: rows[i].append(bump()) with bump changing i appended to the wrong row."""
-    model = load_model(
-        _write(
-            tmp_path,
-            "rows",
-            "i = 0\nrows = [[], []]\n\n\ndef _bump() -> int:\n    global i\n    i = 1\n    return 7\n\n\n"
-            "def step() -> None:\n    if not rows[0]:\n        rows[i].append(_bump())\n",
-        )
-    )
-    with pytest.raises(TranslationError, match=r"arguments of \.append"):
         translate(model, **SETTINGS)
 
 

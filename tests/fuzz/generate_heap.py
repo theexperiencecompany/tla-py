@@ -44,6 +44,9 @@ HEAP_STATEMENTS = [
     "if len(grid[0]) < 3:\n    grid[0] += [v]",
     "items = [x for x in view if x != v]",
     "if len(items) < 3:\n    items.insert(0, n)",
+    "view = grid[0] = [v]",
+    "top = inner = []\ninner.append(v)\ngrid[v % 2] = top",
+    "first = second = table.setdefault(k, [])\nif len(first) < 2:\n    second.append(v)",
 ]
 
 HEAP_INVARIANTS = [

@@ -182,6 +182,14 @@ class LibraryCalls:
         if func.attr == "format" and isinstance(fixed, str):
             # A module-level template nothing reassigns: its fields are known before the model runs.
             return self._str_format(fixed, node, function, env, renames)
+        if func.attr == "_replace" and not node.args and all(keyword.arg for keyword in node.keywords):
+            # A namedtuple's _replace(field=value, ...); its fields keep the lists they hold.
+            names = ", ".join(string_literal(keyword.arg) for keyword in node.keywords)  # type: ignore[arg-type]
+            parts = [self._shallow(self._expr(func.value, function, env, renames, raw=True), env)]
+            parts += [self._expr(keyword.value, function, env, renames, raw=True) for keyword in node.keywords]
+            return self._strict(
+                parts, lambda values: f"NtReplace({values[0]}, <<{names}>>, <<{', '.join(values[1:])}>>)"
+            )
         callee = READ_METHODS.get(func.attr)
         if func.attr == "replace" and node.keywords and not node.args:
             callee = DATETIME_REPLACE

@@ -298,6 +298,9 @@ def _kind_of(kind: type) -> str:
         return "typing"
     if issubclass(kind, BaseException | type | enum.Enum) or kind.__module__ == "builtins":
         return "plain"
+    if issubclass(kind, list | dict | tuple):
+        # A namedtuple or a dict subclass is its contents, as the builtin it extends is, not its attributes.
+        return "plain"
     has_dict = kind.__dictoffset__ != 0
     if not has_dict and _slots(kind):
         return "slotted"

@@ -16,6 +16,12 @@ PyTuple(s) == [t |-> "tuple", v |-> s]
 PyDict(ks, vs) == [t |-> "dict", k |-> ks, v |-> vs]
 PySet(s) == [t |-> "set", v |-> s]
 PyFrozenSet(s) == [t |-> "frozenset", v |-> s]
+(* A namedtuple: a tuple that knows its class (n its name, cls where it lives) and its field names. *)
+PyNamedTuple(n, cls, f, s) == [t |-> "tuple", v |-> s, n |-> n, cls |-> cls, f |-> f]
+(* A dict subclass's dict: a dict that knows its class, so d[k] can run its __missing__. *)
+TagDict(d, n, cls) == IF d.t # "dict" THEN d ELSE [t |-> "dict", k |-> d.k, v |-> d.v, n |-> n, cls |-> cls]
+(* The plain tuple or dict a namedtuple or a dict subclass's dict holds: what slicing, + and copy() make. *)
+Plain(x) == IF x.t = "tuple" THEN PyTuple(x.v) ELSE IF x.t = "dict" THEN PyDict(x.k, x.v) ELSE x
 Unbound == [t |-> "unbound"]
 PyNotImplemented == [t |-> "notimpl"]
 (* A class as a value, by its name: a built-in type's own, "ref:" or "enum:" and tla-py's name for a model's. *)
@@ -42,7 +48,7 @@ Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable refe
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) ==
   CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
-    [] x.t = "tz" -> "datetime.timezone" [] x.t = "notimpl" -> "NotImplementedType" [] x.t = "type" -> "type" [] x.t = "gen" -> "generator" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] OTHER -> x.t
+    [] x.t = "tz" -> "datetime.timezone" [] x.t = "notimpl" -> "NotImplementedType" [] x.t = "type" -> "type" [] x.t = "gen" -> "generator" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] x.t \in {"tuple", "dict"} /\ "n" \in DOMAIN x -> x.n [] OTHER -> x.t
 (* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
 IsRef(x) == x.t = "ref"
 (* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
@@ -237,7 +243,9 @@ Repr(x) ==
     [] x.t = "datetime" -> DateTimeRepr(x)
     [] x.t = "tz" -> "datetime.timezone.utc"
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o "]"
-    [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
+    [] x.t = "tuple" /\ "f" \in DOMAIN x ->
+         x.n \o "(" \o Join([i \in 1..Len(x.v) |-> x.f[i] \o "=" \o Repr(x.v[i])]) \o ")"
+    [] x.t = "tuple" /\ "f" \notin DOMAIN x -> "(" \o Join([i \in 1..Len(x.v) |-> Repr(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Repr(x.k[i]) \o ": " \o Repr(x.v[i])]) \o "}"
     [] x.t = "enum" -> "<" \o x.cls \o "." \o x.n \o ": " \o Repr(x.v) \o ">"
     [] x.t = "ref" -> "<" \o x.cn \o " object>"
@@ -376,7 +384,7 @@ Add(a, b) ==
   ELSE IF a.t \in TimeKinds /\ b.t \in TimeKinds THEN TimeAdd(a, b)
   ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a + c.b, c.k)
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
-  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple", "bytes"} THEN [a EXCEPT !.v = a.v \o b.v]
+  ELSE IF a.t = b.t /\ a.t \in {"list", "tuple", "bytes"} THEN [Plain(a) EXCEPT !.v = a.v \o b.v]
   ELSE IF a.t = "bytes" /\ ~IsRef(b) /\ ~HasBase(b) THEN Err("TypeError", "can't concat " \o TypeName(b) \o " to bytes")
   ELSE BinTypeError("+", a, b)
 
@@ -395,8 +403,8 @@ Mul(a, b) ==
   ELSE IF IsReal(a) /\ IsReal(b)
     THEN LET ra == Rat(a) rb == Rat(b) IN
          IF ra.n * rb.n = 0 /\ (ra.n < 0 \/ rb.n < 0) THEN NegZero ELSE Norm(ra.n * rb.n, ra.k + rb.k)
-  ELSE IF a.t \in {"list", "tuple"} /\ IsNum(b) THEN [a EXCEPT !.v = Repeat(a.v, Num(b))]
-  ELSE IF IsNum(a) /\ b.t \in {"list", "tuple"} THEN [b EXCEPT !.v = Repeat(b.v, Num(a))]
+  ELSE IF a.t \in {"list", "tuple"} /\ IsNum(b) THEN [Plain(a) EXCEPT !.v = Repeat(a.v, Num(b))]
+  ELSE IF IsNum(a) /\ b.t \in {"list", "tuple"} THEN [Plain(b) EXCEPT !.v = Repeat(b.v, Num(a))]
   ELSE IF a.t = "str" /\ IsNum(b) THEN PyStr(RepeatStr(a.v, Num(b)))
   ELSE IF IsNum(a) /\ b.t = "str" THEN PyStr(RepeatStr(b.v, Num(a)))
   ELSE BinTypeError("*", a, b)
@@ -603,8 +611,14 @@ DelItem(c, i) ==
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object doesn't support item deletion")
 
 (* x.name of a value that isn't an object: dt.year and the like; any other attribute of a built-in value is a gap, never a guess. *)
+(* A namedtuple's field by name, or the AttributeError Python raises. *)
+NtField(x, name) ==
+  IF \E i \in 1..Len(x.f) : x.f[i] = name THEN x.v[CHOOSE i \in 1..Len(x.f) : x.f[i] = name]
+  ELSE IF name = "_fields" THEN PyTuple([i \in 1..Len(x.f) |-> PyStr(x.f[i])])
+  ELSE Err("AttributeError", "'" \o x.n \o "' object has no attribute '" \o name \o "'")
 GetField(x, name) ==
-  CASE x.t = "datetime" /\ name \in {"year", "month", "day"} -> PyInt(YMD(x.o)[CASE name = "year" -> "y" [] name = "month" -> "m" [] OTHER -> "d"])
+  CASE x.t = "tuple" /\ "f" \in DOMAIN x -> NtField(x, name)
+    [] x.t = "datetime" /\ name \in {"year", "month", "day"} -> PyInt(YMD(x.o)[CASE name = "year" -> "y" [] name = "month" -> "m" [] OTHER -> "d"])
     [] x.t = "datetime" /\ name = "hour" -> PyInt(x.s \div 3600)
     [] x.t = "datetime" /\ name = "minute" -> PyInt((x.s % 3600) \div 60)
     [] x.t = "datetime" /\ name = "second" -> PyInt(x.s % 60)
@@ -778,7 +792,19 @@ MItems(c) ==
   IF c.t = "dict" THEN [t |-> "dict_items", v |-> [i \in 1..Len(c.k) |-> PyTuple(<<c.k[i], c.v[i]>>)]]
   ELSE NoAttribute(c, "items")
 
-MCopy(c) == IF c.t \in {"list", "dict", "set"} THEN c ELSE NoAttribute(c, "copy")
+(* x._replace(name=value, ...): names and values in the order the call gave them. *)
+NtReplace(x, names, values) ==
+  IF ~(x.t = "tuple" /\ "f" \in DOMAIN x) THEN NoAttribute(x, "_replace")
+  ELSE LET unknown == SelectSeq(names, LAMBDA m : ~\E i \in 1..Len(x.f) : x.f[i] = m) IN
+       IF unknown # <<>>
+       THEN Err("ValueError", "Got unexpected field names: [" \o Join([j \in 1..Len(unknown) |-> "'" \o unknown[j] \o "'"]) \o "]")
+       ELSE [x EXCEPT !.v = [i \in 1..Len(x.v) |->
+              IF \E j \in 1..Len(names) : names[j] = x.f[i] THEN values[CHOOSE j \in 1..Len(names) : names[j] = x.f[i]]
+              ELSE x.v[i]]]
+NtAsdict(x) ==
+  IF ~(x.t = "tuple" /\ "f" \in DOMAIN x) THEN NoAttribute(x, "_asdict")
+  ELSE PyDict([i \in 1..Len(x.f) |-> PyStr(x.f[i])], x.v)
+MCopy(c) == IF c.t \in {"list", "dict", "set"} THEN Plain(c) ELSE NoAttribute(c, "copy")
 
 MIndex(c, x) ==
   IF c.t \notin {"list", "tuple"} THEN NoAttribute(c, "index")

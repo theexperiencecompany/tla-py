@@ -20,9 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py.model import load_model
+from tla_py.objects import HEAP_FIELD
 from tla_py.tla_values import format_value
 from tla_py.tlc_run import find_java, tlc_command
 from tla_py.translate import TranslationError, _Translator, runtime_modules, to_tla
+
+# A probe's state when the translation has a heap: an empty one, the probes holding no state of their own.
+EMPTY_HEAP = f"([{HEAP_FIELD} |-> <<>>])"
 
 CHUNK = 400
 # The modules a case may use, imported by the probe module and given to eval alike.
@@ -88,22 +92,24 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
             outcomes[index] = Outcome(case, "refused", str(error))
             continue
         kind, want = expected(case)
-        call = f"F_p{index}(Env_p{index})"
+        # With lists, dicts and sets in the heap, what a probe returns is read out of its heap.
+        returned = f"Load(r.{HEAP_FIELD}, r.ret)" if translator.holds_containers else "r.ret"
+        call = f"F_p{index}(Env_p{index}{EMPTY_HEAP if translator.has_heap else ''})"
         if kind == "gap":
             check = (
                 f'LET r == {call} IN IF r.ctl = "raise" /\\ r.exc.cls = "TlaPyGap" THEN Out({index}, "gap", r.exc.msg) '
-                f'ELSE Out({index}, "got", IF r.ctl = "raise" THEN r.exc.cls ELSE Repr(r.ret))'
+                f'ELSE Out({index}, "got", IF r.ctl = "raise" THEN r.exc.cls ELSE Repr({returned}))'
             )
         elif kind == "value":
             check = (
                 f'LET r == {call} IN IF r.ctl = "raise" /\\ r.exc.cls = "TlaPyGap" THEN Out({index}, "gap", r.exc.msg) '
                 f'ELSE IF r.ctl = "raise" THEN Out({index}, "got", r.exc.cls \\o "|" \\o r.exc.msg) '
-                f'ELSE IF r.ret = {want} THEN Out({index}, "agree", "") ELSE Out({index}, "got", Repr(r.ret))'
+                f'ELSE IF {returned} = {want} THEN Out({index}, "agree", "") ELSE Out({index}, "got", Repr({returned}))'
             )
         else:
             cls, message = want.split("|", 1)
             check = (
-                f'LET r == {call} IN IF r.ctl # "raise" THEN Out({index}, "got", Repr(r.ret)) '
+                f'LET r == {call} IN IF r.ctl # "raise" THEN Out({index}, "got", Repr({returned})) '
                 f'ELSE IF r.exc.cls = "TlaPyGap" THEN Out({index}, "gap", r.exc.msg) '
                 f"ELSE IF r.exc.cls = {json.dumps(cls)} /\\ r.exc.msg = {format_value(message)} "
                 f'THEN Out({index}, "agree", "") '
@@ -116,6 +122,7 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
         "EXTENDS PyLib",
         'Out(i, verdict, detail) == ToString(i) \\o "|" \\o verdict \\o "|" \\o detail',
         "ToFrozenSet(s) == LET r == ToSet(s) IN IF IsExc(r) THEN r ELSE PyFrozenSet(r.v)",
+        *(translator.classes.definitions() if translator.has_heap else []),
         *([f"RECURSIVE {', '.join(translator.recursive)}"] if translator.recursive else []),
         *(translator._env_operator(function) for function in functions),
         *translator.definitions,

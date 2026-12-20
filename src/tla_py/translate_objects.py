@@ -122,7 +122,7 @@ class ObjectTranslation:
         return to_tla(value)
 
     def _heap(self: "_Translator", env: str) -> str:
-        return f"{env}.{HEAP_FIELD}" if self.classes.is_used else "<<>>"
+        return f"{env}.{HEAP_FIELD}" if self.has_heap else "<<>>"
 
     # ------------------------------------------------------------ comparing
 
@@ -178,7 +178,8 @@ class ObjectTranslation:
             if isinstance(side, ast.Name) and side.id == FACTORY_SENTINEL:
                 return f'{other}.t = "factory"'
         return (
-            f'IF {left_name}.t = "ref" /\\ {right_name}.t = "ref" THEN {left_name}.id = {right_name}.id '
+            f'IF {left_name}.t = {right_name}.t /\\ {left_name}.t \\in {{"ref", "cref"}} '
+            f"THEN {left_name}.id = {right_name}.id "
             f"ELSE IF {left_name}.t # {right_name}.t THEN FALSE "
             f'ELSE IF {left_name}.t \\in {{"none", "bool", "enum", "type", "notimpl"}} THEN {left_name} = {right_name} '
             f'ELSE Assert(FALSE, "tla-py-gap: is between two {left_name}.t values")'
@@ -210,7 +211,8 @@ class ObjectTranslation:
                     tests.append(f'({value}.t = "ref" /\\ {value}.cls \\in {{{listed}}})')
             return f"PyBool({' \\/ '.join(tests)})"
 
-        return self._strict([self._expr(node.args[0], function, env, renames)], test)
+        tested = self._expr(node.args[0], function, env, renames, raw=True)
+        return self._strict([self._shallow(tested, env)], test)
 
     def _class_named(self: "_Translator", node: ast.expr) -> type:
         if (isinstance(node, ast.Constant) and node.value is None) or _is_none_type(node):
@@ -352,7 +354,10 @@ class ObjectTranslation:
             arms.append(f'{receiver}.cls = "{info.name}" -> {self._invoke(method, [receiver, *arguments], env)}')
         result = self._fresh("hk")
         body = case_arms([*arms, f"OTHER -> {gap}"])
-        return f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+        return (
+            f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc '
+            f"ELSE {self._returned(result, env, raw=False)})"
+        )
 
     def _truth(self: "_Translator", value: str, env: str, line: int) -> str:
         """bool(value): an object's __bool__, else its __len__, else Python's truth for the value."""
@@ -401,11 +406,11 @@ class ObjectTranslation:
         translatable = [method for method in candidates.values() if method.node is not None]
         if not translatable:
             return [
-                self._expr(argument, function, env, renames)
+                self._expr(argument, function, env, renames, raw=True)
                 for argument in [*call.args, *(k.value for k in call.keywords)]
             ]
         binding, _assemble = self._method_arguments(call, translatable[0])
-        return [self._expr(argument, function, env, renames) for argument in binding.arguments]
+        return [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
 
     def _method_effect(
         self: "_Translator",
@@ -434,7 +439,13 @@ class ObjectTranslation:
         return self._with_values([receiver, *arguments], env, run)
 
     def _pure_method(
-        self: "_Translator", call: ast.Call, function: "_Function", env: str, renames: dict[str, str]
+        self: "_Translator",
+        call: ast.Call,
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        *,
+        raw: bool = False,
     ) -> str:
         receiver_node, candidates = self._method_candidates(call, function)
         receiver = self._expr(receiver_node, function, env, renames)
@@ -446,7 +457,10 @@ class ObjectTranslation:
             body = self._dispatch(
                 call, recv, values, env, candidates, lambda method, args: self._invoke(method, args, env)
             )
-            return f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+            return (
+                f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc '
+                f"ELSE {self._returned(result, env, raw=raw)})"
+            )
 
         return self._strict([receiver, *arguments], run)
 
@@ -460,14 +474,13 @@ class ObjectTranslation:
         result = self._fresh("r")
         return (
             f"(LET {result} == {self._invoke(method, arguments, env)} IN "
-            f'IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+            f'IF {result}.ctl = "raise" THEN {result}.exc ELSE {self._returned(result, env, raw=True)})'
         )
 
     def _invoke(self: "_Translator", method: Method, arguments: list[str], env: str) -> str:
         operator = method.operator
         self._require_method(operator)
-        state = [env] if self.state else []
-        return f"F_{operator}(Env_{operator}({', '.join([*state, *arguments])}))"
+        return self._entered(operator, arguments, env)
 
     def _copy_back(self: "_Translator", env: str, result: str) -> str:
         if not self.state:
@@ -553,7 +566,7 @@ class ObjectTranslation:
             raise TranslationError(str(error)) from error
         self._check_field_arguments(info, binding)
         assemble = self._assembler(binding)
-        arguments = [self._expr(argument, function, env, renames) for argument in binding.arguments]
+        arguments = [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
 
         def run(values: list[str]) -> str:
             made = self._fresh("n")
@@ -566,12 +579,10 @@ class ObjectTranslation:
             if operator is None:
                 return allocate + then(fresh, f"{made}.r") + ")"
             self._require_method(operator)
-            state = [fresh] if self.state else []
             result = self._fresh("r")
             back = self._fresh("e")
             return (
-                allocate
-                + f"LET {result} == F_{operator}(Env_{operator}({', '.join([*state, f'{made}.r', *assemble(values)])}))"
+                allocate + f"LET {result} == {self._entered(operator, [f'{made}.r', *assemble(values)], fresh)}"
                 " IN "
                 f"LET {back} == {self._copy_back(fresh, result)} IN "
                 f'IF {result}.ctl = "raise" THEN Raise({back}, {result}.exc) ELSE {then(back, f"{made}.r")})'
@@ -684,20 +695,24 @@ class ObjectTranslation:
         if not self.classes.is_used:
             raise TranslationError(f"tla-py can't set the attribute {ast.unparse(target)} (line {target.lineno})")
 
-        def store(base: str) -> str:
+        def store(base: str, after: str, stored: str) -> str:
             written = self._fresh("s")
-            heap = f"{env}.{HEAP_FIELD}"
+            heap = f"{after}.{HEAP_FIELD}"
             guard = (
                 f'IF {base}.t # "ref" THEN Raise({env}, Gap("setting an attribute of a " \\o TypeName({base}))) ELSE '
                 if writer == "WriteAttr"
                 else ""
             )
             return (
-                f'({guard}LET {written} == {writer}({heap}, {base}, "{target.attr}", {value}) IN '
-                f"IF IsExc({written}) THEN Raise({env}, {written}) ELSE [{env} EXCEPT !.{HEAP_FIELD} = {written}.h])"
+                f'({guard}LET {written} == {writer}({heap}, {base}, "{target.attr}", {stored}) IN '
+                f"IF IsExc({written}) THEN Raise({env}, {written}) ELSE [{after} EXCEPT !.{HEAP_FIELD} = {written}.h])"
             )
 
-        return self._with_value(self._expr(target.value, function, env, renames), env, store)
+        return self._with_value(
+            self._expr(target.value, function, env, renames),
+            env,
+            lambda base: self._stored(value, env, lambda after, stored: store(base, after, stored)),
+        )
 
     def _attribute_update(
         self: "_Translator",

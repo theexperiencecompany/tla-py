@@ -17,6 +17,8 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 
+from tla_py.heap import heap_collections
+
 PLAIN_TYPES = (bool, int, float, complex, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.timedelta, uuid.UUID, pathlib.PurePath)
 PYDANTIC_EXTRAS = ("__pydantic_extra__", "__pydantic_private__")
@@ -76,6 +78,7 @@ def _slots(cls: type) -> tuple[str, ...]:
 class _Walk:
     def __init__(self, hook: Hook | None) -> None:
         self.hook = hook
+        self.shares_containers = heap_collections()
         self.numbers: dict[int, int] = {}
         # Keep each numbered object alive so its id can't be reused within one walk.
         self.held: list[object] = []
@@ -93,22 +96,19 @@ class _Walk:
             return (type(value).__name__, repr(value))
         if isinstance(value, enum.Enum):
             return ("enum", type(value).__qualname__, value.name)
-        if isinstance(value, list | tuple | deque):
-            return (type(value).__name__, tuple(self.key(item) for item in value))
-        if isinstance(value, dict):
-            # Dict order is observable in Python, so it is part of the state.
-            return ("dict", tuple((self.key(key), self.key(item)) for key, item in value.items()))
-        if isinstance(value, set | frozenset):
-            if any(is_instance(item) for item in value):
-                raise UnsupportedValueError("tla-py can't compare a set of objects, whose order is hash order")
-            return (type(value).__name__, frozenset(self.key(item) for item in value))
+        if self.shares_containers and isinstance(value, list | dict | set):
+            # A list, dict or set two names hold is one object, as in the TLA+ heap: keyed like objects.
+            number = self.numbers.get(id(value))
+            if number is not None:
+                return ("ref", number)
+            return (type(value).__name__, self._number(value), self._contents(value))
+        if isinstance(value, list | tuple | deque | dict | set | frozenset):
+            return (type(value).__name__, self._contents(value))
         if is_instance(value):
             number = self.numbers.get(id(value))
             if number is not None:
                 return ("ref", number)
-            number = len(self.numbers) + 1
-            self.numbers[id(value)] = number
-            self.held.append(value)
+            number = self._number(value)
             fields = instance_fields(value)
             return (
                 type(value).__qualname__,
@@ -116,3 +116,19 @@ class _Walk:
                 tuple((name, self.key(fields[name])) for name in sorted(fields)),
             )
         raise UnsupportedValueError(f"tla-py can't compare values of type {type(value).__qualname__}")
+
+    def _number(self, value: object) -> int:
+        number = len(self.numbers) + 1
+        self.numbers[id(value)] = number
+        self.held.append(value)
+        return number
+
+    def _contents(self, value: object) -> object:
+        if isinstance(value, dict):
+            # Dict order is observable in Python, so it is part of the state.
+            return tuple((self.key(key), self.key(item)) for key, item in value.items())
+        if isinstance(value, set | frozenset):
+            if any(is_instance(item) for item in value):
+                raise UnsupportedValueError("tla-py can't compare a set of objects, whose order is hash order")
+            return frozenset(self.key(item) for item in value)
+        return tuple(self.key(item) for item in value)  # type: ignore[attr-defined]

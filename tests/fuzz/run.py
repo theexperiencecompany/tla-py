@@ -1,16 +1,19 @@
 """Check random models with TLC and with Python; every disagreement is a tla-py bug.
 
-Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|objects|props|props-async]
+Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|objects|heap|props|props-async]
 With async, the models' actions are async functions and up to two tasks are in flight.
 With props (props-async), sync (async) models also declare liveness properties, an always rule,
 fair actions and constraints; a liveness verdict's detail line names both lassos' lengths and shapes.
 With env, each model does I/O through a declared stand-in with faults on; the direct engine's verdict on
 it must match its desugared twin's, and the twin is cross-checked against TLC as an async model is.
 With objects, the models hold class instances, dataclasses and Enums, and use keywords and decorators.
+With heap, the models share lists, dicts and sets between names, containers and calls and change them in
+place, translated with containers as heap objects (tla_py.heap).
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
 
+import os
 import sys
 import time
 import traceback
@@ -18,10 +21,12 @@ from pathlib import Path
 
 from tests.fuzz.generate import generate, generate_async, generate_objects
 from tests.fuzz.generate_env import generate_env
+from tests.fuzz.generate_heap import generate_heap
 from tests.fuzz.generate_properties import generate_with_properties
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.fingerprint import UnsupportedValueError
+from tla_py.heap import SWITCH
 from tla_py.model import Model, load_model
 from tla_py.tasks import SharedStateError, UnschedulableAwaitError
 from tla_py.tlc import run_tlc
@@ -37,10 +42,13 @@ def main() -> None:
     makers = {
         "async": generate_async,
         "objects": generate_objects,
+        "heap": generate_heap,
         "props": generate_with_properties,
         "props-async": lambda seed: generate_with_properties(seed, is_async=True),
     }
     make = makers.get(mode, generate)
+    if mode == "heap":
+        os.environ[SWITCH] = "1"
     output.mkdir(parents=True, exist_ok=True)
     with (output / "results.tsv").open("a") as results:
         for seed in range(start, start + count):

@@ -52,6 +52,8 @@ FORMAT_SPEC = re.compile(
     r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%]?)"
 )
 IDENTITY = "LAMBDA x: x"
+# Methods whose result holds the receiver's own items: with containers in the heap, those stay references.
+SHARING_METHODS = frozenset({"get", "copy", "values", "items", "keys"})
 SORTED = signature("iterable, /, *, key=, reverse=", "", functions="key")
 EXTREME = signature("iterable, /, *, key=, default=", "", functions="key")
 
@@ -75,6 +77,10 @@ class LibraryCalls:
     state: list[str]
     function_nodes: dict[str, ast.AST]
     _expr: Callable[..., str]
+    _iterated: Callable[..., str]
+    _load: Callable[[str, str], str]
+    _shallow: Callable[[str, str], str]
+    holds_containers: bool
     _strict: Callable[[list[str], Callable[[list[str]], str]], str]
     _fresh: Callable[[str], str]
     _define: Callable[["_Function", str], None]
@@ -136,8 +142,11 @@ class LibraryCalls:
             raise TranslationError(f"tla-py can't translate the attribute .{node.attr} (line {node.lineno})")
         return value
 
-    def _library_call(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
-        """A call that is not to one of the model's own functions."""
+    def _library_call(
+        self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str], *, raw: bool = False
+    ) -> str:
+        """A call that is not to one of the model's own functions; raw keeps what get, copy, values and items
+        return as references (see _apply)."""
         func = node.func
         if not isinstance(func, ast.Attribute):
             target = self._static(func, function, renames)
@@ -173,6 +182,8 @@ class LibraryCalls:
             callee = DATETIME_REPLACE
         if callee is None:
             raise TranslationError(f"tla-py can't translate the method .{func.attr} (line {node.lineno})")
+        if self.holds_containers and func.attr in SHARING_METHODS:
+            return self._apply(callee, node, func.value, function, env, renames, raw=raw)
         return self._apply(callee, node, func.value, function, env, renames)
 
     def _function_call(
@@ -217,11 +228,23 @@ class LibraryCalls:
         function: "_Function",
         env: str,
         renames: dict[str, str],
+        *,
+        raw: bool | None = None,
     ) -> str:
-        """Evaluate the receiver, then the arguments in source order, then fill the callee's template."""
+        """Evaluate the receiver, then the arguments in source order, then fill the callee's template.
+
+        raw None reads the receiver as a plain value. True or False reads it one level (a dict's values keep
+        their references), the result then raw, or as a plain value.
+        """
         bound = self._bind(callee, node)
         sources: list[ast.expr] = [*node.args, *(keyword.value for keyword in node.keywords)]
-        expressions = [] if receiver is None else [self._expr(receiver, function, env, renames)]
+        expressions = []
+        if receiver is not None:
+            expressions.append(
+                self._expr(receiver, function, env, renames)
+                if raw is None
+                else self._shallow(self._expr(receiver, function, env, renames, raw=True), env)
+            )
         expressions += [self._value_or_iteration(source, function, env, renames) for source in sources]
         offset = 0 if receiver is None else 1
 
@@ -234,7 +257,8 @@ class LibraryCalls:
                     fields[param.name] = values[offset + next(i for i, s in enumerate(sources) if s is argument)]
             return callee.template.format(**fields)
 
-        return self._strict(expressions, fill)
+        result = self._strict(expressions, fill)
+        return self._load(result, env) if raw is False else result
 
     def _named(self, callee: Callee, node: ast.Call) -> dict[str, ast.expr | None]:
         """The argument bound to each parameter, by name; None for one the call leaves out."""
@@ -714,11 +738,27 @@ class LibraryCalls:
             ast.Call(func=call.func, args=[reverse], keywords=[], lineno=call.lineno),
         )
 
-    def _slice(self, value: ast.expr, key: ast.Slice, function: "_Function", env: str, renames: dict[str, str]) -> str:
-        """c[lo:hi:step], evaluated in Python's order: the container, then lo, hi and step."""
-        parts = [value, key.lower, key.upper, key.step]
-        expressions = ["PyNone" if part is None else self._expr(part, function, env, renames) for part in parts]
-        return self._strict(expressions, lambda values: f"GetSlice({values[0]}, {values[1]}, {values[2]}, {values[3]})")
+    def _slice(
+        self,
+        value: ast.expr,
+        key: ast.Slice,
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        *,
+        raw: bool = False,
+    ) -> str:
+        """c[lo:hi:step], evaluated in Python's order: the container, then lo, hi and step. A slice is a new
+        container of the same items: raw keeps them references."""
+        bounds = [key.lower, key.upper, key.step]
+        container = self._shallow(self._expr(value, function, env, renames, raw=self.holds_containers), env)
+        expressions = [container] + [
+            "PyNone" if part is None else self._expr(part, function, env, renames) for part in bounds
+        ]
+        result = self._strict(
+            expressions, lambda values: f"GetSlice({values[0]}, {values[1]}, {values[2]}, {values[3]})"
+        )
+        return result if raw else self._load(result, env)
 
     def _formatted(
         self, part: ast.FormattedValue, function: "_Function", env: str, renames: dict[str, str], line: int
@@ -745,14 +785,25 @@ class LibraryCalls:
         source = self._iteration_source(node, function, env, renames)
         return source if source is not None else self._expr(node, function, env, renames)
 
-    def _iteration_source(self, node: ast.expr, function: "_Function", env: str, renames: dict[str, str]) -> str | None:
-        """The items of an enumerate(), zip() or reversed() call as a tuple; None for any other expression."""
+    def _iteration_source(
+        self, node: ast.expr, function: "_Function", env: str, renames: dict[str, str], *, shallow: bool = False
+    ) -> str | None:
+        """The items of an enumerate(), zip() or reversed() call as a tuple; None for any other expression.
+
+        shallow: for a loop, whose items keep their references (see _iterated).
+        """
         if not isinstance(node, ast.Call) or any(isinstance(a, ast.Starred) for a in node.args):
             return None
+
+        def items(source: ast.expr) -> str:
+            if shallow:
+                return self._iterated(source, function, env, renames)
+            return self._value_or_iteration(source, function, env, renames)
+
         target = self._static(node.func, function, renames)
         if target is builtins.enumerate:
             bound = self._named(signature("iterable, start=", ""), node)
-            parts = [self._value_or_iteration(bound["iterable"], function, env, renames)]
+            parts = [items(bound["iterable"])]
             if bound["start"] is not None:
                 parts.append(self._expr(bound["start"], function, env, renames))
             return self._strict(
@@ -762,7 +813,7 @@ class LibraryCalls:
             strict = [keyword for keyword in node.keywords if keyword.arg == "strict"]
             if len(strict) != len(node.keywords):
                 raise TranslationError(f"tla-py can't translate these keywords of zip (line {node.lineno})")
-            parts = [self._value_or_iteration(argument, function, env, renames) for argument in node.args]
+            parts = [items(argument) for argument in node.args]
             if strict:
                 parts.append(self._expr(strict[0].value, function, env, renames))
             count = len(node.args)
@@ -781,8 +832,10 @@ class LibraryCalls:
                 return self._regex_function("finditer", node, function, env, renames, consumed=True)
         if target is builtins.reversed:
             bound = self._named(signature("sequence, /", ""), node)
+            sequence = self._iterated(bound["sequence"], function, env, renames) if shallow else None
             return self._strict(
-                [self._expr(bound["sequence"], function, env, renames)], lambda values: f"PyReversed({values[0]})"
+                [sequence or self._expr(bound["sequence"], function, env, renames)],
+                lambda values: f"PyReversed({values[0]})",
             )
         return None
 

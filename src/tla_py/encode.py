@@ -13,8 +13,16 @@ DATACLASS_FACTORY = dataclasses._HAS_DEFAULT_FACTORY  # type: ignore[attr-define
 UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
 
 
-def to_tla(value: object, refer: Callable[[object], str] | None = None) -> str:
-    """Return the TLA+ literal for a Python value; refer encodes an object as a reference to its heap entry."""
+def to_tla(value: object, refer: Callable[[object], str | None] | None = None, *, is_held: bool = False) -> str:
+    """Return the TLA+ literal for a Python value; refer encodes an object as a reference to its heap entry.
+
+    refer may encode a list, dict or set as a reference too; is_held spells out the container that is the
+    heap entry itself, its items still referred.
+    """
+    if refer is not None and not is_held and isinstance(value, list | dict | set):
+        reference = refer(value)
+        if reference is not None:
+            return reference
     if value is None:
         return "PyNone"
     if value is NotImplemented:
@@ -58,8 +66,8 @@ def to_tla(value: object, refer: Callable[[object], str] | None = None) -> str:
         if value.locked() or value._waiters:
             raise TranslationError("tla-py translates an asyncio.Lock only while it is free, as a module creates it")
         return UNLOCKED
-    if refer is not None:
-        return refer(value)
+    if refer is not None and (reference := refer(value)) is not None:
+        return reference
     raise TranslationError(f"tla-py can't translate a value of type {type(value).__qualname__} to TLA+")
 
 

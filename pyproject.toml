@@ -77,6 +77,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "BLE", "S", "RUF", "C4", "PIE"]
 # The fuzzer's randomness picks test programs, not secrets.
 "tests/fuzz/generate.py" = ["S311"]
 "tests/fuzz/generate_env.py" = ["S311"]
+"tests/fuzz/generate_heap.py" = ["S311"]
 "tests/fuzz/generate_properties.py" = ["S311"]
 # The model draws random numbers to show they are the same on every replay.
 "tests/models/loop/determinism_ids.py" = ["S311"]

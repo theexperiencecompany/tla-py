@@ -21,6 +21,7 @@ from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.properties import DeclarationError, Declarations, read_declarations
 from tla_py.realcode import environment_of
 from tla_py.toplevel import live_definitions
+from tla_py.writes import state_writes
 
 State = dict[str, object]
 
@@ -134,7 +135,7 @@ def load_model(path: Path) -> Model:
     ]
     untracked = {name: reason for name in data_names if (reason := _untrackable(getattr(module, name)))}
     state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_hints)
-    writes = _writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(statements))
+    writes = state_writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(statements))
     written = frozenset(name for names in writes.values() for name in names)
 
     try:
@@ -308,62 +309,6 @@ def _object_mutators(statements: list[ast.stmt]) -> frozenset[str]:
                 if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
                     methods.setdefault(item.name, []).append(item)
     return find_effects({}, methods, (), ()).methods
-
-
-def _writes(
-    function_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda],
-    state_names: frozenset[str],
-    mutators: frozenset[str],
-) -> dict[str, frozenset[str]]:
-    """Return the state each function writes, itself or through module functions it calls."""
-    direct: dict[str, set[str]] = {}
-    calls: dict[str, set[str]] = {}
-    for name, node in function_nodes.items():
-        direct[name], calls[name] = _direct_writes(node, state_names, frozenset(function_nodes), mutators)
-    is_changed = True
-    while is_changed:
-        is_changed = False
-        for name, callees in calls.items():
-            reached = set().union(*(direct[callee] for callee in callees)) - direct[name]
-            if reached:
-                direct[name] |= reached
-                is_changed = True
-    return {name: frozenset(names) for name, names in direct.items()}
-
-
-def _direct_writes(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-    state_names: frozenset[str],
-    function_names: frozenset[str],
-    mutators: frozenset[str],
-) -> tuple[set[str], set[str]]:
-    declared_global = {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
-    arguments = node.args
-    local = {argument.arg for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]}
-    local |= {argument.arg for argument in (arguments.vararg, arguments.kwarg) if argument}
-    local |= {
-        sub.id
-        for sub in ast.walk(node)
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared_global
-    }
-    writes: set[str] = set()
-    calls: set[str] = set()
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store | ast.Del) and sub.id in declared_global:
-            writes.add(sub.id)
-        elif isinstance(sub, ast.Subscript | ast.Attribute) and isinstance(sub.ctx, ast.Store | ast.Del):
-            writes.add(_root_name(sub))
-        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in mutators:
-            writes.add(_root_name(sub.func.value))
-        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in function_names:
-            calls.add(sub.func.id)
-    return {name for name in writes if name in state_names and name not in local}, calls - local
-
-
-def _root_name(node: ast.expr) -> str:
-    while isinstance(node, ast.Subscript | ast.Attribute):
-        node = node.value
-    return node.id if isinstance(node, ast.Name) else ""
 
 
 def _parameter_domains(

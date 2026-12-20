@@ -29,6 +29,7 @@ from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
+from tla_py.heap import heap_collections
 from tla_py.hoist import Hoister
 from tla_py.library import (
     ASCII_ALPHABET,
@@ -42,9 +43,10 @@ from tla_py.library import (
 from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
-from tla_py.objects import HEAP, Classes, Decoder, instances
+from tla_py.objects import HEAP, HEAP_FIELD, Classes, Decoder, instances
 from tla_py.properties import PropertyKind
 from tla_py.toplevel import live_definitions
+from tla_py.translate_heap import HeapTranslation
 from tla_py.translate_objects import FACTORY_SENTINEL, AttributeRoot, ObjectTranslation, attribute_safety
 from tla_py.walrus import has_walrus, hoist
 
@@ -196,7 +198,7 @@ def translate(
     )
 
 
-class _Translator(ObjectTranslation, LibraryCalls):
+class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
     def __init__(self, model: Model, classes: Classes | None = None) -> None:
         self.model = model
         self.tree = ast.parse(model.path.read_text(), filename=str(model.path))
@@ -233,7 +235,10 @@ class _Translator(ObjectTranslation, LibraryCalls):
         self.classes = classes or Classes(
             model.module, self.tree, _model_values(model), set(self.exceptions), self.grafter.method_refusals
         )
-        if self.classes.is_used:
+        # Lists, dicts and sets as shared heap objects (tla_py.heap); async models still copy them.
+        self.holds_containers = heap_collections() and not model.is_async
+        self.classes.holds_containers = self.holds_containers
+        if self.has_heap:
             if HEAP in self.state:
                 raise TranslationError(f"tla-py keeps its object heap in a variable named {HEAP}; rename yours")
             self.state.append(HEAP)
@@ -265,7 +270,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
             self.classes.by_name,
         )
         self.hoister = Hoister(
-            self.effects.must_be_statement,
+            lambda call: self.effects.must_be_statement(call) or self.is_advance(call),
             lambda call: isinstance(call.func, ast.Attribute) and call.func.attr in MUTATING_METHODS,
             self.is_isolated_effect,
             self.attributes.in_place,
@@ -341,14 +346,14 @@ class _Translator(ObjectTranslation, LibraryCalls):
             '    THEN Assert(FALSE, "tla-py-exception: " \\o where \\o "|" \\o r.exc.cls \\o ": " \\o r.exc.msg)',
             "  ELSE TRUE",
             "ToFrozenSet(s) == LET r == ToSet(s) IN IF IsExc(r) THEN r ELSE PyFrozenSet(r.v)",
-            *(self.classes.definitions() if self.classes.is_used or self.classes.enums else []),
+            *(self.classes.definitions() if self.has_heap or self.classes.enums else []),
         ]
         if is_async:
             lines += self._task_machinery(variables, max_tasks)
         if self.recursive:
             lines.append(f"RECURSIVE {', '.join(self.recursive)}")
         lines += env_operators + self.definitions + bodies
-        if self.classes.is_used:
+        if self.has_heap:
             lines.append(self._canon_operator(variables))
         if is_async:
             lines += self._task_steps(variables)
@@ -515,7 +520,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
         unset = self._unset_hints()
         domains = []
         laid_out: dict[str, str] = {}
-        if self.classes.is_used:
+        if self.has_heap:
             # Objects are laid out together, so references between names number the heap as Canon does.
             named = [name for name in self.model.state_names if name not in unset]
             values, heap = self.classes.layout([self.model.initial_states[0][name] for name in named])
@@ -528,7 +533,19 @@ class _Translator(ObjectTranslation, LibraryCalls):
             # The first initial state holds the module's own value; the module itself may have moved on.
             values = list_values(unset[name]) if name in unset else [self.model.initial_states[0][name]]
             domains.append(f"g_{name} : {{{', '.join(to_tla(value) for value in values)}}}")
-        return ["Init ==", f"  /\\ {STATE} \\in [{', '.join(domains)}]"]
+        records = f"[{', '.join(domains)}]"
+        if not self.holds_containers:
+            return ["Init ==", f"  /\\ {STATE} \\in {records}"]
+        # An unset name's values are plain: store them, then number the heap as every step does.
+        heap, lets, changes = f"r.g_{HEAP}", [], []
+        for name in self.state:
+            if name in unset:
+                stored = self._fresh("a")
+                lets.append(f"{stored} == Alloc({heap}, r.g_{name})")
+                heap = f"{stored}.h"
+                changes.append(f"!.g_{name} = {stored}.v")
+        initial = f"LET {' '.join(lets)} IN [r EXCEPT {', '.join([*changes, f'!.g_{HEAP} = {heap}'])}]" if lets else "r"
+        return ["Init ==", f"  /\\ {STATE} \\in {{CanonOf({initial}) : r \\in {records}}}"]
 
     def _unset_hints(self) -> dict[str, object]:
         names = {
@@ -565,7 +582,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
                     "                           fs |-> <<>>],",
                     f"            {label.format('start', 'FirstFree')})",
                 ]
-            elif self.classes.is_used:
+            elif self.has_heap:
                 lines += self._object_action(action.name, function, params, variables)
             else:
                 lines += [
@@ -734,7 +751,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
 
     def _after(self, result: str, variables: list[str]) -> str:
         """The state record a call leaves: with objects, its heap renumbered (CanonOf); else its g_ fields."""
-        return f"CanonOf({result})" if self.classes.is_used else _record(variables, f"{result}.")
+        return f"CanonOf({result})" if self.has_heap else _record(variables, f"{result}.")
 
     def _canon_operator(self, variables: list[str]) -> str:
         """CanonOf(r): the state record of env r, its heap renumbered and its unreached objects dropped."""
@@ -759,6 +776,12 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 arguments.append(f"{grafted}.r")
             else:
                 arguments.append(f"a_{param}")
+        if self.holds_containers and arguments:
+            # Plain list, dict and set arguments become heap objects, as a stored value does.
+            stored = self._fresh("a")
+            lets.append(f"LET {stored} == AllocSeq({heap}, <<{', '.join(arguments)}>>) IN")
+            heap = f"{stored}.h"
+            arguments = [f"{stored}.v[{index}]" for index in range(1, len(arguments) + 1)]
         source = f"[{STATE} EXCEPT !.g_{HEAP} = {heap}]" if heap != f"{STATE}.g_{HEAP}" else STATE
         return [
             f"Act_{name}{_params(params)} ==",
@@ -872,7 +895,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
             locals=(set(params) | assigned | handler_names) - declared_global,
             plain_params=set(params) - handler_names,
         )
-        self._check_aliasing(function)
+        if not self.holds_containers:
+            self._check_aliasing(function)
         return function
 
     def _called_functions(self, node: ast.FunctionDef) -> list[str]:
@@ -926,7 +950,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
     def _generator_operator(self, function: _Function, body: str) -> str:
         """A generator's operator: its body runs to the end, and the call returns what it yielded, with the
         exception it raised after yielding, if any. A generator that changes state is refused."""
-        collected = f"r.l_{generators.YIELDED}.v"
+        collected = f"{self._shallow(f'r.l_{generators.YIELDED}', 'r')}.v"
         operator = (
             f"F_{function.name}(e) ==\n"
             f"  LET r == {body} IN\n"
@@ -935,6 +959,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
         )
         function.code.append(operator)
         written = self._written_state(function.name)
+        if written is not None and self.holds_containers:
+            # The heap grows with the lists it builds; a call that changes the heap otherwise is refused where it runs.
+            written.discard(f"g_{HEAP}")
         if written is None or written:
             raise TranslationError(f"tla-py translates a generator only when it changes no state ({function.name})")
         return operator
@@ -1106,13 +1133,16 @@ class _Translator(ObjectTranslation, LibraryCalls):
         renames: dict[str, str],
         then: Callable[[str, str], str],
     ) -> str:
-        """Evaluate an expression that may change state, then continue with the new env and its value."""
+        """Evaluate an expression that may change state, then continue with the new env and its value, raw:
+        what a statement does with it (binds, returns or drops it) keeps its lists, dicts and sets shared."""
         if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in self.function_nodes:
             return self._user_call(value, function, env, renames, then)
         if isinstance(value, ast.Call) and self.is_construction(value):
             return self._construct(value, function, env, renames, then)
         if isinstance(value, ast.Call) and self._declared_no_effect(value, function, renames):
-            return self._with_value(self._call(value, function, env, renames), env, lambda result: then(env, result))
+            return self._with_value(
+                self._call(value, function, env, renames, raw=True), env, lambda result: then(env, result)
+            )
         if isinstance(value, ast.Call) and self.is_user_method_call(value):
             if value.func.attr in MUTATING_METHODS:  # type: ignore[attr-defined]
                 # A class in the module has a method named like list's or set's: dispatch on the receiver.
@@ -1130,7 +1160,11 @@ class _Translator(ObjectTranslation, LibraryCalls):
             and value.func.attr in MUTATING_METHODS
         ):
             return self._mutating_method(value, function, env, renames, then)
-        return self._with_value(self._expr(value, function, env, renames), env, lambda result: then(env, result))
+        if isinstance(value, ast.Call) and self.is_advance(value):
+            return self._advance(value, function, env, renames, then)
+        return self._with_value(
+            self._expr(value, function, env, renames, raw=True), env, lambda result: then(env, result)
+        )
 
     def _is_plain(self, expression: str) -> bool:
         """True when evaluating the expression can't raise: a literal, or a read of state or a parameter."""
@@ -1164,13 +1198,12 @@ class _Translator(ObjectTranslation, LibraryCalls):
 
         def run(evaluated: list[str]) -> str:
             values = assemble(evaluated)
-            state = [env] if self.state else []
             result = self._fresh("r")
             back = self._fresh("e")
             copy_back = ", ".join(f"!.g_{state_name} = {result}.g_{state_name}" for state_name in self.state)
             restored = f"[{env} EXCEPT {copy_back}]" if self.state else env
             return (
-                f"(LET {result} == F_{name}(Env_{name}({', '.join([*state, *values])})) IN "
+                f"(LET {result} == {self._entered(name, values, env)} IN "
                 f"LET {back} == {restored} IN "
                 f'IF {result}.ctl = "raise" THEN Raise({back}, {result}.exc) ELSE {then(back, f"{result}.ret")})'
             )
@@ -1197,7 +1230,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
             binding = bind(call, name, inspect.signature(self._definition(name, as_callee=True)))
         except BindingError as error:
             raise TranslationError(str(error)) from error
-        expressions = [self._expr(argument, function, env, renames) for argument in binding.arguments]
+        # An argument is passed as it is: the callee's parameter holds the caller's list, not a copy.
+        expressions = [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
         return expressions, self._assembler(binding)
 
     def _assembler(self, binding: Binding) -> Callable[[list[str]], list[str]]:
@@ -1260,6 +1294,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
             raise TranslationError(f"tla-py can't translate .{method} with these arguments (line {call.lineno})")
         if method == "setdefault" and len(call.args) == 1:
             call = ast.Call(func=call.func, args=[*call.args, ast.Constant(value=None)], keywords=[])
+        if self.holds_containers:
+            return self._heap_method(call, method, operator, function, env, renames, then)
         root, keys = _path(call.func.value)
         if root is None:
             raise TranslationError(
@@ -1337,12 +1373,27 @@ class _Translator(ObjectTranslation, LibraryCalls):
     def _assign(self, target: ast.expr, value: str, function: _Function, env: str, renames: dict[str, str]) -> str:
         return self._assign_in(target, value, function, env, renames)
 
-    def _assign_in(self, target: ast.expr, value: str, function: _Function, env: str, renames: dict[str, str]) -> str:
+    def _assign_in(
+        self,
+        target: ast.expr,
+        value: str,
+        function: _Function,
+        env: str,
+        renames: dict[str, str],
+        *,
+        store: bool = True,
+    ) -> str:
+        """Bind target to value. store moves the value's plain lists, dicts and sets into the heap; a
+        comprehension's own names, which nothing changes in place, hold them plain."""
         if isinstance(target, ast.Name):
-            return f"[{env} EXCEPT !.{self._field(target.id, function, renames, line=target.lineno)} = {value}]"
+            field_name = self._field(target.id, function, renames, line=target.lineno)
+            if not store:
+                return f"[{env} EXCEPT !.{field_name} = {value}]"
+            return self._stored(value, env, lambda after, stored: f"[{after} EXCEPT !.{field_name} = {stored}]")
         if isinstance(target, ast.Attribute):
             return self._set_attribute(target, value, function, env, renames)
         if isinstance(target, ast.Tuple | ast.List):
+            value = self._shallow(value, env)
             stars = [index for index, element in enumerate(target.elts) if isinstance(element, ast.Starred)]
             if len(stars) > 1:
                 raise TranslationError(f"multiple starred expressions in assignment (line {target.lineno})")
@@ -1356,11 +1407,23 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 for index, element in enumerate(target.elts, start=1):
                     step = self._fresh("e")
                     bound = element.value if isinstance(element, ast.Starred) else element
-                    inner = self._assign_in(bound, f"{items_name}.v[{index}]", function, current, renames)
+                    inner = self._assign_in(bound, f"{items_name}.v[{index}]", function, current, renames, store=store)
                     current = f"(LET {step} == {inner} IN {step})"
                 return current
 
             return self._with_value(unpack, env, bind)
+        if isinstance(target, ast.Subscript) and self.holds_containers:
+            return self._stored(
+                value,
+                env,
+                lambda after, stored: self._heap_item(
+                    target,
+                    function,
+                    after,
+                    renames,
+                    lambda container, key, _heap: f"SetItem({container}, {key}, {stored})",
+                ),
+            )
         if isinstance(target, ast.Subscript):
             root, keys = _path(target.value)
             if root is None:
@@ -1393,6 +1456,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
         renames: dict[str, str],
     ) -> str:
         operator = _binary_operator(op, target.lineno)
+        if self.holds_containers and isinstance(target, ast.Name | ast.Attribute | ast.Subscript):
+            return self._heap_augmented(target, op, value, operator, function, env, renames)
         if isinstance(target, ast.Attribute):
             # += on a list changes it in place; another holder of that list would see it, which TLA+ values can't.
             shared = target.attr not in self.attributes.safe
@@ -1467,6 +1532,10 @@ class _Translator(ObjectTranslation, LibraryCalls):
         raise TranslationError(f"tla-py can't translate augmented assignment to {type(target).__name__}")
 
     def _delete(self, target: ast.expr, function: _Function, env: str, renames: dict[str, str]) -> str:
+        if isinstance(target, ast.Subscript) and self.holds_containers:
+            return self._heap_item(
+                target, function, env, renames, lambda container, key, _heap: f"DelItem({container}, {key})"
+            )
         if isinstance(target, ast.Subscript):
             root, keys = _path(target.value)
             if root is None:
@@ -1494,27 +1563,62 @@ class _Translator(ObjectTranslation, LibraryCalls):
 
     def _for(self, node: ast.For, function: _Function, env: str, renames: dict[str, str]) -> str:
         operator = self._fresh(f"{function.name}_for")
-        self.recursive.append(f"{operator}(_, _, _, _)")
+        live = self.holds_containers and isinstance(node.iter, ast.Name | ast.Attribute | ast.Subscript)
+        self.recursive.append(f"{operator}(_, _, _, _{', _' if live else ''})")
         body = self._block(node.body, function, "b", renames)
         orelse = self._block(node.orelse, function, "e", renames)
-        bind = self._assign_in(node.target, "items[i]", function, "e", renames)
+        bind = self._assign_in(node.target, "st.x" if live else "items[i]", function, "e", renames)
+        # A loop over a list a name holds reads the list as it is at each step, as Python's iterator does, one
+        # over an iterator advances it, and one over a dict or set stops with Python's RuntimeError when the body
+        # changes its size (ForStep).
+        start = (
+            f"  LET st == ForStep(e0.{HEAP_FIELD}, src, items, i) IN\n"
+            "  IF IsExc(st) THEN Raise(e0, st)\n"
+            f"  ELSE LET e == [e0 EXCEPT !.{HEAP_FIELD} = st.h] IN\n"
+            '  IF st.k = "end" '
+            if live
+            else "  IF i > Len(items) "
+        )
+        rest = ", src" if live else ""
         self._define(
             function,
-            f"{operator}(e, items, i, tail) ==\n"
-            f'  IF i > Len(items) THEN (IF tail.t # "none" THEN Raise(e, tail) ELSE {orelse})\n'
+            f"{operator}({'e0' if live else 'e'}, items, i, tail{rest}) ==\n"
+            + start
+            + f'THEN (IF tail.t # "none" THEN Raise(e, tail) ELSE {orelse})\n'
             f"  ELSE LET b0 == {bind} IN\n"
             f'       IF b0.ctl # "normal" THEN b0\n'
             f"       ELSE LET b == b0 IN LET a == {body} IN\n"
             f'            IF a.ctl = "break" THEN [a EXCEPT !.ctl = "normal"]\n'
-            f'            ELSE IF a.ctl = "continue" THEN {operator}([a EXCEPT !.ctl = "normal"], items, i + 1, tail)\n'
+            f'            ELSE IF a.ctl = "continue"\n'
+            f'              THEN {operator}([a EXCEPT !.ctl = "normal"], items, i + 1, tail{rest})\n'
             f'            ELSE IF a.ctl # "normal" THEN a\n'
-            f"            ELSE {operator}(a, items, i + 1, tail)",
+            f"            ELSE {operator}(a, items, i + 1, tail{rest})",
         )
+        if not live:
+            return self._with_value(
+                self._iterate(self._iterated(node.iter, function, env, renames), env, "ForItems"),
+                env,
+                lambda items: f"{operator}({env}, {items}.v, 1, {items}.tail)",
+            )
         return self._with_value(
-            self._iterate(self._value_or_iteration(node.iter, function, env, renames), env, "ForItems"),
+            self._expr(node.iter, function, env, renames, raw=True),
             env,
-            lambda items: f"{operator}({env}, {items}.v, 1, {items}.tail)",
+            lambda source: self._with_value(
+                self._iterate(f"LoopSource({env}.{HEAP_FIELD}, {source})", env, "ForItems"),
+                env,
+                lambda items: f"{operator}({env}, {items}.v, 1, {items}.tail, {source})",
+            ),
         )
+
+    def _iterated(self, node: ast.expr, function: _Function, env: str, renames: dict[str, str]) -> str:
+        """What a for loop, a comprehension or a copy iterates: with containers in the heap, the items keep
+        their references, so for row in rows: row.append(x) changes each row."""
+        source = self._iteration_source(node, function, env, renames, shallow=True)
+        if source is not None:
+            return source
+        if not self.holds_containers:
+            return self._expr(node, function, env, renames)
+        return self._shallow(self._expr(node, function, env, renames, raw=True), env)
 
     def _iterate(self, expression: str, env: str, iterate: str = "Iter") -> str:
         """The items of a value, by iterate (Iter, or ForItems for a for loop); an object's own __iter__ runs."""
@@ -1705,14 +1809,33 @@ class _Translator(ObjectTranslation, LibraryCalls):
             return f"g_{name}"
         raise TranslationError(f"tla-py can't write to {name} in {function.name}" + (f" (line {line})" if line else ""))
 
-    def _expr(self, node: ast.expr, function: _Function, env: str, renames: dict[str, str]) -> str:
+    def _expr(
+        self, node: ast.expr, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False
+    ) -> str:
+        """The TLA+ of an expression's value; raw keeps the lists, dicts and sets it reaches as references."""
+        raw = raw and self.holds_containers
         match node:
             case ast.Constant(value=value):
                 return to_tla(value)
             case ast.Name(id=name):
-                return self._name(name, function, env, renames, node.lineno)
+                read = self._name(name, function, env, renames, node.lineno)
+                return read if raw else self._load(read, env)
             case ast.BinOp(left=left, op=op, right=right):
                 operator = _binary_operator(op, node.lineno)
+                if raw and isinstance(op, ast.Mult) and any(_repeats_new_container(side) for side in (left, right)):
+                    raise TranslationError(
+                        f"tla-py doesn't translate {ast.unparse(node)}, whose items are one container Python shares "
+                        f"for every repeat; build the items with a comprehension (line {node.lineno})"
+                    )
+                if raw and isinstance(op, ast.Add | ast.Mult):
+                    # [a] + [b] and [a] * n hold a and b themselves, not copies.
+                    return self._strict(
+                        [
+                            self._expr(left, function, env, renames, raw=True),
+                            self._expr(right, function, env, renames, raw=True),
+                        ],
+                        lambda values: f"{operator}({self._shallow(values[0], env)}, {self._shallow(values[1], env)})",
+                    )
                 return self._strict(
                     [self._expr(left, function, env, renames), self._expr(right, function, env, renames)],
                     lambda values: f"{operator}({values[0]}, {values[1]})",
@@ -1725,7 +1848,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
                     [self._expr(operand, function, env, renames)], lambda values: f"{unary}({values[0]})"
                 )
             case ast.BoolOp(op=op, values=values):
-                return self._bool_op(isinstance(op, ast.And), values, function, env, renames)
+                return self._bool_op(isinstance(op, ast.And), values, function, env, renames, raw=raw)
             case ast.Compare(left=left, ops=ops, comparators=comparators):
                 return self._compare(left, ops, comparators, function, env, renames)
             case ast.IfExp(test=test, body=body, orelse=orelse):
@@ -1733,28 +1856,38 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 return (
                     f"(LET {condition} == {self._expr(test, function, env, renames)} IN "
                     f"IF IsExc({condition}) THEN {condition} ELSE IF Truthy({condition}) "
-                    f"THEN {self._expr(body, function, env, renames)} "
-                    f"ELSE {self._expr(orelse, function, env, renames)})"
+                    f"THEN {self._expr(body, function, env, renames, raw=raw)} "
+                    f"ELSE {self._expr(orelse, function, env, renames, raw=raw)})"
                 )
             case ast.Subscript(value=value, slice=key):
                 if isinstance(key, ast.Slice):
-                    return self._slice(value, key, function, env, renames)
-                return self._strict(
-                    [self._expr(value, function, env, renames), self._expr(key, function, env, renames)],
+                    return self._slice(value, key, function, env, renames, raw=raw)
+                # With containers in the heap, the container is read one level: its item keeps its references.
+                container = self._expr(value, function, env, renames, raw=self.holds_containers)
+                item = self._strict(
+                    [container, self._expr(key, function, env, renames)],
                     lambda values: self._hooked(
                         "__getitem__",
                         values[0],
-                        f"GetItem({values[0]}, {values[1]})",
+                        f"GetItem({self._shallow(values[0], env)}, {values[1]})",
                         lambda: self._hook("__getitem__", values[0], [values[1]], env, node.lineno),
                     ),
                 )
+                return item if raw else self._load(item, env)
             case ast.List(elts=elements) | ast.Tuple(elts=elements) | ast.Set(elts=elements):
                 kind = {ast.List: "PyList", ast.Tuple: "PyTuple", ast.Set: "ToSet"}[type(node)]
+                # A set's items are hashable, so they hold no list, dict or set to share.
+                held = raw and not isinstance(node, ast.Set)
                 return self._strict(
                     [
-                        self._iterate(self._expr(element.value, function, env, renames), env)
+                        self._iterate(
+                            self._iterated(element.value, function, env, renames)
+                            if held
+                            else self._expr(element.value, function, env, renames),
+                            env,
+                        )
                         if isinstance(element, ast.Starred)
-                        else self._expr(element, function, env, renames)
+                        else self._expr(element, function, env, renames, raw=held)
                         for element in elements
                     ],
                     lambda values: f"{kind}({_spliced(elements, values)})",
@@ -1766,7 +1899,10 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 for key, item in zip(keys, values, strict=True):
                     if key is None:
                         raise TranslationError(f"tla-py can't translate ** in a dict display (line {node.lineno})")
-                    expressions += [self._expr(key, function, env, renames), self._expr(item, function, env, renames)]
+                    expressions += [
+                        self._expr(key, function, env, renames),
+                        self._expr(item, function, env, renames, raw=raw),
+                    ]
 
                 def build(evaluated: list[str]) -> str:
                     result = "PyDict(<<>>, <<>>)"
@@ -1783,12 +1919,15 @@ class _Translator(ObjectTranslation, LibraryCalls):
                         f"{function.name} reads {owner}.{attribute}, but {attribute} is no state (line {node.lineno})"
                     )
                 read = f"{env}.l_{owner}.g_{attribute}"
+                if self.holds_containers:
+                    # The state before refers into the heap before: read it out as a plain value.
+                    read = f"Load({env}.l_{owner}.g_{HEAP}, {read})"
                 self.plain_reads.add(read)
                 return read
             case ast.JoinedStr(values=parts):
                 return self._format_string(parts, function, env, renames, node.lineno)
             case ast.Call():
-                return self._call(node, function, env, renames)
+                return self._call(node, function, env, renames, raw=raw)
             case ast.Attribute():
                 named = self._type_name(node, function, env, renames)
                 if named is not None:
@@ -1796,12 +1935,13 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 value = self._attribute_value(node, function, renames)
                 if value is not UNRESOLVED:
                     return to_tla(value)
-                return self._attribute(node, function, env, renames)
+                attribute = self._attribute(node, function, env, renames)
+                return attribute if raw else self._load(attribute, env)
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
                 kind = "set" if isinstance(node, ast.SetComp) else "list"
-                return self._comprehension(node, kind, function, env, renames)
+                return self._comprehension(node, kind, function, env, renames, raw=raw and kind == "list")
             case ast.DictComp():
-                return self._comprehension(node, "dict", function, env, renames)
+                return self._comprehension(node, "dict", function, env, renames, raw=raw)
         raise TranslationError(f"tla-py can't translate {type(node).__name__} expressions yet (line {node.lineno})")
 
     def _strict(self, expressions: list[str], combine: Callable[[list[str]], str]) -> str:
@@ -1862,16 +2002,25 @@ class _Translator(ObjectTranslation, LibraryCalls):
         raise TranslationError(f"tla-py can't translate the name {name} in {function.name} (line {line})")
 
     def _bool_op(
-        self, is_and: bool, values: list[ast.expr], function: _Function, env: str, renames: dict[str, str]
+        self,
+        is_and: bool,
+        values: list[ast.expr],
+        function: _Function,
+        env: str,
+        renames: dict[str, str],
+        *,
+        raw: bool = False,
     ) -> str:
-        first = self._expr(values[0], function, env, renames)
+        first = self._expr(values[0], function, env, renames, raw=raw)
         if len(values) == 1:
             return first
-        rest = self._bool_op(is_and, values[1:], function, env, renames)
+        rest = self._bool_op(is_and, values[1:], function, env, renames, raw=raw)
         if self._is_plain(first):
-            return f"(IF {'~' if is_and else ''}Truthy({first}) THEN {first} ELSE {rest})"
+            truth = f"Truthy({self._shallow(first, env) if raw else first})"
+            return f"(IF {'~' if is_and else ''}{truth} THEN {first} ELSE {rest})"
         name = self._fresh("b")
-        stop = f"~Truthy({name})" if is_and else f"Truthy({name})"
+        truth = f"Truthy({self._shallow(name, env) if raw else name})"
+        stop = f"~{truth}" if is_and else truth
         return f"(LET {name} == {first} IN IF IsExc({name}) \\/ {stop} THEN {name} ELSE {rest})"
 
     def _compare(
@@ -1885,15 +2034,17 @@ class _Translator(ObjectTranslation, LibraryCalls):
     ) -> str:
         op = ops[0]
         right = comparators[0]
-        left_value = self._expr(left, function, env, renames)
-        right_value = self._expr(right, function, env, renames)
+        # is compares the objects themselves: lists, dicts and sets as references.
+        is_identity = isinstance(op, ast.Is | ast.IsNot)
+        left_value = self._expr(left, function, env, renames, raw=is_identity)
+        right_value = self._expr(right, function, env, renames, raw=is_identity)
         left_name = left_value if self._is_plain(left_value) else self._fresh("l")
         right_name = right_value if self._is_plain(right_value) else self._fresh("r")
         if isinstance(op, ast.Is | ast.IsNot):
             try:
                 test = _identity_test(right, right_name, left, left_name)
             except TranslationError:
-                if not (self.classes.is_used or self.classes.enums or _names(FACTORY_SENTINEL, left, right)):
+                if not (self.has_heap or self.classes.enums or _names(FACTORY_SENTINEL, left, right)):
                     raise
                 test = self._identity(left, left_name, right, right_name)
             outcome = f"PyBool({'~' if isinstance(op, ast.IsNot) else ''}({test}))"
@@ -1954,7 +2105,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
             expressions.append(self._formatted(part, function, env, renames, line))
         return self._strict(expressions, lambda values: "PyStr(" + " \\o ".join(f"{value}.v" for value in values) + ")")
 
-    def _call(self, node: ast.Call, function: _Function, env: str, renames: dict[str, str]) -> str:
+    def _call(
+        self, node: ast.Call, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False
+    ) -> str:
         func = node.func
         if isinstance(func, ast.Name) and func.id in self.function_nodes:
             if self.model.writes.get(func.id):
@@ -1963,14 +2116,12 @@ class _Translator(ObjectTranslation, LibraryCalls):
                     f"(x = {func.id}(...), {func.id}(...) or return {func.id}(...)), line {node.lineno}"
                 )
             arguments, assemble = self._call_arguments(node, func.id, function, env, renames)
-            state = [env] if self.state else []
 
             def run(evaluated: list[str]) -> str:
-                values = assemble(evaluated)
                 result = self._fresh("r")
                 return (
-                    f"(LET {result} == F_{func.id}(Env_{func.id}({', '.join([*state, *values])})) IN "
-                    f'IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+                    f"(LET {result} == {self._entered(func.id, assemble(evaluated), env)} IN "
+                    f'IF {result}.ctl = "raise" THEN {result}.exc ELSE {self._returned(result, env, raw=raw)})'
                 )
 
             return self._strict(arguments, run)
@@ -1995,17 +2146,17 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 return (
                     f"(LET {receiver} == {self._expr(func.value, function, env, renames)} IN "  # type: ignore[attr-defined]
                     f'IF ~IsExc({receiver}) /\\ {receiver}.t = "ref" '
-                    f"THEN {self._pure_method(node, function, env, renames)} "
-                    f"ELSE {self._library_call(node, function, env, renames)})"
+                    f"THEN {self._pure_method(node, function, env, renames, raw=raw)} "
+                    f"ELSE {self._library_call(node, function, env, renames, raw=raw)})"
                 )
-            return self._pure_method(node, function, env, renames)
+            return self._pure_method(node, function, env, renames, raw=raw)
         if isinstance(func, ast.Attribute):
             if func.attr in MUTATING_METHODS:
                 raise TranslationError(
                     f".{func.attr} changes its receiver, so tla-py translates it only as a whole statement "
                     f"(line {node.lineno})"
                 )
-            return self._library_call(node, function, env, renames)
+            return self._library_call(node, function, env, renames, raw=raw)
         target = self._static(func, function, renames) if isinstance(func, ast.Name) else None
         if target in (builtins.type, builtins.str, builtins.repr) and len(node.args) == 1 and not node.keywords:
             [argument] = node.args
@@ -2015,13 +2166,30 @@ class _Translator(ObjectTranslation, LibraryCalls):
                     lambda values: self._text_or_type(target, values[0], env, node.lineno),  # type: ignore[arg-type]
                 )
         if isinstance(func, ast.Name) and target is getattr(builtins, func.id, None):
-            return self._builtin(func.id, node, function, env, renames)
+            return self._builtin(func.id, node, function, env, renames, raw=raw)
         return self._library_call(node, function, env, renames)
 
-    def _builtin(self, name: str, node: ast.Call, function: _Function, env: str, renames: dict[str, str]) -> str:
+    def _builtin(
+        self, name: str, node: ast.Call, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False
+    ) -> str:
         args = node.args
+        if self.holds_containers and name == "iter" and len(args) == 1 and not node.keywords:
+            # An iterator is an object: stored, it lives in the heap, and next() advances it there.
+            return self._strict(
+                [self._expr(args[0], function, env, renames, raw=True)],
+                lambda values: f"IterOf({env}.{HEAP_FIELD}, {values[0]})",
+            )
         if node.keywords or name not in BUILTINS:
             return self._library_call(node, function, env, renames)
+        if (
+            raw
+            and name in ("list", "tuple")
+            and len(args) == 1
+            and not isinstance(args[0], ast.Starred | ast.GeneratorExp)
+        ):
+            # A copy holds the items themselves: list(rows) shares each row.
+            items = self._iterate(self._iterated(args[0], function, env, renames), env)
+            return items if name == "tuple" else self._strict([items], lambda values: f"PyList({values[0]}.v)")
         generator = args[0] if len(args) == 1 and isinstance(args[0], ast.GeneratorExp) else None
         if generator is not None and name in ("any", "all", "sum", "list", "tuple", "set", "frozenset"):
             return self._comprehension(generator, name, function, env, renames)
@@ -2090,7 +2258,9 @@ class _Translator(ObjectTranslation, LibraryCalls):
         renames: dict[str, str],
         *,
         default: str | None = None,
+        raw: bool = False,
     ) -> str:
+        """A comprehension, or a generator expression a builtin uses up; raw keeps its items references."""
         if len(node.generators) != 1 or node.generators[0].is_async:
             raise TranslationError(f"tla-py translates comprehensions with one for clause (line {node.lineno})")
         generator = node.generators[0]
@@ -2101,11 +2271,11 @@ class _Translator(ObjectTranslation, LibraryCalls):
             field_name = f"c{operator}_{target_name}"
             inner[target_name] = field_name
             function.extra_fields.append(field_name)
-        bind = self._assign_in(generator.target, "items[i]", function, "e", inner)
+        bind = self._assign_in(generator.target, "items[i]", function, "e", inner, store=False)
         skip = f"{operator}(e, items, i + 1, acc)"
         if isinstance(node, ast.DictComp):
             element = self._strict(
-                [self._expr(node.key, function, "b", inner), self._expr(node.value, function, "b", inner)],
+                [self._expr(node.key, function, "b", inner), self._expr(node.value, function, "b", inner, raw=raw)],
                 lambda values: f"PyTuple(<<{values[0]}, {values[1]}>>)",
             )
             step = (
@@ -2114,7 +2284,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
             )
             finish, start = "acc", "PyDict(<<>>, <<>>)"
         else:
-            element = f"LET x == {self._expr(node.elt, function, 'b', inner)} IN IF IsExc(x) THEN x ELSE "
+            element = f"LET x == {self._expr(node.elt, function, 'b', inner, raw=raw)} IN IF IsExc(x) THEN x ELSE "
             steps = {
                 "list": (f"{operator}(e, items, i + 1, Append(acc, x))", COLLECTORS["list"], "<<>>"),
                 "tuple": (f"{operator}(e, items, i + 1, Append(acc, x))", COLLECTORS["tuple"], "<<>>"),
@@ -2147,7 +2317,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
             f"       ELSE {conditions}{step}",
         )
         # Python builds the generator (evaluating its first iterable) before next()'s default.
-        expressions = [self._iterate(self._value_or_iteration(generator.iter, function, env, renames), env)]
+        expressions = [self._iterate(self._iterated(generator.iter, function, env, renames), env)]
         if kind == "next":
             expressions.append(default or '[t |-> "nodefault"]')
         return self._strict(
@@ -2270,6 +2440,15 @@ def _spliced(elements: list[ast.expr], values: list[str]) -> str:
     for element, value in zip(elements, values, strict=True):
         parts.append(f"{value}.v" if isinstance(element, ast.Starred) else f"<<{value}>>")
     return " \\o ".join(parts) if parts else "<<>>"
+
+
+def _repeats_new_container(node: ast.expr) -> bool:
+    """A display such as [[]] whose items are new lists, dicts or sets: [[]] * n repeats one of them n times."""
+    return isinstance(node, ast.List | ast.Tuple) and any(
+        isinstance(item, ast.List | ast.Dict | ast.Set | ast.ListComp | ast.DictComp | ast.SetComp)
+        or (isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in ("list", "dict", "set"))
+        for item in node.elts
+    )
 
 
 def _binary_operator(op: ast.operator, line: int) -> str:

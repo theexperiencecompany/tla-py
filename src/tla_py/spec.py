@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from tla_py.objects import HEAP
 from tla_py.tla_config import ModelConfig
 from tla_py.tla_values import read_state
-from tla_py.tlc import COUNTS, DEPTH, SIMULATED, decode
+from tla_py.tlc import COUNTS, DEPTH, SIMULATED, decode, state_resolver
 from tla_py.tlc_options import TlcOption
 from tla_py.tlc_run import TlcLaunchError, find_java, tlc_command
 from tla_py.translate import STATE, Spec
@@ -293,7 +294,8 @@ def _decoded(result: CheckResult, spec: Spec) -> CheckResult:
         encoded = step.state.get(STATE)
         if not isinstance(encoded, Mapping):
             raise ValueError(f"the compiled spec's trace has no {STATE} variable: {step.state!r}")
-        state = {name: decode(encoded[f"g_{name}"]) for name in spec.state_names}
+        resolve = state_resolver(encoded, spec.decoder)
+        state = {name: decode(encoded[f"g_{name}"], resolve) for name in spec.state_names if name != HEAP}
         action = step.action.removeprefix("Act_") if step.action else None
         steps.append(TraceStep(action, step.label, state))
     name = result.violation.name.removeprefix("Inv_") if result.violation.name else None

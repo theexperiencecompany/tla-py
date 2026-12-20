@@ -614,6 +614,7 @@ GetField(x, name) ==
 (* The items a for loop visits, or an exception.                           *)
 Iter(x) ==
   CASE x.t \in {"ref", "enum"} -> Gap("iterating an object")
+    [] x.t \in {"iter", "cref"} -> Gap("using up an iterator other than with next() or a for loop")
     [] x.t \in SeqKinds -> PyTuple(x.v)
     [] x.t = "dict" -> PyTuple(x.k)
     [] IsSet(x) -> IF Cardinality(x.v) <= 1 THEN PyTuple(IF x.v = {} THEN <<>> ELSE <<CHOOSE y \in x.v : TRUE>>)

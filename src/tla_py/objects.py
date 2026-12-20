@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
+from tla_py.heap import CONTAINER, container_operators
 from tla_py.library import string_literal
 from tla_py.toplevel import live_definitions, module_statements
 
@@ -141,6 +142,8 @@ class Classes:
                 elif type(found) not in self.by_class:
                     self._add(type(found), None)
         self.field_names = self._field_names(tree)
+        # Lists, dicts and sets live in the heap too (tla_py.heap), so values share them.
+        self.holds_containers = False
 
     @property
     def is_used(self) -> bool:
@@ -309,11 +312,16 @@ class Classes:
         index: dict[int, int] = {}
 
         def visit(value: object) -> None:
-            if is_instance(value):
+            is_container = self.holds_containers and isinstance(value, list | dict | set)
+            if is_instance(value) or is_container:
                 if id(value) in index:
                     return
                 index[id(value)] = len(order) + 1
                 order.append(value)
+            if is_container:
+                for item in [*value, *value.values()] if isinstance(value, dict) else value:  # type: ignore[union-attr]
+                    visit(item)
+            elif is_instance(value):
                 fields = instance_fields(value)
                 for name in sorted(fields):
                     if name not in self.field_names:
@@ -338,13 +346,17 @@ class Classes:
 
         for value in values:
             visit(value)
-        _check_unshared_containers(values)
 
-        def refer(value: object) -> str:
+        def refer(value: object) -> str | None:
+            if isinstance(value, list | dict | set):
+                return f"CRef({index[id(value)]})" if self.holds_containers else None
             return self.info(value).ref(str(index[id(value)]))
 
         heap = []
         for value in order:
+            if isinstance(value, list | dict | set):
+                heap.append(f'[cls |-> "{CONTAINER}", v |-> {to_tla(value, refer, is_held=True)}]')
+                continue
             fields = instance_fields(value)
             entries = ", ".join(f"{name} |-> {to_tla(fields[name], refer)}" for name in sorted(fields))
             heap.append(f'[cls |-> "{self.info(value).name}", f |-> {f"[{entries}]" if entries else "<<>>"}]')
@@ -386,6 +398,7 @@ class Classes:
             "NewObject(h, ref) == [h |-> Append(h, [cls |-> ref.cls, f |-> <<>>]), r |-> ref]",
             self._compared_names(),
             *_equality_operators(),
+            *(container_operators() if self.holds_containers else []),
         ]
         return lines
 
@@ -463,6 +476,9 @@ class Decoder:
         """Return how to turn a ref or Enum value into its Python object, building each heap entry once."""
         built: list[object] = []
         for entry in heap:
+            if entry["cls"] == CONTAINER:  # type: ignore[index]
+                built.append(_EMPTY_CONTAINERS[entry["v"]["t"]]())  # type: ignore[index]
+                continue
             cls = self.classes[str(entry["cls"])]  # type: ignore[index]
             built.append(cls.model_construct() if hasattr(cls, "model_construct") else object.__new__(cls))
 
@@ -472,6 +488,14 @@ class Decoder:
             return built[int(value["id"]) - 1]  # type: ignore[call-overload]
 
         for instance, entry in zip(built, heap, strict=True):
+            if entry["cls"] == CONTAINER:  # type: ignore[index]
+                # Filled in place, so every value that refers to the container holds this one object.
+                contents = decode(entry["v"], resolve)  # type: ignore[index]
+                if isinstance(instance, list):
+                    instance.extend(contents)  # type: ignore[arg-type]
+                else:
+                    instance.update(contents)  # type: ignore[attr-defined]
+                continue
             fields = entry["f"] if isinstance(entry["f"], Mapping) else {}  # type: ignore[index]
             if hasattr(instance, "__dict__"):
                 vars(instance).clear()
@@ -482,6 +506,9 @@ class Decoder:
 
     def enum(self, value: dict[str, object]) -> object:
         return self.enums[str(value["cls"])][str(value["n"])]
+
+
+_EMPTY_CONTAINERS: dict[object, type] = {"list": list, "dict": dict, "set": set}
 
 
 def case_arms(arms: list[str]) -> str:
@@ -496,7 +523,7 @@ def _walk_operators() -> list[str]:
     return [
         "RECURSIVE HasRef(_)",
         "HasRef(v) ==",
-        '  CASE v.t = "ref" -> TRUE',
+        '  CASE v.t \\in {"ref", "cref"} -> TRUE',
         "    [] v.t \\in SeqKinds -> \\E i \\in 1..Len(v.v) : HasRef(v.v[i])",
         '    [] v.t \\in {"set", "frozenset"} -> \\E x \\in v.v : HasRef(x)',
         "    [] OTHER -> FALSE",
@@ -505,7 +532,11 @@ def _walk_operators() -> list[str]:
         '  CASE v.t = "ref" ->',
         "         IF \\E i \\in 1..Len(seen) : seen[i] = v.id THEN seen",
         "         ELSE VisitFields(h, h[v.id].f, 1, Append(seen, v.id))",
+        '    [] v.t = "cref" ->',
+        "         IF \\E i \\in 1..Len(seen) : seen[i] = v.id THEN seen ELSE Visit(h, h[v.id].v, Append(seen, v.id))",
         "    [] v.t \\in SeqKinds -> VisitSeq(h, v.v, seen)",
+        '    [] v.t = "iter" -> VisitSeq(h, <<v.s>> \\o v.v, seen)',
+        '    [] v.t = "bound" -> Visit(h, v.r, seen)',
         '    [] v.t = "dict" -> VisitSeq(h, [i \\in 1..(2 * Len(v.k)) |->',
         "                          IF i % 2 = 1 THEN v.k[(i + 1) \\div 2] ELSE v.v[i \\div 2]], seen)",
         '    [] v.t \\in {"set", "frozenset"} ->',
@@ -517,10 +548,15 @@ def _walk_operators() -> list[str]:
         "  ELSE VisitFields(h, f, i + 1,",
         "                   IF FieldOrder[i] \\in DOMAIN f THEN Visit(h, f[FieldOrder[i]], seen) ELSE seen)",
         "HeapPosition(seen, id) == CHOOSE i \\in 1..Len(seen) : seen[i] = id",
+        "(* A heap entry with F applied to each value it holds: an object's attributes, or a container. *)",
+        f'ShiftEntry(o, F(_)) == IF o.cls = "{CONTAINER}" THEN [o EXCEPT !.v = F(@)] '
+        "ELSE [o EXCEPT !.f = [n \\in DOMAIN @ |-> F(@[n])]]",
         "RECURSIVE Renumber(_, _)",
         "Renumber(v, seen) ==",
-        '  CASE v.t = "ref" -> [v EXCEPT !.id = HeapPosition(seen, @)]',
+        '  CASE v.t \\in {"ref", "cref"} -> [v EXCEPT !.id = HeapPosition(seen, @)]',
         "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
+        '    [] v.t = "iter" -> [v EXCEPT !.s = Renumber(@, seen), !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]',
+        '    [] v.t = "bound" -> [v EXCEPT !.r = Renumber(@, seen)]',
         '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Renumber(@[i], seen)],',
         "                               !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
         "    [] OTHER -> v",
@@ -528,17 +564,19 @@ def _walk_operators() -> list[str]:
         "Canon(values, h) ==",
         "  LET seen == VisitSeq(h, values, <<>>) IN",
         "  <<[i \\in 1..Len(values) |-> Renumber(values[i], seen)],",
-        "    [j \\in 1..Len(seen) |-> [h[seen[j]] EXCEPT !.f = [n \\in DOMAIN @ |-> Renumber(@[n], seen)]]]>>",
+        "    [j \\in 1..Len(seen) |-> ShiftEntry(h[seen[j]], LAMBDA v : Renumber(v, seen))]>>",
         "RECURSIVE Shift(_, _)",
         "Shift(v, k) ==",
-        '  CASE v.t = "ref" -> [v EXCEPT !.id = @ + k]',
+        '  CASE v.t \\in {"ref", "cref"} -> [v EXCEPT !.id = @ + k]',
         "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",
+        '    [] v.t = "iter" -> [v EXCEPT !.s = Shift(@, k), !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]',
+        '    [] v.t = "bound" -> [v EXCEPT !.r = Shift(@, k)]',
         '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Shift(@[i], k)],',
         "                               !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",
         "    [] OTHER -> v",
         "(* Append an argument's own objects to the heap: the heap after, and the argument. *)",
         "Graft(h, a) ==",
-        "  [h |-> h \\o [j \\in 1..Len(a.h) |-> [a.h[j] EXCEPT !.f = [n \\in DOMAIN @ |-> Shift(@[n], Len(h))]]],",
+        "  [h |-> h \\o [j \\in 1..Len(a.h) |-> ShiftEntry(a.h[j], LAMBDA v : Shift(v, Len(h)))],",
         "   r |-> Shift(a.v, Len(h))]",
     ]
 
@@ -548,7 +586,9 @@ def _equality_operators() -> list[str]:
     return [
         "RECURSIVE DeepEq(_, _, _)",
         "DeepEq(h, a, b) ==",
-        '  IF a.t = "ref" /\\ b.t = "ref" /\\ a.id = b.id THEN TRUE',
+        '  IF a.t = b.t /\\ a.t \\in {"ref", "cref"} /\\ a.id = b.id THEN TRUE',
+        '  ELSE IF a.t = "cref" THEN DeepEq(h, h[a.id].v, b)',
+        '  ELSE IF b.t = "cref" THEN DeepEq(h, a, h[b.id].v)',
         '  ELSE IF (a.t = "ref" /\\ a.eq = "custom") \\/ (b.t = "ref" /\\ b.eq = "custom")',
         '    THEN Assert(FALSE, "tla-py-gap: comparing an object whose class defines __eq__ inside a value")',
         '  ELSE IF a.t = "ref" /\\ b.t = "ref" THEN',
@@ -588,37 +628,6 @@ def instances(value: object) -> Iterator[object]:
         elif is_instance(current):
             yield current
             stack.extend(instance_fields(current).values())
-
-
-def _check_unshared_containers(values: list[object]) -> None:
-    """Refuse a list, dict or set reachable twice: TLA+ copies containers, so sharing one would be lost."""
-    seen: set[int] = set()
-    visited: set[int] = set()
-
-    def walk(value: object) -> None:
-        if isinstance(value, list | dict | set):
-            if id(value) in seen:
-                raise TranslationError(
-                    "two places in the state hold one list, dict or set, which tla-py's TLA+ copies; "
-                    "give each its own copy"
-                )
-            seen.add(id(value))
-        if id(value) in visited:
-            return
-        visited.add(id(value))
-        if isinstance(value, list | tuple | set | frozenset):
-            for item in value:
-                walk(item)
-        elif isinstance(value, dict):
-            for key, item in value.items():
-                walk(key)
-                walk(item)
-        elif is_instance(value):
-            for item in instance_fields(value).values():
-                walk(item)
-
-    for value in values:
-        walk(value)
 
 
 def _slot_names(cls: type) -> frozenset[str] | None:

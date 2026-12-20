@@ -206,14 +206,21 @@ def _read_state(model: Model, text: str, decoder: Decoder | None = None) -> tupl
     state = values.get(STATE)
     if not isinstance(state, Mapping):
         raise TlcError(f"can't read TLC's {STATE}: {state!r}")
-    resolve = None
-    if decoder is not None:
-        heap = state.get(HEAP_FIELD, ())
-        resolve = decoder.resolver(list(heap) if isinstance(heap, tuple | list) else [], decode)
+    resolve = state_resolver(state, decoder)
     if last is not None and isinstance(last.get("args"), tuple | list):
         # Decoded here, with the state's resolver, so an Enum or object argument reads like the state does.
         last = {**last, "args": tuple(decode(argument, resolve) for argument in last["args"])}  # type: ignore[union-attr]
     return {name: decode(state[f"g_{name}"], resolve) for name in model.state_names}, last
+
+
+def state_resolver(
+    state: Mapping[str, object], decoder: Decoder | None
+) -> Callable[[Mapping[str, object]], object] | None:
+    """How to rebuild the objects and shared containers a TLC state's values refer to, from its heap."""
+    if decoder is None:
+        return None
+    heap = state.get(HEAP_FIELD, ())
+    return decoder.resolver(list(heap) if isinstance(heap, tuple | list) else [], decode)
 
 
 def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | None = None) -> object:
@@ -238,7 +245,7 @@ def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | No
         return {decode(item, resolve) for item in items}
     if kind == "frozenset":
         return frozenset(decode(item, resolve) for item in items)
-    if kind in ("ref", "enum") and resolve is not None:
+    if kind in ("ref", "cref", "enum") and resolve is not None:
         return resolve(value)
     if kind == "float":
         return value["n"] / 2 ** value["k"]

@@ -32,6 +32,10 @@ jobs:
         run: |
           uv run python -m tests.fuzz.run 300000 40 fuzz-objects objects
           ! grep -vP '\tagree\t' fuzz-objects/results.tsv
+      - name: Fuzz 100 random models that share lists, dicts and sets and change them in place
+        run: |
+          uv run python -m tests.fuzz.run 500000 100 fuzz-heap heap
+          ! grep -vP '\tagree\t' fuzz-heap/results.tsv
       - name: Fuzz 100 random models with properties, fairness and constraints
         run: |
           uv run python -m tests.fuzz.run 300000 100 fuzz-props props

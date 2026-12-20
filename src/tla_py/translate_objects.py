@@ -10,7 +10,6 @@ import datetime
 import enum
 import inspect
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from tla_py.binding import Binding, BindingError, bind
@@ -44,14 +43,6 @@ BUILTIN_TAGS: dict[type, str] = {
     datetime.timezone: '{"tz"}',
     datetime.tzinfo: '{"tz"}',
 }
-
-
-@dataclass(frozen=True)
-class AttributeRoot:
-    """The object attribute a changed container lives in: base.attr[k1]...[kn]."""
-
-    base: ast.expr
-    attr: str
 
 
 class ObjectTranslation:
@@ -122,7 +113,7 @@ class ObjectTranslation:
         return to_tla(value)
 
     def _heap(self: "_Translator", env: str) -> str:
-        return f"{env}.{HEAP_FIELD}" if self.classes.is_used else "<<>>"
+        return f"{env}.{HEAP_FIELD}" if self.has_heap else "<<>>"
 
     # ------------------------------------------------------------ comparing
 
@@ -178,7 +169,8 @@ class ObjectTranslation:
             if isinstance(side, ast.Name) and side.id == FACTORY_SENTINEL:
                 return f'{other}.t = "factory"'
         return (
-            f'IF {left_name}.t = "ref" /\\ {right_name}.t = "ref" THEN {left_name}.id = {right_name}.id '
+            f'IF {left_name}.t = {right_name}.t /\\ {left_name}.t \\in {{"ref", "cref"}} '
+            f"THEN {left_name}.id = {right_name}.id "
             f"ELSE IF {left_name}.t # {right_name}.t THEN FALSE "
             f'ELSE IF {left_name}.t \\in {{"none", "bool", "enum", "type", "notimpl"}} THEN {left_name} = {right_name} '
             f'ELSE Assert(FALSE, "tla-py-gap: is between two {left_name}.t values")'
@@ -210,7 +202,8 @@ class ObjectTranslation:
                     tests.append(f'({value}.t = "ref" /\\ {value}.cls \\in {{{listed}}})')
             return f"PyBool({' \\/ '.join(tests)})"
 
-        return self._strict([self._expr(node.args[0], function, env, renames)], test)
+        tested = self._expr(node.args[0], function, env, renames, raw=True)
+        return self._strict([self._shallow(tested, env)], test)
 
     def _class_named(self: "_Translator", node: ast.expr) -> type:
         if (isinstance(node, ast.Constant) and node.value is None) or _is_none_type(node):
@@ -352,7 +345,10 @@ class ObjectTranslation:
             arms.append(f'{receiver}.cls = "{info.name}" -> {self._invoke(method, [receiver, *arguments], env)}')
         result = self._fresh("hk")
         body = case_arms([*arms, f"OTHER -> {gap}"])
-        return f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+        return (
+            f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc '
+            f"ELSE {self._returned(result, env, raw=False)})"
+        )
 
     def _truth(self: "_Translator", value: str, env: str, line: int) -> str:
         """bool(value): an object's __bool__, else its __len__, else Python's truth for the value."""
@@ -401,11 +397,11 @@ class ObjectTranslation:
         translatable = [method for method in candidates.values() if method.node is not None]
         if not translatable:
             return [
-                self._expr(argument, function, env, renames)
+                self._expr(argument, function, env, renames, raw=True)
                 for argument in [*call.args, *(k.value for k in call.keywords)]
             ]
         binding, _assemble = self._method_arguments(call, translatable[0])
-        return [self._expr(argument, function, env, renames) for argument in binding.arguments]
+        return [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
 
     def _method_effect(
         self: "_Translator",
@@ -434,7 +430,13 @@ class ObjectTranslation:
         return self._with_values([receiver, *arguments], env, run)
 
     def _pure_method(
-        self: "_Translator", call: ast.Call, function: "_Function", env: str, renames: dict[str, str]
+        self: "_Translator",
+        call: ast.Call,
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        *,
+        raw: bool = False,
     ) -> str:
         receiver_node, candidates = self._method_candidates(call, function)
         receiver = self._expr(receiver_node, function, env, renames)
@@ -446,7 +448,10 @@ class ObjectTranslation:
             body = self._dispatch(
                 call, recv, values, env, candidates, lambda method, args: self._invoke(method, args, env)
             )
-            return f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+            return (
+                f'(LET {result} == {body} IN IF {result}.ctl = "raise" THEN {result}.exc '
+                f"ELSE {self._returned(result, env, raw=raw)})"
+            )
 
         return self._strict([receiver, *arguments], run)
 
@@ -460,14 +465,13 @@ class ObjectTranslation:
         result = self._fresh("r")
         return (
             f"(LET {result} == {self._invoke(method, arguments, env)} IN "
-            f'IF {result}.ctl = "raise" THEN {result}.exc ELSE {result}.ret)'
+            f'IF {result}.ctl = "raise" THEN {result}.exc ELSE {self._returned(result, env, raw=True)})'
         )
 
     def _invoke(self: "_Translator", method: Method, arguments: list[str], env: str) -> str:
         operator = method.operator
         self._require_method(operator)
-        state = [env] if self.state else []
-        return f"F_{operator}(Env_{operator}({', '.join([*state, *arguments])}))"
+        return self._entered(operator, arguments, env)
 
     def _copy_back(self: "_Translator", env: str, result: str) -> str:
         if not self.state:
@@ -551,9 +555,8 @@ class ObjectTranslation:
             binding = bind(call, info.name, signature, skip=1)
         except BindingError as error:
             raise TranslationError(str(error)) from error
-        self._check_field_arguments(info, binding)
         assemble = self._assembler(binding)
-        arguments = [self._expr(argument, function, env, renames) for argument in binding.arguments]
+        arguments = [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
 
         def run(values: list[str]) -> str:
             made = self._fresh("n")
@@ -566,12 +569,10 @@ class ObjectTranslation:
             if operator is None:
                 return allocate + then(fresh, f"{made}.r") + ")"
             self._require_method(operator)
-            state = [fresh] if self.state else []
             result = self._fresh("r")
             back = self._fresh("e")
             return (
-                allocate
-                + f"LET {result} == F_{operator}(Env_{operator}({', '.join([*state, f'{made}.r', *assemble(values)])}))"
+                allocate + f"LET {result} == {self._entered(operator, [f'{made}.r', *assemble(values)], fresh)}"
                 " IN "
                 f"LET {back} == {self._copy_back(fresh, result)} IN "
                 f'IF {result}.ctl = "raise" THEN Raise({back}, {result}.exc) ELSE {then(back, f"{made}.r")})'
@@ -660,20 +661,6 @@ class ObjectTranslation:
         self.raw_store_functions.add(operator)
         return operator
 
-    def _check_field_arguments(self: "_Translator", info: ClassInfo, binding: Binding) -> None:
-        """A dataclass argument stored in a field changed in place must be a fresh container."""
-        if not dataclasses.is_dataclass(info.cls):
-            return
-        for slot in binding.slots:
-            if slot.parameter in self.attributes.mutated:
-                for index in slot.arguments:
-                    if not _is_fresh_value(binding.arguments[index]):
-                        raise TranslationError(
-                            f"{info.name}({slot.parameter}=...) stores a list, dict or set that the caller may "
-                            f"share, and code changes .{slot.parameter} in place; pass a copy "
-                            f"(line {binding.arguments[index].lineno})"
-                        )
-
     # --------------------------------------------------------------- writing
 
     def _set_attribute(
@@ -684,165 +671,29 @@ class ObjectTranslation:
         if not self.classes.is_used:
             raise TranslationError(f"tla-py can't set the attribute {ast.unparse(target)} (line {target.lineno})")
 
-        def store(base: str) -> str:
+        def store(base: str, after: str, stored: str) -> str:
             written = self._fresh("s")
-            heap = f"{env}.{HEAP_FIELD}"
+            heap = f"{after}.{HEAP_FIELD}"
             guard = (
                 f'IF {base}.t # "ref" THEN Raise({env}, Gap("setting an attribute of a " \\o TypeName({base}))) ELSE '
                 if writer == "WriteAttr"
                 else ""
             )
             return (
-                f'({guard}LET {written} == {writer}({heap}, {base}, "{target.attr}", {value}) IN '
-                f"IF IsExc({written}) THEN Raise({env}, {written}) ELSE [{env} EXCEPT !.{HEAP_FIELD} = {written}.h])"
+                f'({guard}LET {written} == {writer}({heap}, {base}, "{target.attr}", {stored}) IN '
+                f"IF IsExc({written}) THEN Raise({env}, {written}) ELSE [{after} EXCEPT !.{HEAP_FIELD} = {written}.h])"
             )
 
-        return self._with_value(self._expr(target.value, function, env, renames), env, store)
-
-    def _attribute_update(
-        self: "_Translator",
-        root: AttributeRoot,
-        keys: list[ast.expr],
-        function: "_Function",
-        env: str,
-        renames: dict[str, str],
-        change: Callable[[str, Callable[[str, str], str]], str],
-        then: Callable[[str, str], str],
-    ) -> str:
-        """Change base.attr[k1]...[kn] in place and write the container back into the object."""
-        if keys and root.attr not in self.attributes.deep:
-            raise TranslationError(
-                f"code changes a container inside .{root.attr} in place, and some assignment stores into "
-                f".{root.attr} a container holding a list, dict or set another name may hold"
-            )
-        if root.attr not in self.attributes.safe:
-            raise TranslationError(
-                f"code changes .{root.attr} in place, and some assignment stores into .{root.attr} a list, dict or "
-                "set another name may hold; assign it a fresh copy (list(...), dict(...), .copy()) wherever it is set"
-            )
-        heap = f"{env}.{HEAP_FIELD}"
-        key_expressions = [self._expr(key, function, env, renames) for key in keys]
-
-        def with_object(base: str) -> str:
-            def descend(container: str, remaining: list[str], containers: list[str], key_values: list[str]) -> str:
-                if not remaining:
-
-                    def write(new_value: str, result: str) -> str:
-                        value = new_value
-                        for parent, key in zip(reversed(containers), reversed(key_values), strict=True):
-                            value = f"SetItem({parent}, {key}, {value})"
-                        written = self._fresh("s")
-                        return (
-                            f'(LET {written} == SetField({heap}, {base}, "{root.attr}", {value}) IN '
-                            f"IF IsExc({written}) THEN Raise({env}, {written}) "
-                            f"ELSE {then(f'[{env} EXCEPT !.{HEAP_FIELD} = {written}.h]', result)})"
-                        )
-
-                    return change(container, write)
-                return self._with_value(
-                    remaining[0],
-                    env,
-                    lambda key: self._with_value(
-                        f"GetItem({container}, {key})",
-                        env,
-                        lambda item: descend(item, remaining[1:], [*containers, container], [*key_values, key]),
-                    ),
-                )
-
-            return self._with_value(
-                f'IF {base}.t # "ref" THEN Gap("changing an attribute of a " \\o TypeName({base})) '
-                f'ELSE GetAttr({heap}, {base}, "{root.attr}")',
-                env,
-                lambda container: descend(container, key_expressions, [], []),
-            )
-
-        return self._with_value(self._expr(root.base, function, env, renames), env, with_object)
+        return self._with_value(
+            self._expr(target.value, function, env, renames),
+            env,
+            lambda base: self._stored(value, env, lambda after, stored: store(base, after, stored)),
+        )
 
 
-# Builtins that read a container and keep no reference to it, so passing x.items to them shares nothing.
-NON_RETAINING = frozenset(
-    {"len", "sum", "min", "max", "sorted", "list", "tuple", "set", "frozenset", "dict", "any", "all", "bool",
-     "str", "repr", "isinstance", "print", "enumerate", "zip", "reversed", "iter"}
-)  # fmt: skip
-
-
-@dataclass(frozen=True)
-class AttributeSafety:
-    """Which attributes in-place changes may go through, given that TLA+ copies containers.
-
-    safe: every assignment stores a fresh container and the value never escapes into another name,
-    a return, an argument or a container, so the object is the only holder. deep: also every container
-    inside it is fresh, so changing one nested level down is safe too.
-    """
-
-    mutated: frozenset[str]
-    in_place: frozenset[str]
-    names_in_place: frozenset[str]
-    safe: frozenset[str]
-    deep: frozenset[str]
-
-
-def attribute_safety(tree: ast.Module) -> AttributeSafety:
-    mutated: set[str] = set()
-    in_place: set[str] = set()
-    names_in_place: set[str] = set()
-    unsafe: set[str] = set()
-    shallow: set[str] = set()
-    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if isinstance(target, ast.Attribute) and not _is_fresh_value(node.value):
-                    unsafe.add(target.attr)
-                elif isinstance(target, ast.Attribute) and not _is_deeply_fresh(node.value):
-                    shallow.add(target.attr)
-        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):
-            mutated.add(node.target.attr)
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            depth = _escape_depth(node, parents)
-            if depth == 0:
-                unsafe.add(node.attr)
-            elif depth is not None:
-                shallow.add(node.attr)
-        root = _changed_attribute(node)
-        if root is not None:
-            in_place.add(root)
-        name = _changed_name(node)
-        if name is not None:
-            names_in_place.add(name)
-    everything = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    safe = everything - unsafe
-    return AttributeSafety(
-        frozenset(mutated | in_place),
-        frozenset(in_place),
-        frozenset(names_in_place),
-        frozenset(safe),
-        frozenset(safe - shallow),
-    )
-
-
-def _escape_depth(node: ast.Attribute, parents: dict[int, ast.AST]) -> int | None:
-    """How many item lookups below x.attr a value escapes (0: the container itself), or None if none does."""
-    current: ast.expr = node
-    depth = 0
-    while isinstance(parent := parents.get(id(current)), ast.Subscript) and parent.value is current:
-        current, depth = parent, depth + 1
-    return depth if _escapes(current, parents) else None
-
-
-def _escapes(node: ast.expr, parents: dict[int, ast.AST]) -> bool:
-    """True when the value read by node may be held after the expression: bound, returned, passed or stored."""
-    parent = parents.get(id(node))
-    if isinstance(parent, ast.Assign | ast.AnnAssign | ast.NamedExpr | ast.Return | ast.Yield | ast.Starred):
-        return getattr(parent, "value", None) is node
-    if isinstance(parent, ast.List | ast.Tuple | ast.Set | ast.Dict):
-        return True
-    if isinstance(parent, ast.keyword):
-        parent = parents.get(id(parent))
-    if isinstance(parent, ast.Call) and parent.func is not node:
-        return not (isinstance(parent.func, ast.Name) and parent.func.id in NON_RETAINING)
-    return False
+def names_changed_in_place(tree: ast.Module) -> frozenset[str]:
+    """The variables some code changes a container of in place: items in items.append(x) or items[k] = v."""
+    return frozenset(name for node in ast.walk(tree) if (name := _changed_name(node)) is not None)
 
 
 def _changed_name(node: ast.AST) -> str | None:
@@ -856,47 +707,6 @@ def _changed_name(node: ast.AST) -> str | None:
     while isinstance(target, ast.Subscript):
         target = target.value
     return target.id if isinstance(target, ast.Name) else None
-
-
-def _changed_attribute(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
-        target: ast.expr = node.value
-    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        target = node.func.value
-    else:
-        return None
-    while isinstance(target, ast.Subscript):
-        target = target.value
-    return target.attr if isinstance(target, ast.Attribute) else None
-
-
-def _is_deeply_fresh(value: ast.expr) -> bool:
-    """A fresh container whose every element is a literal scalar or itself deeply fresh."""
-    if isinstance(value, ast.List | ast.Tuple | ast.Set):
-        return all(_is_deeply_fresh(element) or isinstance(element, ast.Constant) for element in value.elts)
-    if isinstance(value, ast.Dict):
-        return all(
-            item is not None and (isinstance(item, ast.Constant) or _is_deeply_fresh(item))
-            for item in [*value.keys, *value.values]
-        )
-    return isinstance(value, ast.Constant) or (
-        isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Name)
-        and value.func.id in ("dict", "list", "set")
-        and not value.args
-        and not value.keywords
-    )
-
-
-def _is_fresh_value(value: ast.expr) -> bool:
-    """True when an expression builds a new container or is no container at all (a literal number or string)."""
-    if isinstance(value, ast.Constant | ast.List | ast.Dict | ast.Set | ast.ListComp | ast.DictComp | ast.SetComp):
-        return True
-    if isinstance(value, ast.Tuple | ast.JoinedStr | ast.BinOp | ast.UnaryOp | ast.Compare | ast.BoolOp):
-        return True
-    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-        return value.func.id in ("list", "dict", "set", "sorted", "tuple", "frozenset", "len", "str", "int", "bool")
-    return isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "copy"
 
 
 def _is_super(node: ast.expr) -> bool:

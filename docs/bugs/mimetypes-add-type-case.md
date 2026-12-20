@@ -9,6 +9,8 @@ fix: "+2 −0"
 engine: python
 blocked: "in mimetypes.init: it changes a module global"
 found_by: round trip
+issue: none
+issue_reason: skipped
 ---
 # mimetypes.add_type accepts uppercase types and extensions that guess_type and guess_extension can never find.
 

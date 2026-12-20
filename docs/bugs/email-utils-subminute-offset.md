@@ -18,9 +18,56 @@ issue: python/cpython#164085
 
 <span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164085](https://github.com/python/cpython/issues/164085) <span class="gh-muted">· open</span>
 
-<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python/cpython#164132](https://github.com/python/cpython/pull/164132) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+12</span> <span class="fix-del">−0</span>
 
 </div>
+
+??? note pr-diff "Diff of #164132"
+
+    ```diff
+    diff --git a/Lib/email/utils.py b/Lib/email/utils.py
+    index 959cf41aa7ef899..9cd28ddbd855b14 100644
+    --- a/Lib/email/utils.py
+    +++ b/Lib/email/utils.py
+    @@ -284,6 +284,10 @@ def format_datetime(dt, usegmt=False):
+             zone = '-0000'
+         else:
+             zone = dt.strftime("%z")
+    +        if len(zone) > 5:
+    +            raise ValueError(
+    +                "RFC 2822 numeric zone offsets must be whole minutes"
+    +            )
+         return _format_timetuple_and_zone(now, zone)
+     
+     
+    diff --git a/Lib/test/test_email/test_utils.py b/Lib/test/test_email/test_utils.py
+    index 86d1bfff891a7e6..bf75cf0dc86a77f 100644
+    --- a/Lib/test/test_email/test_utils.py
+    +++ b/Lib/test/test_email/test_utils.py
+    @@ -33,6 +33,12 @@ def test_aware_datetime(self):
+             self.assertEqual(utils.format_datetime(self.aware_dt),
+                              self.datestring + self.offsetstring)
+     
+    +    def test_sub_minute_offset_raises(self):
+    +        tz = datetime.timezone(datetime.timedelta(seconds=30))
+    +        dt = datetime.datetime(*self.dateargs, tzinfo=tz)
+    +        with self.assertRaises(ValueError):
+    +            utils.format_datetime(dt)
+    +
+         def test_usegmt(self):
+             utc_dt = datetime.datetime(*self.dateargs,
+                                        tzinfo=datetime.timezone.utc)
+    diff --git a/Misc/NEWS.d/next/Library/2026-12-21-01-16-00.gh-issue-164085.SubMin.rst b/Misc/NEWS.d/next/Library/2026-12-21-01-16-00.gh-issue-164085.SubMin.rst
+    new file mode 100644
+    index 000000000000000..aa1d5b1ac339d36
+    --- /dev/null
+    +++ b/Misc/NEWS.d/next/Library/2026-12-21-01-16-00.gh-issue-164085.SubMin.rst
+    @@ -0,0 +1,2 @@
+    +Reject sub-minute UTC offsets in :func:`email.utils.format_datetime` with a
+    +:exc:`ValueError` instead of emitting a six-digit RFC 2822 zone.
+    ```
+
+    [Full diff on GitHub](https://github.com/python/cpython/pull/164132.diff)
 
 <!-- status:end -->
 

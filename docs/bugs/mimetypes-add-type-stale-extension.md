@@ -9,8 +9,20 @@ fix: "+5 −0"
 engine: python
 blocked: "in mimetypes.init: it changes a module global"
 found_by: documented inverse
+issue: python/cpython#164133
 ---
 # mimetypes.guess_extension still returns .txt for text/plain after .txt is remapped to another type.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164133](https://github.com/python/cpython/issues/164133) <span class="gh-muted">· open</span>
+
+<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+
+</div>
+
+<!-- status:end -->
 
 After `MimeTypes.add_type("application/x-custom", ".txt")`, `guess_type("file.txt")` returns `("application/x-custom", None)`, but `guess_extension("text/plain")` still returns `".txt"`. `guess_extension`'s own docstring says the extension it returns "would be mapped to the MIME type 'type' by guess_type()"; here it maps to a different type.
 

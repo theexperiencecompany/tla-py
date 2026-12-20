@@ -1,11 +1,45 @@
 {
+  "babel-format-decimal-pattern-sections": {
+    "issue": {
+      "number": 1619,
+      "state": "open",
+      "url": "https://github.com/python-babel/babel/issues/1619"
+    },
+    "prs": [
+      {
+        "number": 1620,
+        "state": "open",
+        "url": "https://github.com/python-babel/babel/pull/1620"
+      }
+    ]
+  },
+  "bitmath-best-prefix-bit": {
+    "issue": {
+      "number": 165,
+      "state": "open",
+      "url": "https://github.com/timlnx/bitmath/issues/165"
+    },
+    "prs": [
+      {
+        "number": 166,
+        "state": "open",
+        "url": "https://github.com/timlnx/bitmath/pull/166"
+      }
+    ]
+  },
   "email-utils-subminute-offset": {
     "issue": {
       "number": 164085,
       "state": "open",
       "url": "https://github.com/python/cpython/issues/164085"
     },
-    "prs": []
+    "prs": [
+      {
+        "number": 164132,
+        "state": "open",
+        "url": "https://github.com/python/cpython/pull/164132"
+      }
+    ]
   },
   "email-utils-trailing-comma": {
     "issue": {
@@ -49,6 +83,34 @@
       }
     ]
   },
+  "html5lib-plaintext-raw-text-serialization": {
+    "issue": {
+      "number": 617,
+      "state": "open",
+      "url": "https://github.com/html5lib/html5lib-python/issues/617"
+    },
+    "prs": [
+      {
+        "number": 619,
+        "state": "open",
+        "url": "https://github.com/html5lib/html5lib-python/pull/619"
+      }
+    ]
+  },
+  "html5lib-pre-leading-newline": {
+    "issue": {
+      "number": 618,
+      "state": "open",
+      "url": "https://github.com/html5lib/html5lib-python/issues/618"
+    },
+    "prs": [
+      {
+        "number": 620,
+        "state": "open",
+        "url": "https://github.com/html5lib/html5lib-python/pull/620"
+      }
+    ]
+  },
   "httpdate-locale": {
     "issue": {
       "number": 12,
@@ -62,6 +124,30 @@
         "url": "https://github.com/jamielinux/httpdate/pull/13"
       }
     ]
+  },
+  "mimetypes-add-type-stale-extension": {
+    "issue": {
+      "number": 164133,
+      "state": "open",
+      "url": "https://github.com/python/cpython/issues/164133"
+    },
+    "prs": []
+  },
+  "netaddr-ipv4-conversion-range": {
+    "issue": {
+      "number": 429,
+      "state": "open",
+      "url": "https://github.com/netaddr/netaddr/issues/429"
+    },
+    "prs": []
+  },
+  "netaddr-ipv4-network-prefix": {
+    "issue": {
+      "number": 430,
+      "state": "open",
+      "url": "https://github.com/netaddr/netaddr/issues/430"
+    },
+    "prs": []
   },
   "num2words-italian-scientific-float": {
     "issue": {
@@ -91,6 +177,34 @@
       }
     ]
   },
+  "parsedatetime-twelve-hours": {
+    "issue": {
+      "number": 308,
+      "state": "open",
+      "url": "https://github.com/bear/parsedatetime/issues/308"
+    },
+    "prs": [
+      {
+        "number": 310,
+        "state": "open",
+        "url": "https://github.com/bear/parsedatetime/pull/310"
+      }
+    ]
+  },
+  "parsedatetime-weekday-comma-date": {
+    "issue": {
+      "number": 309,
+      "state": "open",
+      "url": "https://github.com/bear/parsedatetime/issues/309"
+    },
+    "prs": [
+      {
+        "number": 311,
+        "state": "open",
+        "url": "https://github.com/bear/parsedatetime/pull/311"
+      }
+    ]
+  },
   "pyotp-invalid-counter": {
     "issue": {
       "number": 220,
@@ -112,6 +226,20 @@
       "url": "https://github.com/psf/requests/issues/7665"
     },
     "prs": []
+  },
+  "rfc3986-validator-case": {
+    "issue": {
+      "number": 175,
+      "state": "open",
+      "url": "https://github.com/python-hyper/rfc3986/issues/175"
+    },
+    "prs": [
+      {
+        "number": 176,
+        "state": "open",
+        "url": "https://github.com/python-hyper/rfc3986/pull/176"
+      }
+    ]
   },
   "robotparser-encoded-slash": {
     "issue": {

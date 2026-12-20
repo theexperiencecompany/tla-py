@@ -9,6 +9,8 @@ fix: "+4 −1"
 engine: python
 blocked: "tla-py can't check model.py with TLC: Counter.__eq__ changes state, which tla-py doesn't translate (line 19)"
 found_by: crash
+issue: none
+issue_reason: skipped
 ---
 # docutils.core.publish_string(".. math:: x & y\n") raises AttributeError, not a warning and a math block.
 

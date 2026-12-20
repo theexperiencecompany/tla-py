@@ -9,8 +9,20 @@ fix: "+4 −0"
 engine: python
 blocked: "in __tlapy_netaddr_ip_IPNetwork____init__: tla-py translates super() only with no arguments, in a method (line 1003)"
 found_by: documented error contract
+issue: netaddr/netaddr#430
 ---
 # netaddr IPNetwork('::/0').ipv4() subtracts 96 from the prefix and raises AddrFormatError for a negative prefix.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [netaddr/netaddr#430](https://github.com/netaddr/netaddr/issues/430) <span class="gh-muted">· open</span>
+
+<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+
+</div>
+
+<!-- status:end -->
 
 `IPNetwork("::/0").ipv4()` raises `AddrFormatError: invalid IPNetwork 0.0.0.0/-96`, and `IPNetwork("::/95").ipv4()` raises `AddrFormatError: invalid IPNetwork 0.0.0.0/-1`. An IPv6 network with fewer than 96 prefix bits cannot be represented as an IPv4 network, so the method's documented result is `AddrConversionError`.
 

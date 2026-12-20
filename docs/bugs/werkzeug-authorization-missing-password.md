@@ -9,6 +9,8 @@ fix: "+1 −1"
 engine: python
 blocked: "Authorization defines __getattr__, which tla-py doesn't translate"
 found_by: documented Basic encoding
+issue: none
+issue_reason: skipped
 ---
 # werkzeug Authorization for Basic auth encodes the literal password 'None' when no password is given.
 

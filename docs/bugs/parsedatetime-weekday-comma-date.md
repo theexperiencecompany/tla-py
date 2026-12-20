@@ -9,8 +9,57 @@ fix: "+1 −1"
 engine: python
 blocked: "in __tlapy_parsedatetime_Calendar____init__: Constants defines __getattr__, which tla-py doesn't translate"
 found_by: boundary
+issue: bear/parsedatetime#309
 ---
 # Calendar.parseDT('Mon, 15 Jun 2020') returns 2020-06-01, not 2020-06-15.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [bear/parsedatetime#309](https://github.com/bear/parsedatetime/issues/309) <span class="gh-muted">· open</span>
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [bear/parsedatetime#311](https://github.com/bear/parsedatetime/pull/311) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+7</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #311"
+
+    ```diff
+    diff --git a/parsedatetime/__init__.py b/parsedatetime/__init__.py
+    index e5ce5e9..ab0e80c 100644
+    --- a/parsedatetime/__init__.py
+    +++ b/parsedatetime/__init__.py
+    @@ -2526,7 +2526,7 @@ def _buildOffsets(offsetDict, localeData, indexStart):
+                                             {months}|{shortmonths}
+                                         )\b
+                                         |
+    -                                    (?:^|\s+)
+    +                                    (?:^|\s+|,\s*)
+                                         (?P<day>[1-9]|[012]\d|3[01])
+                                         (?P<suffix>{daysuffix}|)\b
+                                         (?!\s*(?:{timecomponents}))
+    diff --git a/tests/TestSimpleDateTimes.py b/tests/TestSimpleDateTimes.py
+    index 8f67c0e..39ee0d4 100644
+    --- a/tests/TestSimpleDateTimes.py
+    +++ b/tests/TestSimpleDateTimes.py
+    @@ -274,6 +274,12 @@ def testDates(self):
+                 self.cal.parse('Aug  2013', start),
+                 (target, pdtContext(pdtContext.ACU_YEAR | pdtContext.ACU_MONTH)))
+     
+    +    def testWeekdayCommaDate(self):
+    +        source = datetime.datetime(2020, 6, 15, 8, 0, 0)
+    +        for text in ('Mon, 15 Jun 2020', 'Monday, 15 Jun 2020', 'Mon, 15 June 2020'):
+    +            result, _ = self.cal.parseDT(text, sourceTime=source)
+    +            self.assertEqual(result.date(), datetime.date(2020, 6, 15), text)
+    +
+         def testLeapDays(self):
+             start = datetime.datetime(
+                 self.yr, self.mth, self.dy, self.hr, self.mn, self.sec).timetuple()
+    ```
+
+    [Full diff on GitHub](https://github.com/bear/parsedatetime/pull/311.diff)
+
+<!-- status:end -->
 
 `parseDT('Mon, 15 Jun 2020', sourceTime=...)` returns June 1, 2020, dropping the day number 15. The same input without the comma after the weekday (`'Mon 15 Jun 2020'`) returns June 15, and the month-first form (`'Mon, Jun 15 2020'`) also returns June 15.
 

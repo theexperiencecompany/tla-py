@@ -9,6 +9,8 @@ fix: "+1 −1"
 engine: python
 blocked: "in __tlapy_werkzeug_datastructures_headers_Headers__extend: MultiDict subclasses dict, which tla-py doesn't translate"
 found_by: equality contract
+issue: none
+issue_reason: skipped
 ---
 # werkzeug Headers equality ignores duplicate header occurrences.
 

@@ -1,6 +1,7 @@
 """TLC on the TLA+ translation must reach the same verdict as running the Python."""
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -95,3 +96,75 @@ def test_tlc_runs_from_the_callers_directory(tmp_path: Path, monkeypatch: pytest
     settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
     run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path)
     assert "cwd" not in calls[0]
+
+
+def _deep_call_graph(depth: int) -> str:
+    """Each function calls the next from three places, one of which runs: linear to run, 3^depth paths to walk."""
+    functions = [f"def _f{depth}(x: int) -> int:\n    return x + 1\n"]
+    for level in reversed(range(depth)):
+        nxt = f"_f{level + 1}"
+        functions.append(
+            f"def _f{level}(x: int) -> int:\n    if x == 1:\n        return {nxt}(x)\n"
+            f"    if x == 2:\n        return {nxt}(x) + 1\n    return {nxt}(x) + 2\n"
+        )
+    return (
+        "n = 0\n\n\n"
+        + "\n\n".join(functions)
+        + "\n\ndef step() -> None:\n    global n\n    if n > 0:\n        return\n    n = _f0(0)\n"
+        + "\n\ndef bounded() -> bool:\n    return n < 100\n"
+    )
+
+
+def test_a_deep_call_graph_starts_checking_at_once(tmp_path: Path):
+    """Regression: TLC walked every call path before the initial state, so robotparser never started in 15 min."""
+    path = tmp_path / "deep.py"
+    path.write_text(_deep_call_graph(16))
+    model = load_model(path)
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
+    started = time.monotonic()
+    tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert time.monotonic() - started < 30
+    assert find_differences(check(model, **settings), tlc) == []
+
+
+WRITES_THROUGH_A_CALL = """
+import asyncio
+
+n = 0
+data = 0
+
+
+def _bump() -> None:
+    global data
+    data += 1
+
+
+def poke() -> None:
+    global n
+    if n > 1:
+        return
+    n += 1
+    _bump()
+
+
+def together() -> bool:
+    return data == n
+{extra}"""
+# An async action makes the whole model async; poke stays a plain step in it.
+ASYNC_ACTION = """
+
+async def idle() -> None:
+    await asyncio.sleep(0)
+"""
+
+
+@pytest.mark.parametrize("extra", ["", ASYNC_ACTION], ids=["sync", "async"])
+def test_a_step_keeps_what_a_function_it_calls_writes(extra: str, tmp_path: Path):
+    """Regression: the fields a step writes were read off direct calls only, so a write inside _bump was lost."""
+    path = tmp_path / "model.py"
+    path.write_text(WRITES_THROUGH_A_CALL.format(extra=extra))
+    model = load_model(path)
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
+    tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert tlc.outcome is Outcome.PASSED
+    assert find_differences(check(model, **settings), tlc) == []

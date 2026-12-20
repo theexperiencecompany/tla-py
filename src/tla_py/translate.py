@@ -45,7 +45,7 @@ from tla_py.model import Action, Model
 from tla_py.objects import HEAP, HEAP_FIELD, Classes, Decoder, instances
 from tla_py.properties import PropertyKind
 from tla_py.toplevel import live_definitions
-from tla_py.translate_heap import BINDABLE, HeapTranslation
+from tla_py.translate_heap import BINDABLE, CALLEE, HeapTranslation
 from tla_py.translate_objects import FACTORY_SENTINEL, ObjectTranslation, names_changed_in_place
 from tla_py.walrus import has_walrus, hoist
 
@@ -981,7 +981,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         if "![" in code or WHOLE_STATE_RECORD.search(code):
             return None
         written = set(re.findall(r"!\.(g_\w+) = (?!r\d+\.\1\b)", code))
-        for callee in set(re.findall(r"\bF_(\w+)\(Env_", code)) - seen - {name}:
+        for callee in set(CALLEE.findall(code)) - seen - {name}:
             reached = self._written_state(callee, seen | {name})
             if reached is None:
                 return None

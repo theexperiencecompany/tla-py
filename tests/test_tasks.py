@@ -132,11 +132,6 @@ REFUSED = {
         "n = 0\n\nasync def f() -> None:\n    async for x in g():\n        pass\n",
         "async for",
     ),
-    "await_in_finally": (
-        "import asyncio\nn = 0\n\nasync def f() -> None:\n    global n\n    try:\n        n = 1\n"
-        "    finally:\n        await asyncio.sleep(0)\n",
-        "await in a finally block",
-    ),
     "loop_over_state": (
         "import asyncio\nitems = [1]\n\nasync def f() -> None:\n    for x in items:\n        await asyncio.sleep(0)\n",
         "Iterate over a copy",

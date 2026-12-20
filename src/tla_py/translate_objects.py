@@ -17,7 +17,7 @@ from tla_py.binding import Binding, BindingError, bind
 from tla_py.effects import BUILTIN_MUTATORS
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
-from tla_py.objects import HEAP_FIELD, ClassInfo, Method, MethodKind, method_operator
+from tla_py.objects import HEAP_FIELD, OBJECT_INIT, ClassInfo, Method, MethodKind, method_operator
 
 if TYPE_CHECKING:
     from tla_py.translate import _Function, _Translator
@@ -184,7 +184,37 @@ class ObjectTranslation:
     # --------------------------------------------------------------- methods
 
     def is_user_method_call(self: "_Translator", call: ast.Call) -> bool:
-        return isinstance(call.func, ast.Attribute) and bool(self.classes.methods_named(call.func.attr))
+        return isinstance(call.func, ast.Attribute) and (
+            _is_super(call.func.value) or bool(self.classes.methods_named(call.func.attr))
+        )
+
+    def _method_candidates(
+        self: "_Translator", call: ast.Call, function: "_Function"
+    ) -> tuple[ast.expr, dict[str, Method]]:
+        """The receiver a method call evaluates, and the method each receiver class runs.
+
+        For super().m(...), the receiver is the method's own first parameter, and each class that may be
+        the receiver's runs the m that comes after the method's class in that class's MRO.
+        """
+        attr = call.func.attr  # type: ignore[attr-defined]
+        if not _is_super(call.func.value):  # type: ignore[attr-defined]
+            return call.func.value, self.classes.methods_named(attr)  # type: ignore[attr-defined]
+        owner = self.classes.owner_of(function.name)
+        node = function.node
+        if owner is None or not node.args.args or call.func.value.args or call.func.value.keywords:  # type: ignore[attr-defined]
+            raise TranslationError(
+                f"tla-py translates super() only with no arguments, in a method (line {call.lineno})"
+            )
+        candidates = {}
+        for info in self.classes.by_name.values():
+            if issubclass(info.cls, owner.cls):
+                candidates[info.name] = self.classes.resolve_after(info, owner.cls, attr, call.lineno)
+        if OBJECT_INIT in candidates.values() and (call.args or call.keywords):
+            raise TranslationError(
+                f"super().__init__(...) reaches object, which takes no arguments (line {call.lineno})"
+            )
+        receiver = ast.copy_location(ast.Name(id=node.args.args[0].arg, ctx=ast.Load()), call.func.value)  # type: ignore[attr-defined]
+        return receiver, candidates
 
     def _method_arguments(
         self: "_Translator", call: ast.Call, method: Method
@@ -216,7 +246,7 @@ class ObjectTranslation:
         invoke: Callable[[Method, list[str]], str],
     ) -> str:
         """CASE over the receiver's class: each class's own method, AttributeError for the rest."""
-        if candidates and all(method.node is None for method in candidates.values()):
+        if candidates and all(method.node is None and method is not OBJECT_INIT for method in candidates.values()):
             owners = ", ".join(sorted(candidates))
             self.run_time_stops.append(
                 f"the library method .{call.func.attr} of {owners} is not translated, so the call stops the check "  # type: ignore[attr-defined]
@@ -224,6 +254,10 @@ class ObjectTranslation:
             )
         arms = []
         for owner, method in candidates.items():
+            if method is OBJECT_INIT:
+                # super().__init__() reaching object: nothing runs.
+                arms.append(f'{receiver}.cls = "{owner}" -> [{env} EXCEPT !.ctl = "normal", !.ret = PyNone]')
+                continue
             if method.node is None:
                 arms.append(f'{receiver}.cls = "{owner}" -> Raise({env}, Gap("the library method .{call.func.attr}"))')  # type: ignore[attr-defined]
                 continue
@@ -259,8 +293,8 @@ class ObjectTranslation:
         renames: dict[str, str],
         then: Callable[[str, str], str],
     ) -> str:
-        candidates = self.classes.methods_named(call.func.attr)  # type: ignore[attr-defined]
-        receiver = self._expr(call.func.value, function, env, renames)  # type: ignore[attr-defined]
+        receiver_node, candidates = self._method_candidates(call, function)
+        receiver = self._expr(receiver_node, function, env, renames)
         arguments = self._argument_expressions(call, candidates, function, env, renames)
 
         def run(evaluated: list[str]) -> str:
@@ -280,8 +314,8 @@ class ObjectTranslation:
     def _pure_method(
         self: "_Translator", call: ast.Call, function: "_Function", env: str, renames: dict[str, str]
     ) -> str:
-        candidates = self.classes.methods_named(call.func.attr)  # type: ignore[attr-defined]
-        receiver = self._expr(call.func.value, function, env, renames)  # type: ignore[attr-defined]
+        receiver_node, candidates = self._method_candidates(call, function)
+        receiver = self._expr(receiver_node, function, env, renames)
         arguments = self._argument_expressions(call, candidates, function, env, renames)
 
         def run(evaluated: list[str]) -> str:
@@ -741,6 +775,10 @@ def _is_fresh_value(value: ast.expr) -> bool:
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
         return value.func.id in ("list", "dict", "set", "sorted", "tuple", "frozenset", "len", "str", "int", "bool")
     return isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "copy"
+
+
+def _is_super(node: ast.expr) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "super"
 
 
 def _is_none_type(node: ast.expr) -> bool:

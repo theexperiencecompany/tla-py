@@ -265,14 +265,16 @@ class AsyncLowering:
         return self._with_prelude(hoister.prelude, inner, start)
 
     def _try(self, statement: ast.Try, context: Context, after: str) -> str:
-        if any(has_await(item) for item in statement.finalbody):
-            raise self._error("tla-py can't translate an await in a finally block", statement.finalbody[0])
         outer = context
         normal = after
         if statement.finalbody:
+            # The pending way out (a return, an error) is a hidden field while the finally block runs, so the
+            # block may await: another task runs there, and the way out resumes after the block.
             pending = self._hidden("pf")
-            final = self._reserve("fin")
-            self._emit(final, statement.finalbody, (_Temps((pending,)), *context), ("finally", pending, after, context))
+            inner: Context = (_Temps((pending,)), *context)
+            resume = self._reserve("fin")
+            self._emit(resume, [], inner, ("finally", pending, after, context))
+            final = self._sequence(statement.finalbody, inner, resume)
             outer = (_Finally(final, pending), *context)
             normal = self._reserve("fn")
             self._emit(normal, [], context, ("pend", pending, final))

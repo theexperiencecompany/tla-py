@@ -83,6 +83,10 @@ class ClassInfo:
         )
 
 
+# What super().__init__() runs when the next class in the MRO is object: nothing.
+OBJECT_INIT = Method("object", None, MethodKind.METHOD)
+
+
 def method_operator(owner: str, method: str) -> str:
     return f"{owner}__{method}"
 
@@ -237,6 +241,35 @@ class Classes:
         if info.refusal:
             raise TranslationError(info.refusal)
         return info
+
+    def owner_of(self, operator: str) -> ClassInfo | None:
+        """The class whose own method a function's operator name is, or None for a plain function."""
+        return next(
+            (
+                info
+                for info in self.by_name.values()
+                for method in info.methods.values()
+                if method.owner == info.name and method.node is not None and method.operator == operator
+            ),
+            None,
+        )
+
+    def resolve_after(self, info: ClassInfo, after: type, name: str, line: int) -> Method:
+        """The method name resolves to for an object of info's class, searching its MRO past the class after."""
+        mro = info.cls.__mro__
+        for base in mro[mro.index(after) + 1 :]:
+            if name not in vars(base):
+                continue
+            if base is object:
+                if name == "__init__":
+                    return OBJECT_INIT
+                break
+            base_info = self.by_class.get(base)
+            method = base_info.methods.get(name) if base_info is not None else None
+            if base_info is not None and method is not None and method.owner == base_info.name:
+                return method
+            return Method(base.__qualname__, None, MethodKind.METHOD)
+        raise TranslationError(f"tla-py can't find what super().{name} names (line {line})")
 
     def methods_named(self, name: str) -> dict[str, Method]:
         """Every class's resolution of a method name; a class without it raises AttributeError."""

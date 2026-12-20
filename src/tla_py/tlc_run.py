@@ -18,6 +18,10 @@ WORKERS_ENVIRONMENT_VARIABLE = "TLA_PY_WORKERS"
 MAX_WORKERS = 8
 # A model one worker checks in this long never pays for starting a second JVM.
 RACE_AFTER_SECONDS = 2.0
+# TLC evaluates each nested call of the translated code as Java recursion on its worker's thread stack; at the
+# JVM's default 1 MB, a chain of 16 library calls overflowed once the JIT had compiled the evaluator. The stack
+# is reserved, not committed, so 64 MB costs nothing until a deep chain uses it (about 23 KB per call, interpreted).
+TLC_THREAD_STACK = "-Xss64m"
 PASSED_LINE = "Model checking completed. No error has been found."
 # Lines TLC prints as it moves from one phase to the next, in order.
 PHASE_MARKERS = (
@@ -43,7 +47,7 @@ def tlc_command(java: str, *arguments: str) -> list[str]:
     """Run TLC from the pinned jar with these arguments."""
     # Modules are UTF-8 and so is what TLC prints, whatever the locale: a string past ASCII stays intact.
     encodings = ["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"]
-    return [java, "-XX:+UseParallelGC", *encodings, "-cp", str(find_jar()), "tlc2.TLC", *arguments]
+    return [java, "-XX:+UseParallelGC", TLC_THREAD_STACK, *encodings, "-cp", str(find_jar()), "tlc2.TLC", *arguments]
 
 
 def search_workers() -> int:

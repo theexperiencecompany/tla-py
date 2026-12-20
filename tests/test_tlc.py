@@ -127,6 +127,16 @@ def test_a_deep_call_graph_starts_checking_at_once(tmp_path: Path):
     assert find_differences(check(model, **settings), tlc) == []
 
 
+def test_a_call_chain_sixty_calls_deep_fits_tlcs_stack(tmp_path: Path):
+    """Regression: TLC evaluates nested calls on the JVM thread stack; at its default 1 MB, 16 overflowed on CI."""
+    path = tmp_path / "deep.py"
+    path.write_text(_deep_call_graph(60))
+    model = load_model(path)
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
+    tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(check(model, **settings), tlc) == []
+
+
 WRITES_THROUGH_A_CALL = """
 import asyncio
 

@@ -112,12 +112,12 @@ class HeapTranslation:
         """F_op run on a new env from env, its parameters bound to values, stored first."""
         state = [env] if self.state else []
         if not self.holds_containers or all(self._is_stored(value) for value in values):
-            return f"F_{operator}(Env_{operator}({', '.join([*state, *values])}))"
+            return f"Call(F_{operator}, Env_{operator}({', '.join([*state, *values])}))"
         stored = self._fresh("al")
         bound = [f"{stored}.v[{index}]" for index in range(1, len(values) + 1)]
         return (
             f"(LET {stored} == AllocSeq({env}.{HEAP_FIELD}, <<{', '.join(values)}>>) IN "
-            f"F_{operator}(Env_{operator}([{env} EXCEPT !.{HEAP_FIELD} = {stored}.h], {', '.join(bound)})))"
+            f"Call(F_{operator}, Env_{operator}([{env} EXCEPT !.{HEAP_FIELD} = {stored}.h], {', '.join(bound)})))"
         )
 
     def _returned(self: "_Translator", result: str, env: str, *, raw: bool) -> str:

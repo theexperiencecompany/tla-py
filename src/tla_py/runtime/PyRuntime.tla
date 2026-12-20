@@ -31,6 +31,11 @@ Gap(msg) == Exc("TlaPyGap", msg, FALSE)
 IsExc(x) == x.t = "exc"
 (* Leave env e by raising x.                                               *)
 Raise(e, x) == [e EXCEPT !.ctl = "raise", !.exc = x]
+(* How translated code calls a translated function. Before checking, TLC walks the body of every        *)
+(* operator a definition applies, at every application and without remembering it, so direct calls      *)
+(* cost it time exponential in the depth of the call graph; an operator argument is a leaf to that walk. *)
+(* Exact here: a function's body reads only its env, never the state variable.                         *)
+Call(F(_), e) == F(e)
 (* Read a local that may not be bound yet.                                  *)
 Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable referenced before assignment") ELSE x
 

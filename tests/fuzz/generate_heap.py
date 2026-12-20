@@ -1,5 +1,8 @@
 """Random models that share lists, dicts and sets between names, containers and calls, and change them in place.
 
+With is_async, the actions are async and await between statements and inside loops over shared
+lists, so another task changes a container while one holds it across an await.
+
 Every statement either makes two holders of one container (an alias, a container inside another, a
 call that returns its argument) or changes a container in place through one holder, so the heap
 translation is fuzzed against Python's own sharing. Guards cap every list at three items.
@@ -49,6 +52,17 @@ HEAP_STATEMENTS = [
     "first = second = table.setdefault(k, [])\nif len(first) < 2:\n    second.append(v)",
 ]
 
+ASYNC_HEAP_STATEMENTS = [
+    "mine = items\nawait asyncio.sleep(0)\nif len(mine) < 3:\n    mine.append(v)",
+    "await _apush(items, v)",
+    "await _apush(grid[v % 2], n)",
+    "for row in grid:\n    await asyncio.sleep(0)\n    if len(row) < 3:\n        row.append(v)\n        break",
+    "for x in items:\n    await asyncio.sleep(0)\n    n = (n + x) % 3",
+    "got = await _aid(view)\nif len(got) < 3:\n    got.append(v)",
+    "for key in table:\n    await asyncio.sleep(0)\n    flag = key == k",
+    "size = len(view) + await _alen(items)\nn = size % 3",
+]
+
 HEAP_INVARIANTS = [
     "len(items) <= 2",
     "len(view) < 3",
@@ -63,10 +77,11 @@ HEAP_INVARIANTS = [
 ]
 
 
-def generate_heap(seed: int) -> str:
+def generate_heap(seed: int, *, is_async: bool = False) -> str:
     """Return the source of one random model whose containers are shared and changed in place."""
     rng = random.Random(seed)
     lines = [
+        *(["import asyncio"] if is_async else []),
         "from typing import Literal",
         "",
         "Key = Literal['a', 'b']",
@@ -95,13 +110,35 @@ def generate_heap(seed: int) -> str:
         "    return copy",
         "",
     ]
+    if is_async:
+        lines += [
+            "",
+            "async def _apush(target: list[int], value: int) -> None:",
+            "    await asyncio.sleep(0)",
+            "    if len(target) < 3:",
+            "        target.append(value)",
+            "",
+            "",
+            "async def _aid(target: list[int]) -> list[int]:",
+            "    await asyncio.sleep(0)",
+            "    return target",
+            "",
+            "",
+            "async def _alen(target: list[int]) -> int:",
+            "    await asyncio.sleep(0)",
+            "    return len(target)",
+            "",
+        ]
+    statements = HEAP_STATEMENTS + ASYNC_HEAP_STATEMENTS if is_async else HEAP_STATEMENTS
     for index in range(rng.randint(1, 3)):
         lines += [
             "",
-            f"def act{index}(k: Key, v: Literal[0, 1]) -> None:",
+            f"{'async ' if is_async else ''}def act{index}(k: Key, v: Literal[0, 1]) -> None:",
             "    global n, flag, items, view, grid, table, seen",
         ]
-        for statement in rng.sample(HEAP_STATEMENTS, rng.randint(1, 4)):
+        for statement in rng.sample(statements, rng.randint(1, 4)):
+            if is_async and rng.random() < 0.4:
+                lines.append("    await asyncio.sleep(0)")
             lines += ["    " + line for line in statement.split("\n")]
         lines.append("")
     lines += ["", "def invariant() -> bool:", f"    return {rng.choice(HEAP_INVARIANTS)}", ""]

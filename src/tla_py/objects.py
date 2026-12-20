@@ -143,7 +143,6 @@ class Classes:
                     self._add(type(found), None)
         self.field_names = self._field_names(tree)
         # Lists, dicts and sets live in the heap too (tla_py.heap), so values share them.
-        self.holds_containers = False
 
     @property
     def is_used(self) -> bool:
@@ -312,7 +311,10 @@ class Classes:
         index: dict[int, int] = {}
 
         def visit(value: object) -> None:
-            is_container = self.holds_containers and isinstance(value, list | dict | set)
+            is_container = isinstance(value, list | dict | set)
+            if isinstance(value, asyncio.Lock):
+                # A lock is a value in its own state variable, not an object of the heap.
+                return
             if is_instance(value) or is_container:
                 if id(value) in index:
                     return
@@ -349,7 +351,7 @@ class Classes:
 
         def refer(value: object) -> str | None:
             if isinstance(value, list | dict | set):
-                return f"CRef({index[id(value)]})" if self.holds_containers else None
+                return f"CRef({index[id(value)]})"
             return self.info(value).ref(str(index[id(value)]))
 
         heap = []
@@ -398,7 +400,7 @@ class Classes:
             "NewObject(h, ref) == [h |-> Append(h, [cls |-> ref.cls, f |-> <<>>]), r |-> ref]",
             self._compared_names(),
             *_equality_operators(),
-            *(container_operators() if self.holds_containers else []),
+            *container_operators(),
         ]
         return lines
 
@@ -477,7 +479,9 @@ class Decoder:
         built: list[object] = []
         for entry in heap:
             if entry["cls"] == CONTAINER:  # type: ignore[index]
-                built.append(_EMPTY_CONTAINERS[entry["v"]["t"]]())  # type: ignore[index]
+                kind = entry["v"]["t"]  # type: ignore[index]
+                # An iterator is built once every container it may walk exists.
+                built.append(None if kind == "iter" else _EMPTY_CONTAINERS[kind]())
                 continue
             cls = self.classes[str(entry["cls"])]  # type: ignore[index]
             built.append(cls.model_construct() if hasattr(cls, "model_construct") else object.__new__(cls))
@@ -487,7 +491,12 @@ class Decoder:
                 return self.enum(value)
             return built[int(value["id"]) - 1]  # type: ignore[call-overload]
 
+        for index, entry in enumerate(heap):
+            if entry["cls"] == CONTAINER and entry["v"]["t"] == "iter":  # type: ignore[index]
+                built[index] = _iterator(entry["v"], lambda value: decode(value, resolve))  # type: ignore[index]
         for instance, entry in zip(built, heap, strict=True):
+            if entry["cls"] == CONTAINER and entry["v"]["t"] == "iter":  # type: ignore[index]
+                continue
             if entry["cls"] == CONTAINER:  # type: ignore[index]
                 # Filled in place, so every value that refers to the container holds this one object.
                 contents = decode(entry["v"], resolve)  # type: ignore[index]
@@ -509,6 +518,18 @@ class Decoder:
 
 
 _EMPTY_CONTAINERS: dict[object, type] = {"list": list, "dict": dict, "set": set}
+
+
+def _iterator(value: Mapping[str, object], decode: Callable[[object], object]) -> Iterator[object]:
+    """The iterator a heap iterator stands for: over a list, that list at position i; else its items to come."""
+    source = value["s"]
+    if isinstance(source, Mapping) and source["t"] == "cref":
+        walked = decode(source)
+        if isinstance(walked, list):
+            iterator = iter(walked)
+            iterator.__setstate__(int(value["i"]))  # type: ignore[attr-defined, call-overload]
+            return iterator
+    return iter([decode(item) for item in value["v"]])  # type: ignore[attr-defined]
 
 
 def case_arms(arms: list[str]) -> str:

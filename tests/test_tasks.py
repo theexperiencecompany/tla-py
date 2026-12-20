@@ -8,8 +8,7 @@ import pytest
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
-from tla_py.tasks import SharedStateError
-from tla_py.tlc import run_tlc
+from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome, Result
 
@@ -132,15 +131,6 @@ REFUSED = {
         "n = 0\n\nasync def f() -> None:\n    async for x in g():\n        pass\n",
         "async for",
     ),
-    "loop_over_state": (
-        "import asyncio\nitems = [1]\n\nasync def f() -> None:\n    for x in items:\n        await asyncio.sleep(0)\n",
-        "Iterate over a copy",
-    ),
-    "local_alias": (
-        "import asyncio\nitems = [1]\n\nasync def f() -> None:\n    seen = items\n    await asyncio.sleep(0)\n"
-        "    items.append(len(seen))\n",
-        "binds seen to items",
-    ),
     "lock_as_value": (
         "import asyncio\nlock = asyncio.Lock()\nn = 0\n\nasync def f() -> None:\n    global n\n    print(lock)\n",
         "the lock lock only in async with",
@@ -168,11 +158,80 @@ def test_untranslatable_async_code_names_the_construct(name: str, tmp_path: Path
         translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
 
 
-def test_direct_engine_refuses_state_shared_across_an_await(tmp_path: Path):
-    path = tmp_path / "shared.py"
-    path.write_text(REFUSED["local_alias"][0])
-    with pytest.raises(SharedStateError, match="local seen"):
-        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
+def test_a_list_two_names_hold_is_one_list_across_an_await(tmp_path: Path):
+    """Each task appends through its own name for the state's list, so both append the length they read."""
+    direct, tlc = both(TASKS / "shared_alias.py", tmp_path)
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+    assert direct.trace[-1].state["items"] == tlc.trace[-1].state["items"] == [0, 0]
+
+
+def test_a_loop_over_state_sees_an_append_made_while_it_awaits(tmp_path: Path):
+    direct, tlc = both(TASKS / "shared_loop.py", tmp_path)
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+    assert direct.trace[-1].state["total"] == tlc.trace[-1].state["total"] == 3
+
+
+def test_a_loop_over_a_dict_raises_once_another_task_grows_it(tmp_path: Path):
+    direct, tlc = both(TASKS / "dict_grows_across_await.py", tmp_path)
+    assert direct.outcome is tlc.outcome is Outcome.EXCEPTION
+    assert "dictionary changed size during iteration" in direct.message
+    assert "dictionary changed size during iteration" in tlc.message
+
+
+REKEYED = """\
+import asyncio
+
+table = {"a": 1, "b": 2}
+total = 0
+walks = 0
+
+
+async def walk() -> None:
+    global total, walks
+    if walks >= 1:
+        return
+    walks += 1
+    for key in table:
+        await asyncio.sleep(0)
+        total += table[key]
+
+
+def rekey() -> None:
+    if table["a"] == 1:
+        del table["a"]
+        table["a"] = 3
+
+
+def total_small() -> bool:
+    return total < 10
+"""
+
+
+def test_a_loop_over_a_dict_whose_keys_change_at_one_size_stops_tlc(tmp_path: Path):
+    """Regression (heap-async fuzz seed 700022): keying the walk crashed once the keys changed at one size.
+
+    CPython's next step then depends on where the dict keeps its deleted slots, which tla-py's dicts don't
+    hold: the Python run is CPython's, and TLC stops with a gap rather than walk the keys it had.
+    """
+    path = tmp_path / "rekeyed.py"
+    path.write_text(REKEYED)
+    model = load_model(path)
+    settings: dict = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
+    direct = check(model, **settings)
+    assert direct.outcome is Outcome.EXCEPTION
+    assert "dictionary keys changed during iteration" in direct.message
+    with pytest.raises(TranslationGapError, match="keys changed while a loop walked it"):
+        run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc", max_tasks=2)
+
+
+def test_an_awaiting_loop_over_a_dict_view_is_refused(tmp_path: Path):
+    path = tmp_path / "view.py"
+    path.write_text(
+        "import asyncio\ntable = {'a': 1}\n\nasync def f() -> None:\n    for k, v in table.items():\n"
+        "        await asyncio.sleep(0)\n"
+    )
+    with pytest.raises(TranslationError, match=re.escape("iterate over the dict, or over list(table.items())")):
+        translate(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=100)
 
 
 WAIT_FOR = """

@@ -37,6 +37,12 @@ def fingerprint(value: object, hook: Hook | None = None) -> object:
     return _Walk(hook).key(value)
 
 
+def fingerprint_each(values: list[object], hook: Hook | None = None) -> tuple[object, ...]:
+    """Key each value, in one walk: a list two of them hold keys as one list, as in fingerprint of a tuple."""
+    walk = _Walk(hook)
+    return tuple(walk.key(value) for value in values)
+
+
 # CPython's Py_TPFLAGS_HEAPTYPE: set on every class a class statement creates.
 HEAP_TYPE = 1 << 9
 

@@ -16,10 +16,14 @@ import itertools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from tla_py.objects import HEAP_FIELD
+
 if TYPE_CHECKING:
     from tla_py.translate import _Function, _Translator
 
 TEMP_PREFIX = "__tla_t"
+# The hidden field that holds a finally block's pending way out: a record, not a value.
+PENDING = "h_pf"
 CONTROLS = ("raise", "return", "break", "continue")
 
 
@@ -72,6 +76,8 @@ class Lowered:
     labels: list[str] = field(default_factory=list)
     entries: dict[str, str] = field(default_factory=dict)
     waits: dict[str, str] = field(default_factory=dict)
+    # Each async function's labels: a suspended frame's pc says whose locals it holds.
+    function_labels: dict[str, list[str]] = field(default_factory=dict)
 
 
 def has_await(node: ast.AST) -> bool:
@@ -100,18 +106,19 @@ class AsyncLowering:
 
     def lower(self, function: "_Function") -> None:
         self.function = function
-        self._check_local_aliases(function)
         end = self._reserve("end")
         self._emit(end, [], (), ("end",))
         first = self._sequence(function.node.body, (), end)
         entry = entry_label(function.name)
         self.out.labels.append(entry)
+        self.out.function_labels[function.name].append(entry)
         self._emit(entry, [], (), ("goto", first, ()))
         self.out.entries[function.name] = entry
 
     def _reserve(self, hint: str) -> str:
         label = f"{self.current.name}_{hint}{next(self.counter)}"
         self.out.labels.append(label)
+        self.out.function_labels.setdefault(self.current.name, []).append(label)
         return label
 
     def _hidden(self, kind: str) -> str:
@@ -248,8 +255,13 @@ class AsyncLowering:
         return head
 
     def _for(self, statement: ast.For, context: Context, after: str) -> str:
-        if has_await(ast.Module(body=[*statement.body, *statement.orelse], type_ignores=[])):
-            self._check_fresh_iterable(statement.iter)
+        if _is_dict_view(statement.iter) and has_await(ast.Module(body=statement.body, type_ignores=[])):
+            view = ast.unparse(statement.iter)
+            raise self._error(
+                f"a for loop over {view} awaits in its body; tla-py walks a dict view as the items it had, "
+                f"not the live dict: iterate over the dict, or over list({view})",
+                statement,
+            )
         iterator = self._hidden("it")
         head = self._reserve("f")
         loop: Context = (_Loop(after, head, iterator), *context)
@@ -270,7 +282,7 @@ class AsyncLowering:
         if statement.finalbody:
             # The pending way out (a return, an error) is a hidden field while the finally block runs, so the
             # block may await: another task runs there, and the way out resumes after the block.
-            pending = self._hidden("pf")
+            pending = self._hidden(PENDING.removeprefix("h_"))
             inner: Context = (_Temps((pending,)), *context)
             resume = self._reserve("fin")
             self._emit(resume, [], inner, ("finally", pending, after, context))
@@ -318,45 +330,6 @@ class AsyncLowering:
         acquire = self._reserve("q")
         self._emit(acquire, [], context, ("acquire", lock, body, wait))
         return acquire
-
-    # ------------------------------------------------------------ aliasing
-
-    def _check_fresh_iterable(self, iterable: ast.expr) -> None:
-        if _is_fresh_iterable(iterable) or self._is_constant(iterable):
-            return
-        raise self._error(
-            f"a for loop over {ast.unparse(iterable)} awaits in its body, and another task can change "
-            f"{ast.unparse(iterable)} meanwhile. Iterate over a copy: for ... in list({ast.unparse(iterable)})",
-            iterable,
-        )
-
-    def _is_constant(self, node: ast.expr) -> bool:
-        if isinstance(node, ast.Constant):
-            return True
-        if isinstance(node, ast.Name) and self.function is not None:
-            return node.id not in self.function.locals and node.id not in self.t.state
-        return False
-
-    def may_share(self, node: ast.expr) -> bool:
-        """True when an expression may evaluate to a list, dict, set or object that module state holds."""
-        root, depth = _state_path(node)
-        if root is None or self.function is None or root in self.function.locals or root not in self.t.state:
-            return False
-        return any(_holds_mutable(state[root], depth) for state in self.t.model.initial_states if root in state)
-
-    def _check_local_aliases(self, function: "_Function") -> None:
-        if not has_await(function.node):
-            return
-        for sub in ast.walk(function.node):
-            if isinstance(sub, ast.Assign | ast.AnnAssign) and sub.value is not None:
-                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
-                names = [target.id for target in targets if isinstance(target, ast.Name)]
-                if any(name in function.locals for name in names) and self.may_share(sub.value):
-                    raise LoweringError(
-                        f"{function.name} binds {', '.join(names)} to {ast.unparse(sub.value)}, which module state "
-                        f"also holds, and awaits; another task's change to it would go unseen (line {sub.lineno}). "
-                        "Copy it: list(...), dict(...)"
-                    )
 
     # ----------------------------------------------------------------- emit
 
@@ -412,37 +385,51 @@ class AsyncLowering:
                 lambda value: f'IF Truthy({value}) THEN Jump("{true}", {cleared}) ELSE Jump("{false}", {cleared})',
             )
         if kind == "iterate":
+            # The loop's iterator is a heap object, as Python's is: a list it walks is read at each step.
             _kind, items, iterator, head, temps = terminator
+            source = self.t._expr(items, function, env, {}, raw=True)
+            stored = self.t._fresh("a")
             return self._value(
-                f"(LET i0 == {self.t._expr(items, function, env, {})} IN IF IsExc(i0) THEN i0 ELSE Iter(i0))",
+                f"(LET i0 == {source} IN IF IsExc(i0) THEN i0 ELSE IterOf({env}.{HEAP_FIELD}, i0))",
                 env,
                 context,
-                lambda value: f'Jump("{head}", [{_clear(env, temps)} EXCEPT !.{iterator} = {value}.v])',
+                lambda value: (
+                    f"LET {stored} == Alloc({env}.{HEAP_FIELD}, {value}) IN "
+                    f'Jump("{head}", [{_clear(env, temps)} EXCEPT !.{iterator} = {stored}.v, '
+                    f"!.{HEAP_FIELD} = {stored}.h])"
+                ),
             )
         if kind == "next":
             _kind, iterator, target, body, orelse = terminator
+            step = self.t._fresh("n")
             stepped = self.t._fresh("n")
             bound = self.t._fresh("b")
-            assign = self.t._assign_in(target, f"Head({env}.{iterator})", function, stepped, {})
+            assign = self.t._assign_in(target, f"{step}.x", function, stepped, {})
             return (
-                f'IF {env}.{iterator} = <<>> THEN Jump("{orelse}", [{env} EXCEPT !.{iterator} = Unbound]) '
-                f"ELSE LET {stepped} == [{env} EXCEPT !.{iterator} = Tail({env}.{iterator})] IN "
-                f"LET {bound} == {assign} IN "
+                f"LET {step} == NextOf({env}.{HEAP_FIELD}, {env}.{iterator}) IN "
+                f"LET {stepped} == [{env} EXCEPT !.{HEAP_FIELD} = {step}.h] IN "
+                f'IF IsExc({step}.x) /\\ {step}.x.cls = "StopIteration" '
+                f'THEN Jump("{orelse}", [{stepped} EXCEPT !.{iterator} = Unbound]) '
+                f"ELSE IF IsExc({step}.x) THEN {self.route(context, 'raise', f'Raise({stepped}, {step}.x)')} "
+                f"ELSE LET {bound} == {assign} IN "
                 f'IF {bound}.ctl # "normal" THEN {self.route(context, "raise", bound)} ELSE Jump("{body}", {bound})'
             )
         if kind == "call":
             _kind, callee, call, into, resume = terminator
             arguments, assemble = self.t._call_arguments(call, callee, function, env, {}, allow_async=True)
-            state = [env] if self.t.state else []
-            return self._values(
-                arguments,
-                env,
-                context,
-                lambda values: (
-                    f'CallOut("{resume}", "{into}", {env}, "{entry_label(callee)}", '
-                    f"Env_{callee}({', '.join([*state, *assemble(values)])}))"
-                ),
-            )
+
+            def call_out(values: list[str]) -> str:
+                # The arguments are stored, as a sync call's are: a list literal becomes a heap object.
+                filled = assemble(values)
+                stored = self.t._fresh("al")
+                parameters = [f"{stored}.v[{index}]" for index in range(1, len(filled) + 1)]
+                callee_env = f"Env_{callee}({', '.join([f'[{env} EXCEPT !.{HEAP_FIELD} = {stored}.h]', *parameters])})"
+                return (
+                    f"LET {stored} == AllocSeq({env}.{HEAP_FIELD}, <<{', '.join(filled)}>>) IN "
+                    f'CallOut("{resume}", "{into}", {env}, "{entry_label(callee)}", {callee_env})'
+                )
+
+            return self._values(arguments, env, context, call_out)
         if kind == "sleep":
             _kind, call, into, resume = terminator
             delay = self.t._expr(call.args[0], function, env, {})
@@ -548,6 +535,15 @@ class AsyncLowering:
         return f"Exit({env})"
 
 
+def _is_dict_view(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("keys", "values", "items")
+        and not node.args
+    )
+
+
 def entry_label(function_name: str) -> str:
     """The label a call to an async function starts at."""
     return f"{function_name}_entry"
@@ -562,39 +558,6 @@ def _clear(env: str, fields: tuple[str, ...]) -> str:
 def _leave_handler(env: str, saved: str, name_field: str | None) -> str:
     unbind = f", !.{name_field} = Unbound" if name_field else ""
     return f"[{env} EXCEPT !.cur = {env}.{saved}, !.{saved} = Unbound{unbind}]"
-
-
-def _is_fresh_iterable(node: ast.expr) -> bool:
-    if isinstance(node, ast.List | ast.Tuple | ast.Set | ast.Dict | ast.ListComp | ast.SetComp | ast.DictComp):
-        return True
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        return node.func.id in ("list", "dict", "set", "sorted", "tuple", "range")
-    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "copy"
-
-
-def _state_path(node: ast.expr) -> tuple[str | None, int]:
-    depth = 0
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in ("get", "pop", "setdefault")
-    ):
-        node, depth = node.func.value, 1
-    while isinstance(node, ast.Subscript):
-        node, depth = node.value, depth + 1
-    return (node.id, depth) if isinstance(node, ast.Name) else (None, 0)
-
-
-def _holds_mutable(value: object, depth: int) -> bool:
-    if depth == 0:
-        return isinstance(value, list | dict | set) or (hasattr(value, "__dict__") and not callable(value))
-    if isinstance(value, dict):
-        children = list(value.values())
-    elif isinstance(value, list | tuple):
-        children = list(value)
-    else:
-        return False
-    return any(_holds_mutable(child, depth - 1) for child in children)
 
 
 class _Hoister:
@@ -661,12 +624,6 @@ class _Hoister:
     def _operand(self, value: ast.expr, is_followed_by_await: bool) -> ast.expr:
         if not is_followed_by_await or isinstance(value, ast.Constant):
             return value
-        if self.lowering.may_share(value):
-            raise self.lowering._error(
-                f"{ast.unparse(value)} is evaluated before an await, and module state holds the same object, so "
-                "another task's change to it would go unseen. Copy it into a variable before the await",
-                value,
-            )
         return self._bind(value, value)
 
     def _children(self, children: list[ast.expr]) -> list[ast.expr]:

@@ -83,7 +83,6 @@ class LibraryCalls:
     _iterated: Callable[..., str]
     _load: Callable[[str, str], str]
     _shallow: Callable[[str, str], str]
-    holds_containers: bool
     _strict: Callable[[list[str], Callable[[list[str]], str]], str]
     _fresh: Callable[[str], str]
     _define: Callable[["_Function", str], None]
@@ -185,7 +184,7 @@ class LibraryCalls:
             callee = DATETIME_REPLACE
         if callee is None:
             raise TranslationError(f"tla-py can't translate the method .{func.attr} (line {node.lineno})")
-        if self.holds_containers and func.attr in SHARING_METHODS:
+        if func.attr in SHARING_METHODS:
             return self._apply(callee, node, func.value, function, env, renames, raw=raw)
         return self._apply(callee, node, func.value, function, env, renames)
 
@@ -606,14 +605,24 @@ class LibraryCalls:
 
         return self._strict(expressions, build)
 
-    def _dict(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
-        """dict(pairs) or dict(mapping), then dict(..., key=value) keywords in order."""
+    def _dict(
+        self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str], *, raw: bool = False
+    ) -> str:
+        """dict(pairs) or dict(mapping), then dict(..., key=value) keywords in order.
+
+        raw: the copy holds the values themselves, as Python's shallow copy does: dict(table) shares its lists.
+        """
         if len(node.args) > 1 or any(isinstance(a, ast.Starred) for a in node.args):
             raise TranslationError(f"tla-py can't translate this call to dict (line {node.lineno})")
         if any(keyword.arg is None for keyword in node.keywords):
             raise TranslationError(f"tla-py can't translate dict(**...) (line {node.lineno})")
-        expressions = [self._value_or_iteration(argument, function, env, renames) for argument in node.args]
-        expressions += [self._expr(keyword.value, function, env, renames) for keyword in node.keywords]
+        expressions = [
+            self._iterated(argument, function, env, renames)
+            if raw
+            else self._value_or_iteration(argument, function, env, renames)
+            for argument in node.args
+        ]
+        expressions += [self._expr(keyword.value, function, env, renames, raw=raw) for keyword in node.keywords]
 
         def build(values: list[str]) -> str:
             result = f"DictFrom({values[0]})" if node.args else "PyDict(<<>>, <<>>)"
@@ -741,7 +750,7 @@ class LibraryCalls:
         """list.sort(key=..., reverse=...): the operator, and the call left with reverse as its one argument."""
         bound = self._named(signature("*, key=, reverse=", ""), call)
         keyed = self._key_function(bound["key"], function, env, renames)
-        if keyed == IDENTITY and self.holds_containers:
+        if keyed == IDENTITY:
             # Items that refer to lists compare by what the lists hold.
             keyed = f"LAMBDA x: Load({env}.{HEAP_FIELD}, x)"
         reverse = bound["reverse"] if bound["reverse"] is not None else ast.Constant(value=False)
@@ -763,7 +772,7 @@ class LibraryCalls:
         """c[lo:hi:step], evaluated in Python's order: the container, then lo, hi and step. A slice is a new
         container of the same items: raw keeps them references."""
         bounds = [key.lower, key.upper, key.step]
-        container = self._shallow(self._expr(value, function, env, renames, raw=self.holds_containers), env)
+        container = self._shallow(self._expr(value, function, env, renames, raw=True), env)
         expressions = [container] + [
             "PyNone" if part is None else self._expr(part, function, env, renames) for part in bounds
         ]

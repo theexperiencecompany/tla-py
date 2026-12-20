@@ -1,6 +1,6 @@
 """Check random models with TLC and with Python; every disagreement is a tla-py bug.
 
-Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|objects|heap|props|props-async]
+Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|objects|heap|heap-async|props|props-async]
 With async, the models' actions are async functions and up to two tasks are in flight.
 With props (props-async), sync (async) models also declare liveness properties, an always rule,
 fair actions and constraints; a liveness verdict's detail line names both lassos' lengths and shapes.
@@ -8,7 +8,7 @@ With env, each model does I/O through a declared stand-in with faults on; the di
 it must match its desugared twin's, and the twin is cross-checked against TLC as an async model is.
 With objects, the models hold class instances, dataclasses and Enums, and use keywords and decorators.
 With heap, the models share lists, dicts and sets between names, containers and calls and change them in
-place.
+place; heap-async does the same in async actions that await while they hold a shared container.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -26,8 +26,8 @@ from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
-from tla_py.tasks import SharedStateError, UnschedulableAwaitError
-from tla_py.tlc import run_tlc
+from tla_py.tasks import UnschedulableAwaitError
+from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome, Result
 
@@ -41,6 +41,7 @@ def main() -> None:
         "async": generate_async,
         "objects": generate_objects,
         "heap": generate_heap,
+        "heap-async": lambda seed: generate_heap(seed, is_async=True),
         "props": generate_with_properties,
         "props-async": lambda seed: generate_with_properties(seed, is_async=True),
     }
@@ -79,7 +80,7 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
     """Run both engines; code both refuse is "refused", code only one refuses is a finding."""
     try:
         direct = check(model, **SETTINGS)
-    except (SharedStateError, UnschedulableAwaitError, UnsupportedValueError) as error:
+    except (UnschedulableAwaitError, UnsupportedValueError) as error:
         direct = error
     try:
         spec = translate(model, **SETTINGS)
@@ -91,7 +92,11 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
         refused = direct if isinstance(direct, Exception) else spec
         side = "python" if isinstance(direct, Exception) else "tla"
         return f"REFUSED-{side.upper()}-ONLY", f"{type(refused).__name__}: {refused}"[:200]
-    tlc = run_tlc(model, spec, is_strict_throws=False, workdir=work, max_tasks=2).result
+    try:
+        tlc = run_tlc(model, spec, is_strict_throws=False, workdir=work, max_tasks=2).result
+    except TranslationGapError as error:
+        # TLC reached code tla-py stops at as it runs: a refusal, never a verdict that could be wrong.
+        return "refused", f"TLC stopped at a gap: {error}".splitlines()[0][:200]
     differences = find_differences(direct, tlc)
     detail = f"{direct.outcome} {direct.distinct}"
     if direct.outcome is Outcome.TEMPORAL and tlc.outcome is Outcome.TEMPORAL:

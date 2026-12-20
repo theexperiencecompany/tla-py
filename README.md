@@ -267,7 +267,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 **Python semantics** (TLA-ts models all of ECMAScript; the Python equivalent)
 
 - [x] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
-- [x] Lists, dicts and sets shared between names, objects and calls, changed in place (a model with async actions still copies them)
+- [x] Lists, dicts and sets shared between names, objects and calls, changed in place, in async models too
 - [x] Slices, string indexing and ordering, iterating sets, floats, and `float()` of a string read exactly as CPython reads it
 - [x] `await` inside `finally`, `super()`
 - [ ] `async for` in translated code (real-code models run it today)
@@ -368,7 +368,7 @@ Exit codes: 0 pass, 1 bad command line, 2 state bound reached, 3 can't translate
 
 ## Not supported yet
 
-Task cancellation and timeouts, slices, string indexing and ordering, iterating sets, `*x` and `**x` in a call, objects in async models, and lists, dicts or sets shared between two names in an async model (tla-py refuses to translate async code that changes a shared container in place).
+Task cancellation and timeouts, slices, string indexing and ordering, iterating sets, `*x` and `**x` in a call, objects in async models, and an awaiting loop over `d.items()`, `d.keys()` or `d.values()`.
 
 ## Development
 
@@ -379,6 +379,7 @@ uv run python -m tests.fuzz.run 0 100 fuzz-async async   # async models; "refuse
 uv run python -m tests.fuzz.run 0 100 fuzz-env env       # stand-in models with faults, against desugared twins that TLC checks
 uv run python -m tests.fuzz.run 0 100 fuzz-objects objects   # classes, dataclasses, Enums, keywords, decorators
 uv run python -m tests.fuzz.run 0 100 fuzz-heap heap         # lists, dicts and sets shared between names and calls
+uv run python -m tests.fuzz.run 0 100 fuzz-heap-async heap-async   # the same, in async actions that await while they hold one
 uv run python -m tests.fuzz.run 0 500 fuzz-props props   # models with properties, fairness and constraints; props-async too
 uv run python -m benchmarks.bench out.json [models...] --pause 3   # TLC's time per phase, checked against Python
 uv run python -m benchmarks.bench --compare before.json out.json   # before/after table

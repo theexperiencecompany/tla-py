@@ -40,13 +40,13 @@ from tla_py.library import (
     string_literal,
 )
 from tla_py.library_calls import UNRESOLVED, LibraryCalls
-from tla_py.lower import AsyncLowering, LoweringError, entry_label
+from tla_py.lower import PENDING, AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
 from tla_py.objects import HEAP, HEAP_FIELD, Classes, Decoder, instances
 from tla_py.properties import PropertyKind
 from tla_py.toplevel import live_definitions
 from tla_py.translate_heap import BINDABLE, CALLEE, HeapTranslation
-from tla_py.translate_objects import FACTORY_SENTINEL, ObjectTranslation, names_changed_in_place
+from tla_py.translate_objects import FACTORY_SENTINEL, ObjectTranslation
 from tla_py.walrus import has_walrus, hoist
 
 MODULE_NAME = "TlaPyModel"
@@ -234,13 +234,10 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self.classes = classes or Classes(
             model.module, self.tree, _model_values(model), set(self.exceptions), self.grafter.method_refusals
         )
-        # Lists, dicts and sets are shared heap objects (tla_py.heap); a model with async actions copies them.
-        self.holds_containers = not model.is_async
-        self.classes.holds_containers = self.holds_containers
-        if self.has_heap:
-            if HEAP in self.state:
-                raise TranslationError(f"tla-py keeps its object heap in a variable named {HEAP}; rename yours")
-            self.state.append(HEAP)
+        # Lists, dicts and sets are shared heap objects (tla_py.heap), as class instances are.
+        if HEAP in self.state:
+            raise TranslationError(f"tla-py keeps its object heap in a variable named {HEAP}; rename yours")
+        self.state.append(HEAP)
         self.method_nodes: dict[str, ast.FunctionDef] = {
             method.operator: method.node
             for info in self.classes.by_name.values()
@@ -267,15 +264,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             [name for name, written in model.writes.items() if written],
             self.classes.by_name,
         )
-        # A container in the heap is a reference a temporary can hold, so a call may move out of the
-        # arguments of a method that changes it; copied containers (an async model's) have no identity to keep.
-        copies = not self.holds_containers
-        self.hoister = Hoister(
-            lambda call: self.effects.must_be_statement(call) or self.is_advance(call),
-            lambda call: copies and isinstance(call.func, ast.Attribute) and call.func.attr in MUTATING_METHODS,
-            self.is_isolated_effect,
-            names_changed_in_place(self.tree) if copies else frozenset(),
-        )
+        self.hoister = Hoister(lambda call: self.effects.must_be_statement(call) or self.is_advance(call))
         # Reads of a field that can't hold an exception: state, and parameters no except clause rebinds.
         self.plain_reads: set[str] = set()
         declarations = model.declarations
@@ -331,7 +320,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         if is_async and self.classes.is_used:
             raise TranslationError("tla-py doesn't yet translate objects in a model with async actions")
 
-        variables = [f"g_{name}" for name in self.state] or ["g_unit"]
+        variables = [f"g_{name}" for name in self.state]
         all_variables = [STATE, TASKS, LAST] if is_async else [STATE]
         lines = [
             f"---- MODULE {MODULE_NAME} ----",
@@ -346,16 +335,16 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             '    THEN Assert(FALSE, "tla-py-exception: " \\o where \\o "|" \\o r.exc.cls \\o ": " \\o r.exc.msg)',
             "  ELSE TRUE",
             "ToFrozenSet(s) == LET r == ToSet(s) IN IF IsExc(r) THEN r ELSE PyFrozenSet(r.v)",
-            *(self.classes.definitions() if self.has_heap or self.classes.enums else []),
+            *self.classes.definitions(),
         ]
         if is_async:
             lines += self._task_machinery(variables, max_tasks)
         if self.recursive:
             lines.append(f"RECURSIVE {', '.join(self.recursive)}")
         lines += env_operators + self.definitions + bodies
-        if self.has_heap:
-            lines.append(self._canon_operator(variables))
+        lines.append(self._canon_operator(variables))
         if is_async:
+            lines += self._canon_tasks(variables)
             lines += self._task_steps(variables)
         lines += self._init(variables)
         if is_async:
@@ -460,10 +449,11 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             "Finish(r, slot, task, label) ==",
             '  LET after == IF r.k = "done" THEN [tasks EXCEPT ![slot] = Free]',
             "               ELSE [tasks EXCEPT ![slot] = [task EXCEPT !.fs = r.fs]]",
+            f"      c == CanonTasks({_record(variables, 'r.e.')}, after)",
             '  IN /\\ IF r.k = "done" /\\ r.e.ctl = "raise" THEN ThrowCheck(r.e, "") ELSE TRUE',
-            f"     /\\ <<{_record(variables, 'r.e.')}, after>> # <<{STATE}, tasks>>",
-            f"     /\\ {STATE}' = {_record(variables, 'r.e.')}",
-            "     /\\ tasks' = after",
+            f"     /\\ <<c.st, c.ts>> # <<{STATE}, tasks>>",
+            f"     /\\ {STATE}' = c.st",
+            "     /\\ tasks' = c.ts",
             "     /\\ last' = label",
             "Resume(s) ==",
             "  /\\ tasks[s] # Free",
@@ -515,17 +505,13 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         return operator
 
     def _init(self, variables: list[str]) -> list[str]:
-        if not self.state:
-            return ["Init ==", f"  /\\ {STATE} = [g_unit |-> 0]"]
         unset = self._unset_hints()
         domains = []
-        laid_out: dict[str, str] = {}
-        if self.has_heap:
-            # Objects are laid out together, so references between names number the heap as Canon does.
-            named = [name for name in self.model.state_names if name not in unset]
-            values, heap = self.classes.layout([self.model.initial_states[0][name] for name in named])
-            laid_out = dict(zip(named, values, strict=True))
-            laid_out[HEAP] = f"<<{', '.join(heap)}>>"
+        # Objects are laid out together, so references between names number the heap as Canon does.
+        named = [name for name in self.model.state_names if name not in unset]
+        values, heap = self.classes.layout([self.model.initial_states[0][name] for name in named])
+        laid_out = dict(zip(named, values, strict=True))
+        laid_out[HEAP] = f"<<{', '.join(heap)}>>"
         for name in self.state:
             if name in laid_out:
                 domains.append(f"g_{name} : {{{laid_out[name]}}}")
@@ -534,8 +520,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             values = list_values(unset[name]) if name in unset else [self.model.initial_states[0][name]]
             domains.append(f"g_{name} : {{{', '.join(to_tla(value) for value in values)}}}")
         records = f"[{', '.join(domains)}]"
-        if not self.holds_containers:
-            return ["Init ==", f"  /\\ {STATE} \\in {records}"]
         # An unset name's values are plain: store them, then number the heap as every step does.
         heap, lets, changes = f"r.g_{HEAP}", [], []
         for name in self.state:
@@ -574,28 +558,24 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             environment = f"Env_{action.name}({', '.join([*self._state_args(), *params])})"
             label = f'[act |-> "{{}}", fn |-> "{action.name}", args |-> <<{", ".join(params)}>>, slot |-> {{}}]'
             if action.is_async:
+                if params:
+                    # The arguments are stored, as a sync action's are: a list becomes a heap object.
+                    stored = f"AllocSeq({STATE}.g_{HEAP}, <<{', '.join(params)}>>)"
+                    arguments = [f"s0.v[{index}]" for index in range(1, len(params) + 1)]
+                    environment = f"Env_{action.name}({', '.join([f'[{STATE} EXCEPT !.g_{HEAP} = s0.h]', *arguments])})"
                 lines += [
                     f"Act_{action.name}{_params(params)} ==",
                     "  /\\ FreeSlots # {}",
-                    f'  /\\ LET r == Run(<<>>, "{entry_label(action.name)}", {environment}, FirstFree) IN',
+                    f"  /\\ LET {f's0 == {stored}' + chr(10) + '         ' if params else ''}"
+                    f'r == Run(<<>>, "{entry_label(action.name)}", {environment}, FirstFree) IN',
                     f'     Finish(r, FirstFree, [fn |-> "{action.name}", args |-> <<{", ".join(params)}>>,',
                     "                           fs |-> <<>>],",
                     f"            {label.format('start', 'FirstFree')})",
                 ]
-            elif self.has_heap:
-                lines += self._object_action(action.name, function, params, variables)
             else:
-                lines += [
-                    f"Act_{action.name}{_params(params)} ==",
-                    f"  LET e0 == {environment} IN",
-                    f"  {function.guard} /\\",
-                    f"  LET r == F_{action.name}(e0) IN",
-                    '  /\\ r.ctl = "raise" => ThrowCheck(r, "")',
-                    '  /\\ r.ctl # "raise"',
-                    *self._step(action.name, variables),
-                ]
+                lines += self._object_action(action.name, function, params, variables)
                 if self.model.is_async:
-                    lines += [f"  /\\ {TASKS}' = {TASKS}", f"  /\\ {LAST}' = {label.format('call', '0')}"]
+                    lines += [f"  /\\ {LAST}' = {label.format('call', '0')}"]
             if params:
                 disjuncts.append(f"\\E {self._bindings(action)} : Act_{action.name}({', '.join(params)})")
             else:
@@ -605,20 +585,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         lines.append("Next ==" if disjuncts else "Next == FALSE /\\ UNCHANGED vars")
         lines += [f"  \\/ {disjunct}" for disjunct in disjuncts]
         return lines
-
-    def _step(self, name: str, variables: list[str]) -> list[str]:
-        """The call's new state, if it differs: comparing and copying only fields it can write is cheaper."""
-        written = self._written_state(name)
-        if written is None:
-            return [f"  /\\ {_record(variables, 'r.')} # {STATE}", f"  /\\ {STATE}' = {_record(variables, 'r.')}"]
-        if not written:
-            return ["  /\\ FALSE"]
-        fields = sorted(written)
-        changes = ", ".join(f"!.{field_name} = r.{field_name}" for field_name in fields)
-        return [
-            f"  /\\ {_record(fields, 'r.')} # {_record(fields, f'{STATE}.')}",
-            f"  /\\ {STATE}' = [{STATE} EXCEPT {changes}]",
-        ]
 
     def _invariants(self, variables: list[str], lines: list[str]) -> list[str]:
         names = []
@@ -707,7 +673,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             lines.append(f"Prop_{temporal.name} == {formula}")
             names.append(f"Prop_{temporal.name}")
         for rule in declarations.step_rules:
-            after = [f"{STATE}'"] if self.state else []
+            after = [f"{STATE}'"]
             lines += [
                 f"StepOk_{rule.name} ==",
                 f"  LET r == F_{rule.name}(Env_{rule.name}({', '.join([*after, STATE])})) IN",
@@ -751,7 +717,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
 
     def _after(self, result: str, variables: list[str]) -> str:
         """The state record a call leaves: with objects, its heap renumbered (CanonOf); else its g_ fields."""
-        return f"CanonOf({result})" if self.has_heap else _record(variables, f"{result}.")
+        if self.model.is_async:
+            return f"CanonTasks({_record(variables, f'{result}.')}, {TASKS}).st"
+        return f"CanonOf({result})"
 
     def _canon_operator(self, variables: list[str]) -> str:
         """CanonOf(r): the state record of env r, its heap renumbered and its unreached objects dropped."""
@@ -762,6 +730,55 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             f"CanonOf(r) == LET c == Canon(<<{', '.join(f'r.{name}' for name in others)}>>, r.g_{HEAP}) IN "
             f"[{', '.join(fields)}]"
         )
+
+    def _canon_tasks(self, variables: list[str]) -> list[str]:
+        """CanonTasks(st, ts): state record st and tasks ts with the heap renumbered from both.
+
+        A suspended frame's locals refer into the heap, so they are roots of the walk alongside state,
+        slot by slot and frame by frame, each function's fields in a fixed order (FrameRoots).
+        """
+        others = variables[:-1]
+        roots, maps = [], []
+        for name, labels in self.lowering.out.function_labels.items():
+            function = self.functions[name]
+            fields = [f"l_{param}" for param in function.params]
+            fields += [f"l_{local}" for local in sorted(function.locals - set(function.params))]
+            fields += function.extra_fields
+            listed = ", ".join(f'"{label}"' for label in labels)
+            values = [
+                f"PendingRet(e.{field_name})" if field_name.startswith(PENDING) else f"e.{field_name}"
+                for field_name in fields
+            ]
+            changes = [
+                f"!.{field_name} = PendingMap(@, F)" if field_name.startswith(PENDING) else f"!.{field_name} = F(@)"
+                for field_name in fields
+            ]
+            mapped = f"[e EXCEPT {', '.join(changes)}]" if changes else "e"
+            roots.append(f"pc \\in {{{listed}}} -> <<{', '.join(values)}>>")
+            maps.append(f"pc \\in {{{listed}}} -> {mapped}")
+        renumbered = ", ".join(f"{name} |-> Renumber(st.{name}, seen)" for name in others)
+        return [
+            "(* The return value a pending way out of a finally block holds; it may refer into the heap. *)",
+            'PendingRet(p) == IF "ret" \\in DOMAIN p THEN p.ret ELSE Unbound',
+            'PendingMap(p, F(_)) == IF "ret" \\in DOMAIN p THEN [p EXCEPT !.ret = F(@)] ELSE p',
+            f"FrameRoots(pc, e) == CASE {' [] '.join([*roots, 'OTHER -> <<>>'])}",
+            f"FrameMap(pc, e, F(_)) == CASE {' [] '.join([*maps, 'OTHER -> e'])}",
+            "RECURSIVE FrameSeqRoots(_, _), TaskRoots(_, _)",
+            "FrameSeqRoots(fs, i) ==",
+            "  IF i > Len(fs) THEN <<>> ELSE FrameRoots(fs[i].pc, fs[i].e) \\o FrameSeqRoots(fs, i + 1)",
+            "RenumberFrame(fr, F(_)) == [fr EXCEPT !.e = FrameMap(fr.pc, fr.e, F)]",
+            "TaskRoots(ts, s) ==",
+            "  IF s > MaxTasks THEN <<>>",
+            "  ELSE (IF ts[s] = Free THEN <<>> ELSE FrameSeqRoots(ts[s].fs, 1)) \\o TaskRoots(ts, s + 1)",
+            "CanonTasks(st, ts) ==",
+            f"  LET seen == VisitSeq(st.g_{HEAP}, <<{', '.join(f'st.{name}' for name in others)}>>",
+            "                       \\o TaskRoots(ts, 1), <<>>)",
+            "      F(v) == Renumber(v, seen)",
+            f"  IN [st |-> [{renumbered}{', ' if renumbered else ''}g_{HEAP} |->",
+            f"               [j \\in 1..Len(seen) |-> ShiftEntry(st.g_{HEAP}[seen[j]], F)]],",
+            "      ts |-> [s \\in 1..MaxTasks |-> IF ts[s] = Free THEN Free",
+            "              ELSE [ts[s] EXCEPT !.fs = [i \\in DOMAIN @ |-> RenumberFrame(@[i], F)]]]]",
+        ]
 
     def _object_action(self, name: str, function: _Function, params: list[str], variables: list[str]) -> list[str]:
         """A sync action over objects: graft argument objects into the heap, run, then renumber the heap."""
@@ -776,25 +793,32 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 arguments.append(f"{grafted}.r")
             else:
                 arguments.append(f"a_{param}")
-        if self.holds_containers and arguments:
+        if arguments:
             # Plain list, dict and set arguments become heap objects, as a stored value does.
             stored = self._fresh("a")
             lets.append(f"LET {stored} == AllocSeq({heap}, <<{', '.join(arguments)}>>) IN")
             heap = f"{stored}.h"
             arguments = [f"{stored}.v[{index}]" for index in range(1, len(arguments) + 1)]
         source = f"[{STATE} EXCEPT !.g_{HEAP} = {heap}]" if heap != f"{STATE}.g_{HEAP}" else STATE
-        return [
+        head = [
             f"Act_{name}{_params(params)} ==",
             *(f"  {let}" for let in lets),
             f"  LET e0 == Env_{name}({', '.join([source, *arguments])}) IN",
             f"  {function.guard} /\\",
             f"  LET r == F_{name}(e0) IN",
-            "  LET after == CanonOf(r) IN",
-            '  /\\ r.ctl = "raise" => ThrowCheck(r, "")',
-            '  /\\ r.ctl # "raise"',
-            f"  /\\ after # {STATE}",
-            f"  /\\ {STATE}' = after",
         ]
+        checks = ['  /\\ r.ctl = "raise" => ThrowCheck(r, "")', '  /\\ r.ctl # "raise"']
+        if self.model.is_async:
+            # The suspended tasks' frames hold references into the heap, so they are renumbered with it.
+            return [
+                *head,
+                f"  LET c == CanonTasks({_record(variables, 'r.')}, {TASKS}) IN",
+                *checks,
+                f"  /\\ <<c.st, c.ts>> # <<{STATE}, {TASKS}>>",
+                f"  /\\ {STATE}' = c.st",
+                f"  /\\ {TASKS}' = c.ts",
+            ]
+        return [*head, "  LET after == CanonOf(r) IN", *checks, f"  /\\ after # {STATE}", f"  /\\ {STATE}' = after"]
 
     def _returned_expression(self, function: _Function) -> str | None:
         """The TLA+ of a body that is one return of an expression over state, evaluated on the state itself.
@@ -818,7 +842,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         return self._expr(value, function, STATE, {})
 
     def _state_args(self) -> list[str]:
-        return [STATE] if self.state else []
+        return [STATE]
 
     # --------------------------------------------------------------- functions
 
@@ -895,8 +919,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             locals=(set(params) | assigned | handler_names) - declared_global,
             plain_params=set(params) - handler_names,
         )
-        if not self.holds_containers:
-            self._check_aliasing(function)
         return function
 
     def _called_functions(self, node: ast.FunctionDef) -> list[str]:
@@ -905,30 +927,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             for sub in ast.walk(node)
             if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in self.function_nodes
         ]
-
-    def _check_aliasing(self, function: _Function) -> None:
-        """Reject in-place changes to a value that may be shared, since TLA+ values are never shared."""
-        fresh = set(function.params)
-        for sub in ast.walk(function.node):
-            if isinstance(sub, ast.Assign | ast.AnnAssign) and sub.value is not None:
-                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
-                for target in targets:
-                    if isinstance(target, ast.Name) and _is_fresh(sub.value):
-                        fresh.add(target.id)
-        for sub in ast.walk(function.node):
-            root = _mutated_root(sub)
-            if root is None or root in function.declared_global or root not in function.locals:
-                continue
-            if root in function.params:
-                raise TranslationError(
-                    f"{function.name} changes its parameter {root} in place, which a caller may share. "
-                    "tla-py models values, not shared objects: return the new value instead"
-                )
-            if root not in fresh:
-                raise TranslationError(
-                    f"{function.name} changes {root} in place, and {root} may share an object with other state. "
-                    "Bind it to a new value (a literal, list(...), dict(...), .copy()) before changing it"
-                )
 
     def _function_operator(self, function: _Function) -> str:
         self.recursive.append(f"F_{function.name}(_)")
@@ -959,7 +957,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         )
         function.code.append(operator)
         written = self._written_state(function.name)
-        if written is not None and self.holds_containers:
+        if written is not None:
             # The heap grows with the lists it builds; a call that changes the heap otherwise is refused where it runs.
             written.discard(f"g_{HEAP}")
         if written is None or written:
@@ -1011,9 +1009,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
 
     def _env_operator(self, function: _Function) -> str:
         # src is the state record, or the caller's env: both hold the state in their g_ fields.
-        params = [*(["src"] if self.state else []), *(f"p_{param}" for param in function.params)]
+        params = ["src", *(f"p_{param}" for param in function.params)]
         fields = ['ctl |-> "normal"', "ret |-> PyNone", "exc |-> PyNone", "cur |-> PyNone"]
-        fields += [f"g_{name} |-> src.g_{name}" for name in self.state] or ["g_unit |-> 0"]
+        fields += [f"g_{name} |-> src.g_{name}" for name in self.state]
         fields += [f"l_{param} |-> p_{param}" for param in function.params]
         fields += [f"l_{name} |-> Unbound" for name in sorted(function.locals - set(function.params))]
         fields += [f"{name} |-> Unbound" for name in function.extra_fields]
@@ -1203,7 +1201,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             result = self._fresh("r")
             back = self._fresh("e")
             copy_back = ", ".join(f"!.g_{state_name} = {result}.g_{state_name}" for state_name in self.state)
-            restored = f"[{env} EXCEPT {copy_back}]" if self.state else env
+            restored = f"[{env} EXCEPT {copy_back}]"
             return (
                 f"(LET {result} == {self._entered(name, values, env)} IN "
                 f"LET {back} == {restored} IN "
@@ -1296,72 +1294,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             raise TranslationError(f"tla-py can't translate .{method} with these arguments (line {call.lineno})")
         if method == "setdefault" and len(call.args) == 1:
             call = ast.Call(func=call.func, args=[*call.args, ast.Constant(value=None)], keywords=[])
-        if self.holds_containers:
-            return self._heap_method(call, method, operator, function, env, renames, then)
-        root, keys = _path(call.func.value)
-        if root is None:
-            raise TranslationError(
-                f"tla-py translates .{method} only on a variable or an item of one (line {call.lineno})"
-            )
-
-        def with_container(container: str, write: Callable[[str, str], str]) -> str:
-            arguments = [self._expr(argument, function, env, renames) for argument in call.args]
-
-            def apply(values: list[str]) -> str:
-                outcome = self._fresh("m")
-                return (
-                    f"(LET {outcome} == {operator([container, *values])} IN "
-                    f"IF IsExc({outcome}) THEN Raise({env}, {outcome}) ELSE "
-                    f"{write(f'{outcome}.c', f'{outcome}.r')})"
-                )
-
-            return self._with_values(arguments, env, apply)
-
-        return self._path_update(root, keys, function, env, renames, with_container, then)
-
-    def _path_update(
-        self,
-        root: str,
-        keys: list[ast.expr],
-        function: _Function,
-        env: str,
-        renames: dict[str, str],
-        change: Callable[[str, Callable[[str, str], str]], str],
-        then: Callable[[str, str], str],
-    ) -> str:
-        """Read root[k1]...[kn], let change() replace it, and write each level back: a copied container
-        (an async model's) changes by replacing every level that holds it."""
-        field_name = self._field(root, function, renames, line=None)
-        root_value = f"{env}.{field_name}"
-        if field_name.startswith("g_"):
-            self.plain_reads.add(root_value)
-        key_expressions = [self._expr(key, function, env, renames) for key in keys]
-
-        def descend(container: str, remaining: list[str], containers: list[str], key_values: list[str]) -> str:
-            if not remaining:
-
-                def write(new_value: str, result: str) -> str:
-                    value = new_value
-                    for parent, key in zip(reversed(containers), reversed(key_values), strict=True):
-                        value = f"SetItem({parent}, {key}, {value})"
-                    return then(f"[{env} EXCEPT !.{field_name} = {value}]", result)
-
-                return change(container, write)
-            return self._with_value(
-                remaining[0],
-                env,
-                lambda key: self._with_value(
-                    f"GetItem({container}, {key})",
-                    env,
-                    lambda item: descend(item, remaining[1:], [*containers, container], [*key_values, key]),
-                ),
-            )
-
-        return self._with_value(
-            f"Read({root_value})" if field_name.startswith("l_") else root_value,
-            env,
-            lambda value: descend(value, key_expressions, [], []),
-        )
+        return self._heap_method(call, method, operator, function, env, renames, then)
 
     def _assign_all(
         self, targets: list[ast.expr], value: str, function: _Function, env: str, renames: dict[str, str]
@@ -1418,7 +1351,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 return current
 
             return self._with_value(unpack, env, bind)
-        if isinstance(target, ast.Subscript) and self.holds_containers:
+        if isinstance(target, ast.Subscript):
             return self._stored(
                 value,
                 env,
@@ -1429,26 +1362,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                     renames,
                     lambda container, key, _heap: f"SetItem({container}, {key}, {stored})",
                 ),
-            )
-        if isinstance(target, ast.Subscript):
-            root, keys = _path(target.value)
-            if root is None:
-                raise TranslationError(f"tla-py translates item assignment only on a variable (line {target.lineno})")
-            final_key = self._expr(target.slice, function, env, renames)
-            return self._path_update(
-                root,
-                keys,
-                function,
-                env,
-                renames,
-                lambda container, write: self._with_value(
-                    final_key,
-                    env,
-                    lambda key: self._with_value(
-                        f"SetItem({container}, {key}, {value})", env, lambda new: write(new, "PyNone")
-                    ),
-                ),
-                lambda new_env, _result: new_env,
             )
         raise TranslationError(f"tla-py can't assign to {type(target).__name__} (line {target.lineno})")
 
@@ -1462,80 +1375,14 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         renames: dict[str, str],
     ) -> str:
         operator = _binary_operator(op, target.lineno)
-        if self.holds_containers and isinstance(target, ast.Name | ast.Attribute | ast.Subscript):
+        if isinstance(target, ast.Name | ast.Attribute | ast.Subscript):
             return self._heap_augmented(target, op, value, operator, function, env, renames)
-        if isinstance(target, ast.Name):
-            current = self._expr(target, function, env, renames)
-            return self._with_value(
-                current,
-                env,
-                lambda old: self._with_value(
-                    self._expr(value, function, env, renames),
-                    env,
-                    lambda right: self._with_value(
-                        f"{operator}({old}, {right})",
-                        env,
-                        lambda new: self._assign_in(target, new, function, env, renames),
-                    ),
-                ),
-            )
-        if isinstance(target, ast.Subscript):
-            root, keys = _path(target.value)
-            if root is None:
-                raise TranslationError(f"tla-py translates item assignment only on a variable (line {target.lineno})")
-            final_key = self._expr(target.slice, function, env, renames)
-            right = self._expr(value, function, env, renames)
-            return self._path_update(
-                root,
-                keys,
-                function,
-                env,
-                renames,
-                lambda container, write: self._with_value(
-                    final_key,
-                    env,
-                    lambda key: self._with_value(
-                        f"GetItem({container}, {key})",
-                        env,
-                        lambda old: self._with_value(
-                            right,
-                            env,
-                            lambda new_right: self._with_value(
-                                f"{operator}({old}, {new_right})",
-                                env,
-                                lambda new: self._with_value(
-                                    f"SetItem({container}, {key}, {new})", env, lambda updated: write(updated, "PyNone")
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-                lambda new_env, _result: new_env,
-            )
         raise TranslationError(f"tla-py can't translate augmented assignment to {type(target).__name__}")
 
     def _delete(self, target: ast.expr, function: _Function, env: str, renames: dict[str, str]) -> str:
-        if isinstance(target, ast.Subscript) and self.holds_containers:
+        if isinstance(target, ast.Subscript):
             return self._heap_item(
                 target, function, env, renames, lambda container, key, _heap: f"DelItem({container}, {key})"
-            )
-        if isinstance(target, ast.Subscript):
-            root, keys = _path(target.value)
-            if root is None:
-                raise TranslationError(f"tla-py translates del only on items of a variable (line {target.lineno})")
-            final_key = self._expr(target.slice, function, env, renames)
-            return self._path_update(
-                root,
-                keys,
-                function,
-                env,
-                renames,
-                lambda container, write: self._with_value(
-                    final_key,
-                    env,
-                    lambda key: self._with_value(f"DelItem({container}, {key})", env, lambda new: write(new, "PyNone")),
-                ),
-                lambda new_env, _result: new_env,
             )
         if isinstance(target, ast.Name) and target.id in function.locals:
             field_name = self._field(target.id, function, renames, line=target.lineno)
@@ -1546,7 +1393,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
 
     def _for(self, node: ast.For, function: _Function, env: str, renames: dict[str, str]) -> str:
         operator = self._fresh(f"{function.name}_for")
-        live = self.holds_containers and isinstance(node.iter, ast.Name | ast.Attribute | ast.Subscript)
+        live = isinstance(node.iter, ast.Name | ast.Attribute | ast.Subscript)
         self.recursive.append(f"{operator}(_, _, _, _{', _' if live else ''})")
         body = self._block(node.body, function, "b", renames)
         orelse = self._block(node.orelse, function, "e", renames)
@@ -1599,8 +1446,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         source = self._iteration_source(node, function, env, renames, shallow=True)
         if source is not None:
             return source
-        if not self.holds_containers:
-            return self._expr(node, function, env, renames)
         return self._shallow(self._expr(node, function, env, renames, raw=True), env)
 
     def _iterate(self, expression: str, env: str, iterate: str = "Iter") -> str:
@@ -1796,7 +1641,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self, node: ast.expr, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False
     ) -> str:
         """The TLA+ of an expression's value; raw keeps the lists, dicts and sets it reaches as references."""
-        raw = raw and self.holds_containers
         match node:
             case ast.Constant(value=value):
                 return to_tla(value)
@@ -1846,7 +1690,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 if isinstance(key, ast.Slice):
                     return self._slice(value, key, function, env, renames, raw=raw)
                 # With containers in the heap, the container is read one level: its item keeps its references.
-                container = self._expr(value, function, env, renames, raw=self.holds_containers)
+                container = self._expr(value, function, env, renames, raw=True)
                 item = self._strict(
                     [container, self._expr(key, function, env, renames)],
                     lambda values: self._hooked(
@@ -1902,9 +1746,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                         f"{function.name} reads {owner}.{attribute}, but {attribute} is no state (line {node.lineno})"
                     )
                 read = f"{env}.l_{owner}.g_{attribute}"
-                if self.holds_containers:
-                    # The state before refers into the heap before: read it out as a plain value.
-                    read = f"Load({env}.l_{owner}.g_{HEAP}, {read})"
+                # The state before refers into the heap before: read it out as a plain value.
+                read = f"Load({env}.l_{owner}.g_{HEAP}, {read})"
                 self.plain_reads.add(read)
                 return read
             case ast.JoinedStr(values=parts):
@@ -1918,7 +1761,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 value = self._attribute_value(node, function, renames)
                 if value is not UNRESOLVED:
                     return to_tla(value)
-                if self.holds_containers and node.attr in BINDABLE:
+                if node.attr in BINDABLE:
                     bound = self._bound_method(node, function, env, renames)
                     return bound if raw else self._load(bound, env)
                 attribute = self._attribute(node, function, env, renames)
@@ -1966,7 +1809,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             read = f"{env}.g_{name}"
             self.plain_reads.add(read)
             return read
-        if self.holds_containers and isinstance(self.function_nodes.get(name), ast.FunctionDef):
+        if isinstance(self.function_nodes.get(name), ast.FunctionDef):
             # A module function as a value: calling what holds it runs the function (see _dynamic_call).
             self._require(name)
             return f'[t |-> "fn", n |-> "{name}"]'
@@ -2034,8 +1877,6 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             try:
                 test = _identity_test(right, right_name, left, left_name)
             except TranslationError:
-                if not (self.has_heap or self.classes.enums or _names(FACTORY_SENTINEL, left, right)):
-                    raise
                 test = self._identity(left, left_name, right, right_name)
             outcome = f"PyBool({'~' if isinstance(op, ast.IsNot) else ''}({test}))"
         else:
@@ -2166,7 +2007,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self, name: str, node: ast.Call, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False
     ) -> str:
         args = node.args
-        if self.holds_containers and name == "iter" and len(args) == 1 and not node.keywords:
+        if raw and name == "dict" and (args or node.keywords):
+            return self._dict(node, function, env, renames, raw=True)
+        if name == "iter" and len(args) == 1 and not node.keywords:
             # An iterator is an object: stored, it lives in the heap, and next() advances it there.
             return self._strict(
                 [self._expr(args[0], function, env, renames, raw=True)],
@@ -2462,37 +2305,3 @@ def _identity_test(right: ast.expr, right_name: str, left: ast.expr, left_name: 
         if isinstance(constant, ast.Constant) and isinstance(constant.value, bool):
             return f'{other}.t = "bool" /\\ {other}.v = {"TRUE" if constant.value else "FALSE"}'
     raise TranslationError("tla-py translates `is` only against None, True or False")
-
-
-def _path(node: ast.expr) -> tuple[str | None, list[ast.expr]]:
-    """Split a[k1][k2] into the root name a and the keys [k1, k2]."""
-    keys: list[ast.expr] = []
-    while isinstance(node, ast.Subscript):
-        if isinstance(node.slice, ast.Slice):
-            return None, []
-        keys.insert(0, node.slice)
-        node = node.value
-    return (node.id, keys) if isinstance(node, ast.Name) else (None, [])
-
-
-def _mutated_root(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Subscript | ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del):
-        root, _keys = _path(node.value) if isinstance(node, ast.Subscript) else (None, [])
-        return root if isinstance(root, str) else None
-    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-        return None
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATING_METHODS:
-        root, _keys = _path(node.func.value)
-        return root if isinstance(root, str) else None
-    return None
-
-
-def _is_fresh(value: ast.expr) -> bool:
-    """True when an expression always builds a new object."""
-    if isinstance(value, ast.List | ast.Dict | ast.Set | ast.ListComp | ast.DictComp | ast.SetComp | ast.Constant):
-        return True
-    if isinstance(value, ast.Tuple):
-        return True
-    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-        return value.func.id in ("list", "dict", "set", "sorted", "tuple", "frozenset", "range")
-    return isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "copy"

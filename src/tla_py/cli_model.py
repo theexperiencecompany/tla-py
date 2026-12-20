@@ -17,7 +17,7 @@ from tla_py.model import Model, load_model
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.release_cache import ReleaseError
 from tla_py.replay import ScheduleError, replay
-from tla_py.tasks import ReplayDivergedError, SharedStateError, UnkeyableValueError, UnschedulableAwaitError
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.tlc_options import TlcOption, TlcOptionError, for_python_model
 from tla_py.translate import TranslationError, translate
@@ -39,7 +39,6 @@ EXIT_CODES = {
 }
 
 UNCHECKABLE = (
-    SharedStateError,
     UnschedulableAwaitError,
     UnkeyableValueError,
     ReplayDivergedError,

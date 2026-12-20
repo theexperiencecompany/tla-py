@@ -33,7 +33,7 @@ from pathlib import Path
 
 from tla_py import determinism
 from tla_py.determinism import CLOCK_EPOCH, clock, streams
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.fingerprint import UnsupportedValueError, fingerprint, fingerprint_each
 from tla_py.liveness import Tracker, Unit
 from tla_py.loop import CheckedLoop
 from tla_py.model import Action, Model, State
@@ -68,6 +68,8 @@ ASYNCIO_PRIMITIVES = (
     asyncio.Condition,
     asyncio.Queue,
 )
+LIST_ITERATOR = type(iter([]))
+DICT_ITERATORS = (type(iter({})), type(iter({}.values())), type(iter({}.items())))
 ITERATOR_TYPES = tuple(
     type(iterator)
     for iterator in (
@@ -119,10 +121,6 @@ def _exception_slot_offset() -> int:
         handling.close()
         idle.close()
     raise RuntimeError(f"tla-py can't read a coroutine's handled exception on Python {sys.version.split()[0]}")
-
-
-class SharedStateError(Exception):
-    """A task holds a list, dict or set across an await that module state or another task also holds."""
 
 
 class UnschedulableAwaitError(Exception):
@@ -758,25 +756,33 @@ class Run:
 
     def globals(self) -> State:
         """The module state as values, each lock as a LockState; then each stand-in's contents and the time."""
-        slots = self._waiter_slots()
-        state: State = {}
-        for name in self.model.state_names:
-            value = getattr(self.model.module, name)
-            if isinstance(value, asyncio.Lock):
-                state[name] = self._lock_state(value, slots)
-            elif isinstance(value, ASYNCIO_PRIMITIVES):
-                state[name] = self._primitive_state(value, slots)
-            else:
-                state[name] = copy.deepcopy(value)
+        # One copy of every name, so two names that hold one list hold one list in the copy too.
+        state: State = copy.deepcopy(dict(zip(self.model.state_names, self._module_values(), strict=True)))
         if self.environment is not None:
             state.update(self.environment.show())
         if clock.elapsed():
             state[TIME_NAME] = f"+{clock.elapsed():g}s"
         return state
 
+    def _module_values(self) -> list[object]:
+        """The module state's values themselves, each lock and asyncio primitive as what it holds."""
+        slots = self._waiter_slots()
+        values: list[object] = []
+        for name in self.model.state_names:
+            value = getattr(self.model.module, name)
+            if isinstance(value, asyncio.Lock):
+                values.append(self._lock_state(value, slots))
+            elif isinstance(value, ASYNCIO_PRIMITIVES):
+                values.append(self._primitive_state(value, slots))
+            else:
+                values.append(value)
+        return values
+
     def core_key(self) -> object:
         """Everything that decides what this configuration does next, except how many calls each action has left."""
+        # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
         walk = StateWalk(self._hook, self.task_name)
+        module = tuple(walk.key(value) for value in self._module_values())
         tasks = tuple(
             None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
             for task in self.tasks
@@ -787,8 +793,7 @@ class Run:
                 key=lambda item: item[0],
             )
         )
-        tasks, children = walk.resolve((tasks, children))  # type: ignore[misc]
-        module_key = key_of(self.globals(), self.model, self.environment)
+        module_key, tasks, children = walk.resolve((module, tasks, children))  # type: ignore[misc]
         time_key = (self.clock_steps_left, clock.now()) if self.loop.timers() or self.environment else ()
         drawn = streams.positions()
         if drawn:
@@ -879,47 +884,8 @@ class Run:
         if isinstance(item, types.MethodType) and isinstance(item.__self__, asyncio.Lock):
             return ("lock-exit",)
         if isinstance(item, ITERATOR_TYPES):
-            return (
-                "iterator",
-                self._keyed(tuple(_remaining(item)), f"a loop's iterator in {where}", walk),
-            )
+            return ("iterator", self._keyed(_iterator_parts(item), f"a loop's iterator in {where}", walk))
         return self._keyed(item, f"a value on the stack of {where}", walk)
-
-    def check_sharing(self) -> None:
-        """Fail when a suspended task holds a mutable object that state or another task also holds.
-
-        Only frames of the model's own code (files under its directory, not installed packages) are checked:
-        a framework's tasks share their own objects, which the key reads in one walk, so it sees every change.
-        """
-        owned = self.environment.owns if self.environment is not None else _owns_nothing
-        owners: dict[int, str] = {}
-        for name in self.model.state_names:
-            for found in _mutables(getattr(self.model.module, name), owned):
-                owners[id(found)] = f"module state {name}"
-        if not owners:
-            return
-        own_code = self.own_code
-        for task in self.live():
-            for frame in self._frames(task):
-                code = _code_of(frame)
-                if code is None or not _is_own_code(code.co_filename, own_code):
-                    continue
-                values, stack, _handled = _frame_parts(frame)
-                held = [(f"local {name}", value) for name, value in values.items()]
-                held += [("a value on its stack", item) for item in stack if _is_plain(item)]
-                for what, value in held:
-                    for found in _mutables(value, owned):
-                        owner = owners.get(id(found))
-                        # Tasks are keyed in one walk, which sees what they share; module state is keyed apart.
-                        if owner is not None and owner.startswith("module state"):
-                            raise SharedStateError(
-                                f"{code.co_qualname} holds {what} across the await at "
-                                f"{code.co_filename.rsplit('/', 1)[-1]}:{_frame_of(frame).f_lineno}, and {owner} "
-                                f"holds the same {type(found).__name__}. tla-py models values, so another task's "
-                                "change to it would go unseen: copy it (list(...), dict(...)) before the await, or "
-                                "declare a shared object with tla_py.state(...) or tla_py.opaque(...)"
-                            )
-                        owners.setdefault(id(found), f"task {task.root.number}")
 
 
 TICK_NAME = "<clock>"
@@ -998,10 +964,6 @@ def _package_root(path: Path) -> Path:
     return root
 
 
-def _owns_nothing(_value: object) -> bool:
-    return False
-
-
 def _is_leaf_code(code: types.CodeType) -> bool:
     return code is IO_CODE or code.co_filename.startswith(ASYNCIO_DIRECTORY)
 
@@ -1070,7 +1032,9 @@ def _frame_parts(frame: object) -> tuple[dict[str, object], list[object], object
 
 def key_of(state: State, model: Model, environment: Environment | None = None) -> object:
     """Key module state, as Run.globals() or TLC's decoded trace gives it."""
-    return tuple(_value_key(state[name], model, environment) for name in model.state_names)
+    return fingerprint_each(
+        [state[name] for name in model.state_names], lambda item: _value_hook(item, model, environment)
+    )
 
 
 def _is_awaiting(item: object) -> bool:
@@ -1080,45 +1044,44 @@ def _is_awaiting(item: object) -> bool:
     return type(item).__name__ == "FutureIter" or (hasattr(item, "send") and hasattr(item, "throw"))
 
 
-def _is_plain(item: object) -> bool:
-    if _is_awaiting(item):
-        return False
-    return not (isinstance(item, types.MethodType) and isinstance(item.__self__, ASYNCIO_PRIMITIVES))
+def _iterator_parts(iterator: object) -> tuple[object, ...]:
+    """What a loop's iterator remembers, as the TLA+ heap iterator holds it (objects.IterOf).
+
+    Over a list: the list itself and the position, so an append another task makes is seen. Over a dict:
+    the dict, its size when the loop began and the keys to come. Over anything else: the items to come.
+    """
+    if type(iterator) is LIST_ITERATOR:
+        reduced = iterator.__reduce__()  # type: ignore[attr-defined]
+        return ("list", reduced[1][0], reduced[2]) if len(reduced) > 2 else ("used up",)
+    if type(iterator) in DICT_ITERATORS:
+        walked = [item for item in gc.get_referents(iterator) if isinstance(item, dict)]
+        if not walked:
+            return ("used up",)
+        # dictiterobject: the object header, di_dict, then di_used, the dict's size when the loop began.
+        size = ctypes.c_ssize_t.from_address(id(iterator) + object.__basicsize__ + ctypes.sizeof(ctypes.c_void_p))
+        if len(walked[0]) != size.value:
+            # The next step raises RuntimeError, and the keys to come can't be read (reading them raises too).
+            return ("dict", walked[0], size.value, "changed size")
+        try:
+            return ("dict", walked[0], size.value, tuple(_remaining(iterator)))
+        except RuntimeError:
+            # Keys were deleted and added at one size: a later step raises, after the keys its position reaches.
+            return ("dict", walked[0], size.value, "keys changed", _dict_iterator_position(iterator))
+    return ("items", tuple(_remaining(iterator)))
+
+
+def _dict_iterator_position(iterator: object) -> tuple[int, int]:
+    """A dict iterator's di_pos and len: the slot it reads next and how many keys it still expects."""
+    start = id(iterator) + object.__basicsize__ + 2 * ctypes.sizeof(ctypes.c_void_p)
+    position = ctypes.c_ssize_t.from_address(start).value
+    expected = ctypes.c_ssize_t.from_address(start + 2 * ctypes.sizeof(ctypes.c_void_p)).value
+    return position, expected
 
 
 def _remaining(iterator: object) -> list[object]:
     reduced = iterator.__reduce__()  # type: ignore[attr-defined]
     items = list(reduced[1][0])
     return items[reduced[2] :] if len(reduced) > 2 else items
-
-
-def _mutables(value: object, owned: Callable[[object], bool] = _owns_nothing) -> Iterator[object]:
-    """Yield every list, dict, set or object reachable from a value, through iterators too; not declared objects."""
-    stack = [value]
-    visited: set[int] = set()
-    while stack:
-        current = stack.pop()
-        if (
-            id(current) in visited
-            or isinstance(current, (*ASYNCIO_PRIMITIVES, asyncio.Future, asyncio.AbstractEventLoop))
-            or owned(current)
-        ):
-            continue
-        visited.add(id(current))
-        if isinstance(current, list | set | bytearray | deque):
-            yield current
-            stack.extend(current)
-        elif isinstance(current, dict):
-            yield current
-            stack.extend(current.keys())
-            stack.extend(current.values())
-        elif isinstance(current, tuple | frozenset):
-            stack.extend(current)
-        elif isinstance(current, ITERATOR_TYPES):
-            stack.extend(current.__reduce__()[1])  # type: ignore[attr-defined]
-        elif hasattr(current, "__dict__") and not callable(current) and not isinstance(current, BaseException):
-            yield current
-            stack.extend(vars(current).values())
 
 
 def _value_hook(item: object, model: Model, environment: Environment | None) -> object | None:
@@ -1138,10 +1101,6 @@ def _value_hook(item: object, model: Model, environment: Environment | None) -> 
             fingerprint(item.__self__, lambda inner: _value_hook(inner, model, environment)),
         )
     return None
-
-
-def _value_key(value: object, model: Model, environment: Environment | None = None) -> object:
-    return fingerprint(value, lambda item: _value_hook(item, model, environment))
 
 
 # ------------------------------------------------------------------------ search
@@ -1381,7 +1340,6 @@ def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) ->
                         return result
                     if outcome is not Applied.STEPPED:
                         continue
-                    run.check_sharing()
                     after_key = run.key()
                     search.generated += 1
                     if after_key == key:

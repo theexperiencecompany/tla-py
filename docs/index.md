@@ -38,31 +38,11 @@ def never_oversold() -> bool:
 
 ```text
 $ tla-py tickets.py
-Checking tickets.py: 2 state variables, 1 actions, 1 invariants and checks, 1 initial states.
 Error: Invariant never_oversold is violated.
-Error: The behavior up to this point is:
-State 1: <Initial predicate>
-  tickets = 1
-  sold = 0
-
-State 2: <buy() [task 1]>
-  tickets = 1
-  sold = 0
-
-State 3: <buy() [task 2]>
-  tickets = 1
-  sold = 0
-
-State 4: <buy() resumes [task 1]>
-  tickets = 0
-  sold = 1
-
-State 5: <buy() resumes [task 2]>
-  tickets = -1
-  sold = 2
-
-7 states generated, 7 distinct states found, 1 states left on queue.
-The depth of the state graph search is 5. Finished in 1.34s.
+State 2: <buy() [task 1]>            tickets = 1, sold = 0
+State 3: <buy() [task 2]>            tickets = 1, sold = 0
+State 4: <buy() resumes [task 1]>    tickets = 0, sold = 1
+State 5: <buy() resumes [task 2]>    tickets = -1, sold = 2
 ```
 
 Both buyers see one ticket left before either pays, so it is sold twice. A test that calls `buy()` twice in a row passes.

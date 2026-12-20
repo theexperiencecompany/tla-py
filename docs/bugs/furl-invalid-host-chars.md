@@ -5,7 +5,7 @@ stars: 2815
 downloads: 5719730
 verified: 2026-12-20
 fix: "+1 −1"
-category: security
+category: correctness
 engine: python
 blocked: "tla-py can't translate the call to furl (line 9)"
 issue: gruns/furl#230

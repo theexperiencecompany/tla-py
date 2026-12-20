@@ -13,6 +13,8 @@ from tests.conformance_cases import (
     BYTES_CASES,
     CASES,
     CONTROL_CASES,
+    FLOAT_TEXT_CASES,
+    FLOAT_TEXT_GAPS,
     WIDE_CASES,
 )
 from tla_py.checker import check
@@ -172,6 +174,13 @@ def test_a_character_past_ascii_the_program_holds_behaves_as_cpython_says(tmp_pa
     """Regression: tinycss2's css.replace("\\0", "\\uFFFD") stopped every tinycss2 model at its first line."""
     outcomes = run(WIDE_CASES, tmp_path)
     assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
+
+
+def test_float_of_a_str_parses_and_fails_as_cpython_does(tmp_path: Path):
+    """Regression: float() of any str was a gap, so tinycss2's float(repr) stopped every number token."""
+    outcomes = run(FLOAT_TEXT_CASES, tmp_path)
+    assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
+    assert {outcome.verdict for outcome in run(FLOAT_TEXT_GAPS, tmp_path / "gaps")} == {"gap"}
 
 
 def test_conformance_reports_a_planted_runtime_bug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

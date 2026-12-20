@@ -182,10 +182,47 @@ ParseInt(text) ==
 Trunc(x) == IF x.n >= 0 THEN x.n \div P2(x.k) ELSE -((-x.n) \div P2(x.k))
 FloorOf(x) == FloorDiv(x.n, P2(x.k))
 
+(* float() of a str, as CPython reads it: [sign] digits [. digits] [e [sign] digits], single underscores *)
+(* between digits. A value a float only rounds to, past TLC's ints, inf, nan or -0.0 is a gap.          *)
+FloatDigitsOk(s) == s = "" \/ IsDigitRun(s)
+FloatValue(sign, digits, exp) ==
+  LET d == LStripChars(digits, {"0"})
+      m == RStripChars(d, {"0"})
+      e == exp + Len(d) - Len(m)
+      n == DigitsValue(m, 0)
+  IN IF m = "" THEN (IF sign = "-" THEN NegZero ELSE Norm(0, 0))
+     ELSE IF Len(m) > 9 \/ (e >= 0 /\ Len(m) + e > 9) THEN Gap("a float() of a str past TLC's integers")
+     ELSE IF e >= 0 THEN Norm((IF sign = "-" THEN -n ELSE n) * P2(e) * P5(e), 0)
+     ELSE IF -e > 12 \/ n % P5(-e) # 0 THEN Gap("a float() of a str that a float only rounds to")
+     ELSE Norm((IF sign = "-" THEN -n ELSE n) \div P5(-e), -e)
+ParseFloat(text) ==
+  LET t == StripChars(text, CSpace)
+      sign == IF t # "" /\ Ch(t, 1) \in {"+", "-"} THEN Ch(t, 1) ELSE ""
+      body == IF sign = "" THEN t ELSE Rest(t)
+      low == MapStr(body, LowerTab)
+      ei == Find(low, "e")
+      mant == IF ei = 0 THEN body ELSE SubSeq(body, 1, ei - 1)
+      ex == IF ei = 0 THEN "0" ELSE SubSeq(body, ei + 1, Len(body))
+      exSign == IF ex # "" /\ Ch(ex, 1) \in {"+", "-"} THEN Ch(ex, 1) ELSE ""
+      exDigits == IF exSign = "" THEN ex ELSE Rest(ex)
+      di == Find(mant, ".")
+      whole == IF di = 0 THEN mant ELSE SubSeq(mant, 1, di - 1)
+      frac == IF di = 0 THEN "" ELSE SubSeq(mant, di + 1, Len(mant))
+      fracDigits == Unscore(frac)
+      exValue == LStripChars(Unscore(exDigits), {"0"})
+  IN IF low \in {"inf", "infinity", "nan"} THEN Gap("float() of inf or nan")
+     ELSE IF whole \o frac = "" \/ ~FloatDigitsOk(whole) \/ ~FloatDigitsOk(frac) \/ Find(frac, ".") > 0 \/ ~IsDigitRun(exDigits)
+       THEN Err("ValueError", "could not convert string to float: " \o StrRepr(text))
+     ELSE IF Len(exValue) > 6
+       THEN IF LStripChars(Unscore(whole) \o fracDigits, {"0"}) = "" THEN FloatValue(sign, "", 0)
+            ELSE Gap("a float() of a str past TLC's integers")
+     ELSE FloatValue(sign, Unscore(whole) \o fracDigits,
+                     (IF exSign = "-" THEN -1 ELSE 1) * DigitsValue(exValue, 0) - Len(fracDigits))
+
 PyFloatOf(x) ==
   CASE IsNum(x) -> Norm(Num(x), 0)
     [] x.t = "float" -> x
-    [] x.t = "str" -> Gap("float() of a str")
+    [] x.t = "str" -> ParseFloat(x.v)
     [] OTHER -> Err("TypeError", "float() argument must be a string or a real number, not '" \o TypeName(x) \o "'")
 
 PyIntOf(x) ==

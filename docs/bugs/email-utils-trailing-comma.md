@@ -5,10 +5,25 @@ stars: 76868
 downloads: n/a (stdlib)
 verified: 2026-12-20
 fix: "+3 −1"
+category: correctness
+logo: python
+featured: true
 engine: python
 blocked: "tla-py can't translate the method .getaddresses (line 10)"
+issue: python/cpython#164086
 ---
 # email.utils.getaddresses drops an address when a strict header has a trailing comma.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164086](https://github.com/python/cpython/issues/164086) <span class="gh-muted">· open</span>
+
+<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+
+</div>
+
+<!-- status:end -->
 
 `getaddresses(["a@example.com,"])` returns `[("", "")]` in default strict mode, while the same input with `strict=False` returns `[("", "a@example.com")]`. RFC 5322's `obs-addr-list` permits a trailing comma after an address.
 

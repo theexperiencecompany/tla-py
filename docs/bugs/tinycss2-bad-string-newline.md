@@ -5,9 +5,12 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+8 −1"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the method .join (line 10)"
 found_by: idempotent
+issue: none
+issue_reason: skipped
 ---
 # tinycss2's bad-string placeholder gains a newline on every serialize/parse pass.
 

@@ -1,0 +1,132 @@
+{
+  "email-utils-subminute-offset": {
+    "issue": {
+      "number": 164085,
+      "state": "open",
+      "url": "https://github.com/python/cpython/issues/164085"
+    },
+    "prs": []
+  },
+  "email-utils-trailing-comma": {
+    "issue": {
+      "number": 164086,
+      "state": "open",
+      "url": "https://github.com/python/cpython/issues/164086"
+    },
+    "prs": []
+  },
+  "furl-empty-port": {
+    "issue": {
+      "number": 229,
+      "state": "open",
+      "url": "https://github.com/gruns/furl/issues/229"
+    },
+    "prs": [
+      {
+        "number": 231,
+        "state": "open",
+        "url": "https://github.com/gruns/furl/pull/231"
+      }
+    ]
+  },
+  "furl-invalid-host-chars": {
+    "issue": {
+      "number": 230,
+      "state": "open",
+      "url": "https://github.com/gruns/furl/issues/230"
+    },
+    "prs": [
+      {
+        "number": 232,
+        "state": "open",
+        "url": "https://github.com/gruns/furl/pull/232"
+      }
+    ]
+  },
+  "httpdate-locale": {
+    "issue": {
+      "number": 12,
+      "state": "open",
+      "url": "https://github.com/jamielinux/httpdate/issues/12"
+    },
+    "prs": [
+      {
+        "number": 13,
+        "state": "open",
+        "url": "https://github.com/jamielinux/httpdate/pull/13"
+      }
+    ]
+  },
+  "num2words-italian-scientific-float": {
+    "issue": {
+      "number": 731,
+      "state": "open",
+      "url": "https://github.com/savoirfairelinux/num2words/issues/731"
+    },
+    "prs": [
+      {
+        "number": 733,
+        "state": "open",
+        "url": "https://github.com/savoirfairelinux/num2words/pull/733"
+      }
+    ]
+  },
+  "num2words-ukrainian-scientific-float": {
+    "issue": {
+      "number": 732,
+      "state": "open",
+      "url": "https://github.com/savoirfairelinux/num2words/issues/732"
+    },
+    "prs": [
+      {
+        "number": 734,
+        "state": "open",
+        "url": "https://github.com/savoirfairelinux/num2words/pull/734"
+      }
+    ]
+  },
+  "pyotp-invalid-counter": {
+    "issue": {
+      "number": 220,
+      "state": "open",
+      "url": "https://github.com/pyauth/pyotp/issues/220"
+    },
+    "prs": [
+      {
+        "number": 221,
+        "state": "open",
+        "url": "https://github.com/pyauth/pyotp/pull/221"
+      }
+    ]
+  },
+  "requests-cidr-zero-mask": {
+    "issue": {
+      "number": 7665,
+      "state": "open",
+      "url": "https://github.com/psf/requests/issues/7665"
+    },
+    "prs": []
+  },
+  "robotparser-encoded-slash": {
+    "issue": {
+      "number": 164087,
+      "state": "open",
+      "url": "https://github.com/python/cpython/issues/164087"
+    },
+    "prs": []
+  },
+  "robotparser-url-fragment": {
+    "issue": {
+      "number": 164088,
+      "state": "open",
+      "url": "https://github.com/python/cpython/issues/164088"
+    },
+    "prs": [
+      {
+        "number": 164097,
+        "state": "open",
+        "url": "https://github.com/python/cpython/pull/164097"
+      }
+    ]
+  }
+}

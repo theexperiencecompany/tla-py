@@ -27,7 +27,7 @@ nav = [
 ]
 
 extra_css = ["stylesheets/extra.css"]
-# extra_javascript = ["javascripts/extra.js"]
+extra_javascript = ["javascripts/bugs.js"]
 
 [project.theme]
 # variant = "classic"

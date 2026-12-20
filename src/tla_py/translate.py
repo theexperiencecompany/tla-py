@@ -31,7 +31,7 @@ from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
-from tla_py.lambdas import CLOSURE, lambda_signature, lift_lambdas
+from tla_py.lambdas import CLOSURE, REFUSED, lambda_signature, lift_lambdas
 from tla_py.library import (
     ASCII_ALPHABET,
     CURRENT_ALPHABET,
@@ -1803,6 +1803,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 return read
             case ast.JoinedStr(values=parts):
                 return self._format_string(parts, function, env, renames, node.lineno)
+            case ast.Call(func=ast.Name(id=name), args=[ast.Constant(value=str() as reason)]) if name == REFUSED:
+                raise TranslationError(reason)
             case ast.Call(func=ast.Name(id=name), args=[ast.Constant(value=str() as lifted), *captured]) if (
                 name == CLOSURE
             ):

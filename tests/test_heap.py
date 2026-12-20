@@ -511,3 +511,23 @@ def test_a_lambda_over_a_name_bound_again_is_refused(name: str, tmp_path: Path):
     path.write_text(LATE_BINDING[name])
     with pytest.raises(TranslationError, match="only when nothing binds k again"):
         translate(load_model(path), **SETTINGS)
+
+
+def test_library_code_with_a_refused_lambda_stops_only_where_it_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression: a lambda tla-py refuses, in library code a model never runs, failed the whole translation."""
+    (tmp_path / "helper_late.py").write_text(
+        "def pick(n: int) -> int:\n    if n > 5:\n        k = 1\n        g = lambda: k\n        k = 2\n"
+        "        return g()\n"
+        "    return n + 1\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = tmp_path / "model.py"
+    path.write_text(
+        "from typing import Literal\n\nfrom helper_late import pick\n\nn = 0\n\n\ndef step(v: Literal[0, 1]) -> None:\n"
+        "    global n\n    n = pick(v)\n\n\ndef small() -> bool:\n    return n < 2\n"
+    )
+    model = load_model(path)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT

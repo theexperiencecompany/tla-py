@@ -512,7 +512,7 @@ class LibraryCalls:
         return (
             f"(IF IsExc(ReArgs({record}, {text})) THEN ReArgs({record}, {text}) "
             f"ELSE IF ~IsNum({count}) THEN NotInteger({count}) "
-            f"ELSE IF SearchFrom({record}, {text}.v, 1).t # \"match\" \\/ Num({count}) < 0 THEN {text} "
+            f'ELSE IF SearchFrom({record}, {text}.v, 1).t # "match" \\/ Num({count}) < 0 THEN {text} '
             f"ELSE SubJoin({operator}([{env} EXCEPT !.{replacement} = {evaluated[0]}], {text}.v, 1, {limit})))"
         )
 

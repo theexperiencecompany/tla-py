@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from tla_py.errors import TranslationError
 
 CLOSURE = "__tlapy_closure__"
+# What a lambda tla-py can't lift becomes: translating it raises its reason.
+REFUSED = "__tlapy_refused_lambda__"
 LAMBDA_PREFIX = "_tlapy_lambda"
 SIMPLE_STATEMENTS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr, ast.Return)
 
@@ -92,6 +94,17 @@ class _Lifter(ast.NodeTransformer):
         return node
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        try:
+            return self._lift(node)
+        except TranslationError as error:
+            # Refused where it is translated, not here: library code with such a lambda stops the check only
+            # when the statement holding it runs.
+            marker = ast.Call(
+                func=ast.Name(id=REFUSED, ctx=ast.Load()), args=[ast.Constant(value=str(error))], keywords=[]
+            )
+            return ast.fix_missing_locations(ast.copy_location(marker, node))
+
+    def _lift(self, node: ast.Lambda) -> ast.AST:
         arguments = node.args
         own = {arg.arg for arg in arguments.args}
         outer = set().union(*self.enclosing)

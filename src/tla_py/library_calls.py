@@ -657,14 +657,24 @@ class LibraryCalls:
 
         return self._strict(expressions, build)
 
-    def _dict(self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str]) -> str:
-        """dict(pairs) or dict(mapping), then dict(..., key=value) keywords in order."""
+    def _dict(
+        self, node: ast.Call, function: "_Function", env: str, renames: dict[str, str], *, raw: bool = False
+    ) -> str:
+        """dict(pairs) or dict(mapping), then dict(..., key=value) keywords in order.
+
+        raw: the copy holds the values themselves, as Python's shallow copy does: dict(table) shares its lists.
+        """
         if len(node.args) > 1 or any(isinstance(a, ast.Starred) for a in node.args):
             raise TranslationError(f"tla-py can't translate this call to dict (line {node.lineno})")
         if any(keyword.arg is None for keyword in node.keywords):
             raise TranslationError(f"tla-py can't translate dict(**...) (line {node.lineno})")
-        expressions = [self._value_or_iteration(argument, function, env, renames) for argument in node.args]
-        expressions += [self._expr(keyword.value, function, env, renames) for keyword in node.keywords]
+        expressions = [
+            self._iterated(argument, function, env, renames)
+            if raw
+            else self._value_or_iteration(argument, function, env, renames)
+            for argument in node.args
+        ]
+        expressions += [self._expr(keyword.value, function, env, renames, raw=raw) for keyword in node.keywords]
 
         def build(values: list[str]) -> str:
             result = f"DictFrom({values[0]})" if node.args else "PyDict(<<>>, <<>>)"

@@ -418,6 +418,23 @@ def items_short() -> bool:
 """
 
 
+DICT_COPY_SHARES = """
+from typing import Literal
+
+table: dict[str, list[int]] = {"a": []}
+
+
+def add(key: Literal["a"]) -> None:
+    copy = dict(table)
+    if len(copy[key]) < 2:
+        copy[key].append(1)
+
+
+def short() -> bool:
+    return len(table["a"]) < 2
+"""
+
+
 @pytest.mark.parametrize(
     ("source", "outcome"),
     [
@@ -443,6 +460,7 @@ def items_short() -> bool:
         (LAMBDA_VALUES, Outcome.INVARIANT),
         (LAMBDA_SHARES_CAPTURED_LIST, Outcome.INVARIANT),
         (GET_DEFAULT_SHARED, Outcome.INVARIANT),
+        (DICT_COPY_SHARES, Outcome.INVARIANT),
     ],
     ids=[
         "aliased-names",
@@ -467,6 +485,7 @@ def items_short() -> bool:
         "lambda-values",
         "lambda-shares-captured-list",
         "get-default-shared",
+        "dict-copy-shares",
     ],
 )
 def test_shared_containers_agree_with_python(source: str, outcome: Outcome, tmp_path: Path):

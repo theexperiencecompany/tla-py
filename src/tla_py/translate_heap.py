@@ -425,7 +425,8 @@ class HeapTranslation:
             def with_item(values: list[str]) -> str:
                 base, index = values
                 return self._with_value(
-                    f"GetItem({self._shallow(base, env)}, {index})",
+                    # d[k] += 1 reads d[k] as d[k] does: a dict subclass's __missing__ runs.
+                    self._missing_or(base, index, f"GetItem({self._shallow(base, env)}, {index})", function, env),
                     env,
                     lambda current: self._with_value(
                         right,

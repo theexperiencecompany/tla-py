@@ -53,6 +53,11 @@ HEAP_STATEMENTS = [
     "grid = [[]] * 2\nif len(grid[v]) < 3:\n    grid[v].append(n)",
     "push = lambda value: _push(view, value)\npush(v)",
     "pick = lambda key: table.get(key, items)\nfound = pick(k)\nif len(found) < 3:\n    found.append(n)",
+    "pt = pt._replace(x=v)",
+    "pt = Point(n, v)\nflag = pt.x == pt[1]",
+    "a0, b0 = pt\nn = (a0 + b0) % 3",
+    "if tally[k] < 2:\n    tally[k] = tally[k] + 1",
+    "if tally[k] < 2:\n    tally[k] += 1",
 ]
 
 ASYNC_HEAP_STATEMENTS = [
@@ -85,6 +90,7 @@ def generate_heap(seed: int, *, is_async: bool = False) -> str:
     rng = random.Random(seed)
     lines = [
         *(["import asyncio"] if is_async else []),
+        "from collections import namedtuple",
         "from typing import Literal",
         "",
         "Key = Literal['a', 'b']",
@@ -96,6 +102,16 @@ def generate_heap(seed: int, *, is_async: bool = False) -> str:
         f"grid = {rng.choice(['[[0], [1]]', '[items, [1]]', '[view, view]'])}",
         f"table = {rng.choice(['{}', '{"a": items}', '{"a": [0], "b": view}'])}",
         "seen = set()",
+        'Point = namedtuple("Point", "x y")',
+        "pt = Point(0, 0)",
+        "",
+        "",
+        "class Tally(dict):",
+        "    def __missing__(self, key: str) -> int:",
+        "        return 0",
+        "",
+        "",
+        "tally = Tally()",
         "",
         "",
         "def _push(target: list[int], value: int) -> None:",
@@ -137,7 +153,7 @@ def generate_heap(seed: int, *, is_async: bool = False) -> str:
         lines += [
             "",
             f"{'async ' if is_async else ''}def act{index}(k: Key, v: Literal[0, 1]) -> None:",
-            "    global n, flag, items, view, grid, table, seen",
+            "    global n, flag, items, view, grid, table, seen, pt, tally",
         ]
         for statement in rng.sample(statements, rng.randint(1, 4)):
             if is_async and rng.random() < 0.4:

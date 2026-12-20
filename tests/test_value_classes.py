@@ -95,6 +95,8 @@ def add(k: Literal["a", "b"]) -> None:
     global seen
     if counts[k] < 2:
         counts[k] = counts[k] + 1
+    if counts["b"] < 1:
+        counts["b"] += 1
     plain = counts.copy()
     found = isinstance(counts, Tally)
     seen = f"{type(plain).__name__} {counts.get('c')} {'c' in counts} {type(counts).__name__} {found}"

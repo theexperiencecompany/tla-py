@@ -158,6 +158,16 @@ def test_every_ascii_control_character_is_a_str_a_model_holds(tmp_path: Path):
     assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
 
 
+def test_ints_format_in_base_16_8_and_2(tmp_path: Path):
+    """Regression (urllib.parse.quote, robotparser's bug pages): the format spec '02X' stopped the translation."""
+    values = [0, 10, 255, -4097, True, "ab", None]
+    specs = ["x", "X", "02X", "o", ">6b", "08b", "+x", ",x", "_x"]
+    cases = [f"f'{{ {value!r} :{spec}}}'" for value in values for spec in specs]
+    outcomes = run(cases, tmp_path)
+    assert [outcome for outcome in outcomes if outcome.verdict not in ("agree", "gap")] == []
+    assert sum(outcome.verdict == "agree" for outcome in outcomes) >= len(cases) - len(values)
+
+
 def test_bytes_values_and_methods_agree_with_cpython(tmp_path: Path):
     """Regression: a bytes literal stopped the translation, so quote() and normpath() couldn't translate."""
     outcomes = run(BYTES_CASES, tmp_path)
@@ -337,3 +347,56 @@ def test_an_invariant_may_call_pattern_sub_with_a_function(tmp_path: Path):
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert find_differences(direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+
+
+STARRED_CALLS = """
+from typing import Literal
+
+
+class Error:
+    def __init__(self, line: int, kind: str, message: str = "") -> None:
+        self.line = line
+        self.kind = kind
+        self.message = message
+
+
+def _total(first: int, *rest: int) -> int:
+    return first + sum(rest)
+
+
+def _pair(a: int, b: int = 5) -> int:
+    return a * 10 + b
+
+
+seen = 0
+kind = ""
+
+
+def go(n: Literal[1, 2, 3]) -> None:
+    global seen, kind
+    parts = (n, 2, 3)[:n]
+    seen = _total(*parts) + _pair(*parts[:2])
+    kind = Error(n, *("eof", "message")[: n - 1]).kind if n > 1 else ""
+
+
+def small() -> bool:
+    return seen < 40
+"""
+
+
+def test_a_starred_argument_fills_the_parameters_left_as_the_call_runs(tmp_path: Path):
+    """Regression (tinycss2's tokenizer): ParseError(line, column, *error) stopped the translation."""
+    source = tmp_path / "starred.py"
+    source.write_text(STARRED_CALLS)
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+    source.write_text(STARRED_CALLS.replace("_pair(*parts[:2])", "_pair(*parts)").replace("seen < 40", "True"))
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc2").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is tlc.outcome is Outcome.EXCEPTION
+    assert "TypeError" in tlc.message

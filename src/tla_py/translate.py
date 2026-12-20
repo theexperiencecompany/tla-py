@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 
 from tla_py import generators
-from tla_py.binding import Binding, BindingError, bind, parameter_names
+from tla_py.binding import Binding, BindingError, Slot, bind, parameter_names
 from tla_py.callables import CallKind, NotAFunctionError, is_docstring, resolve
 from tla_py.domains import list_values
 from tla_py.effects import find_effects
@@ -1355,8 +1355,19 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         except BindingError as error:
             raise TranslationError(str(error)) from error
         # An argument is passed as it is: the callee's parameter holds the caller's list, not a copy.
-        expressions = [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
-        return expressions, self._assembler(binding)
+        return self._argument_values(binding, function, env, renames), self._assembler(binding)
+
+    def _argument_values(self, binding: Binding, function: _Function, env: str, renames: dict[str, str]) -> list[str]:
+        """The call's argument values in evaluation order; *x's value is its items, checked against the call."""
+        values = []
+        for index, argument in enumerate(binding.arguments):
+            if binding.star is not None and index == binding.star[0] and isinstance(argument, ast.Starred):
+                _index, least, most = binding.star
+                items = self._expr(argument.value, function, env, renames, raw=True)
+                values.append(f"StarArgs({env}.{HEAP_FIELD}, {items}, {least}, {-1 if most is None else most})")
+            else:
+                values.append(self._expr(argument, function, env, renames, raw=True))
+        return values
 
     def _assembler(self, binding: Binding) -> Callable[[list[str]], list[str]]:
         """Turn argument values, in evaluation order, into one value per parameter."""
@@ -1365,7 +1376,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             filled = []
             for slot in binding.slots:
                 given = [values[index] for index in slot.arguments]
-                if slot.kind is inspect.Parameter.VAR_POSITIONAL:
+                if slot.star_item is not None:
+                    filled.append(_starred_slot(slot, given))
+                elif slot.kind is inspect.Parameter.VAR_POSITIONAL:
                     filled.append(f"PyTuple(<<{', '.join(given)}>>)")
                 elif slot.kind is inspect.Parameter.VAR_KEYWORD:
                     keys = ", ".join(to_tla(key) for key in slot.keys)
@@ -2170,7 +2183,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         fields = ", ".join(map(string_literal, cls._fields))  # type: ignore[attr-defined]
         named = f"{string_literal(cls.__name__)}, {string_literal(class_key(cls))}, <<{fields}>>"
         return self._strict(
-            [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments],
+            self._argument_values(binding, function, env, renames),
             lambda values: f"PyNamedTuple({named}, <<{', '.join(assemble(values))}>>)",
         )
 
@@ -2512,3 +2525,13 @@ def _identity_test(right: ast.expr, right_name: str, left: ast.expr, left_name: 
         if isinstance(constant, ast.Constant) and isinstance(constant.value, bool):
             return f'{other}.t = "bool" /\\ {other}.v = {"TRUE" if constant.value else "FALSE"}'
     raise TranslationError("tla-py translates `is` only against None, True or False")
+
+
+def _starred_slot(slot: Slot, given: list[str]) -> str:
+    """A parameter *x fills: its item, or its default when *x ran out; for *args, the items left."""
+    *explicit, items = given
+    if slot.kind is inspect.Parameter.VAR_POSITIONAL:
+        return f"PyTuple(<<{', '.join(explicit)}>> \\o SubSeq({items}.v, {slot.star_item}, Len({items}.v)))"
+    if slot.default is inspect.Parameter.empty:
+        return f"{items}.v[{slot.star_item}]"
+    return f"(IF {slot.star_item} <= Len({items}.v) THEN {items}.v[{slot.star_item}] ELSE {to_tla(slot.default)})"

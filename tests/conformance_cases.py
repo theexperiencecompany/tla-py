@@ -81,7 +81,29 @@ def _slice(start: object, end: object, step: object) -> str:
 def _format_cases() -> list[str]:
     cases = []
     values = [0, 7, -1234, 1234567, True, False, "ab", "", None, [1, "a"], ("x",), {"k": "v"}, {"s"}, set()]
-    specs = ["", ">5", "<4", "^6", "*^7", "05", "+", " ", ",", "_", "=+8", "d", "s", "-<3", "010,"]
+    specs = [
+        "",
+        ">5",
+        "<4",
+        "^6",
+        "*^7",
+        "05",
+        "+",
+        " ",
+        ",",
+        "_",
+        "=+8",
+        "d",
+        "s",
+        "-<3",
+        "010,",
+        "x",
+        "X",
+        "02X",
+        "o",
+        ">6b",
+        ",x",
+    ]
     for value, spec in itertools.product(values, specs):
         cases.append(f"f'{{ {value!r} :{spec}}}'")
         cases.append(f"'<{{:{spec}}}>'.format({value!r})")

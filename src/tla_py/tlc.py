@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tla_py import tlc_cache
 from tla_py.fingerprint import fingerprint
 from tla_py.liveness import Tracker
 from tla_py.loop import CheckedLoop
@@ -17,7 +18,7 @@ from tla_py.objects import HEAP_FIELD, Decoder
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
 from tla_py.tla_values import TlaValueError, read_state
 from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
-from tla_py.tlc_run import PASSED_LINE, TlcLaunchError, find_java, search
+from tla_py.tlc_run import JVM_OPTIONS, PASSED_LINE, SEARCH_OPTIONS, TlcLaunchError, find_java, search
 from tla_py.translate import BOUND_INVARIANT, LAST, STATE, Spec
 from tla_py.verdict import INITIAL_LABEL, Lasso, Outcome, Result, Step, is_user_throw
 
@@ -45,7 +46,7 @@ class TranslationGapError(Exception):
 class TlcRun:
     result: Result
     output: str
-    # Seconds TLC spent in each phase: startup (JVM), parse, init, search.
+    # Seconds TLC spent in each phase: startup (JVM), parse, init, search; empty when TLC's output was cached.
     phases: dict[str, float] = field(default_factory=dict)
 
 
@@ -58,21 +59,30 @@ def run_tlc(
     max_tasks: int = 2,
     settings: ModelTlcSettings = DEFAULT_TLC_SETTINGS,
 ) -> TlcRun:
-    """Write the spec next to the runtime modules it extends, run TLC on it and parse the result."""
+    """Write the spec next to the runtime modules it extends, run TLC on it and parse the result.
+
+    A search TLC already ran on the same files with the same options is read from tlc_cache instead.
+    """
     directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
     directory.mkdir(parents=True, exist_ok=True)
-    for name, text in spec.modules.items():
-        (directory / f"{name}.tla").write_text(text, encoding="utf-8")
-    (directory / f"{spec.name}.tla").write_text(spec.module, encoding="utf-8")
-    (directory / f"{spec.name}.cfg").write_text(spec.config, encoding="utf-8")
-    try:
-        java = find_java()
-    except TlcLaunchError as error:
-        raise TlcError(str(error)) from error
+    files = {f"{name}.tla": text for name, text in spec.modules.items()}
+    files[f"{spec.name}.tla"] = spec.module
+    files[f"{spec.name}.cfg"] = spec.config
+    for name, text in files.items():
+        (directory / name).write_text(text, encoding="utf-8")
     if spec.has_liveness:
         # Temporal properties are checked once, on the whole state graph, as the Python search checks them.
         settings = dataclasses.replace(settings, arguments=(*settings.arguments, "-lncheck", "final"))
-    output, phases = search(java, directory, settings)
+    run_key = None
+    try:
+        java = find_java()
+        # A simulation samples at random, and a single run's options write files TLC must write again.
+        if tlc_cache.is_enabled() and not settings.is_single_run:
+            run_key = tlc_cache.key(java, files, (*JVM_OPTIONS, *SEARCH_OPTIONS, *settings.arguments))
+    except TlcLaunchError as error:
+        raise TlcError(str(error)) from error
+    cached = tlc_cache.load(run_key) if run_key else None
+    output, phases = (cached, {}) if cached is not None else search(java, directory, settings)
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
@@ -84,6 +94,8 @@ def run_tlc(
         is_simulation=settings.is_simulation,
         decoder=spec.decoder,
     )
+    if run_key and cached is None:
+        tlc_cache.store(run_key, output)
     return TlcRun(result, output, phases)
 
 

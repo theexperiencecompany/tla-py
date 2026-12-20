@@ -56,7 +56,10 @@ def to_tla(value: object, refer: Callable[[object], str | None] | None = None, *
         return f"PyDict(<<{keys}>>, <<{items}>>)"
     if isinstance(value, set | frozenset):
         kind = "PySet" if isinstance(value, set) else "PyFrozenSet"
-        return f"{kind}({{{', '.join(to_tla(item, refer) for item in value)}}})"
+        # Encoded in iteration order, so refer meets objects as it always has; written sorted, so the module's
+        # text doesn't follow string hashing, which changes from one process to the next.
+        items = sorted(to_tla(item, refer) for item in value)
+        return f"{kind}({{{', '.join(items)}}})"
     if isinstance(value, enum.Enum):
         return enum_literal(value)
     if value is DATACLASS_FACTORY:

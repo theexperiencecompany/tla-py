@@ -364,6 +364,8 @@ Options: `--strict-throws` (fail on errors the model raises itself), `--check-de
 
 TLC runs with one worker, which searches breadth-first, so a trace it prints is a shortest one. A model that takes more than two seconds also gets a second TLC with a worker per idle core (up to 8; set `TLA_PY_WORKERS` to choose the count, `1` to turn it off): its pass ends the run sooner, and anything else is left to the single worker, so the verdict, state count and trace are the same either way.
 
+TLC's output is kept in tla-py's cache (`~/.cache/tla-py/tlc-results`), keyed by a hash of the generated modules, the TLC and JVM options, the TLC jar and the Java runtime, so checking an unchanged model again skips TLC; its trace is still replayed on the real Python. Set `TLA_PY_TLC_CACHE=0` to always run TLC.
+
 Exit codes: 0 pass, 1 bad command line, 2 state bound reached, 3 can't translate, 4 the translation disagrees with Python, 5 TLC couldn't run (no Java), 11 deadlock, 12 invariant, check or `@tla.always` rule failed, 13 temporal property violated. A TLA+ spec exits with TLC's own codes (10 assumption, 13 liveness, 14 assert, 150 parse error, 151 config error, ...).
 
 ## Not supported yet

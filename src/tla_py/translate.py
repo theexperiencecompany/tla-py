@@ -919,12 +919,13 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             self._definition(node.name, as_callee=False)
         params = parameter_names(node)
         declared_global = {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
+        bound_by_comprehensions = _comprehension_targets(node)
         assigned = {
             sub.id
             for sub in ast.walk(node)
             if isinstance(sub, ast.Name)
             and isinstance(sub.ctx, ast.Store | ast.Del)
-            and not _in_comprehension(node, sub)
+            and id(sub) not in bound_by_comprehensions
         }
         handler_names = {sub.name for sub in ast.walk(node) if isinstance(sub, ast.ExceptHandler) and sub.name}
         function = _Function(
@@ -2321,13 +2322,15 @@ def _is_bare_guard(node: ast.If) -> bool:
     )
 
 
-def _in_comprehension(function: ast.FunctionDef, name: ast.Name) -> bool:
-    for sub in ast.walk(function):
-        if isinstance(sub, ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp):
-            for generator in sub.generators:
-                if any(node is name for node in ast.walk(generator.target)):
-                    return True
-    return False
+def _comprehension_targets(function: ast.FunctionDef) -> set[int]:
+    """The ids of the nodes a comprehension in function binds: its own scope's names, not the function's."""
+    return {
+        id(node)
+        for sub in ast.walk(function)
+        if isinstance(sub, ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp)
+        for generator in sub.generators
+        for node in ast.walk(generator.target)
+    }
 
 
 def _target_names(target: ast.expr, line: int) -> list[str]:

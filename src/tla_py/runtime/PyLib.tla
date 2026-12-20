@@ -864,11 +864,18 @@ SearchFrom(p, s, i) ==
   ELSE LET m == MatchAt(p, s, i, p.nodes) IN IF m.t = "match" THEN m ELSE SearchFrom(p, s, i + 1)
 
 ReArgs(p, x) == IF x.t # "str" THEN Err("TypeError", "expected string or bytes-like object, got '" \o TypeName(x) \o "'") ELSE PyNone
-ReSearch(p, x, how) ==
+(* A Python index pos or endpos into a string of length n, clamped as Pattern.search clamps it. *)
+Clamp(x, n) == IF Num(x) < 0 THEN 0 ELSE IF Num(x) > n THEN n ELSE Num(x)
+(* Pattern.search/match/fullmatch from pos, the string read as if endpos long (None: its own length). *)
+ReSearch(p, x, how, pos, endpos) ==
   IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)
-  ELSE CASE how = "search" -> SearchFrom(p, x.v, 1)
-         [] how = "match" -> MatchAt(p, x.v, 1, p.nodes)
-         [] OTHER -> MatchAt(p, x.v, 1, p.nodes \o <<[op |-> "at", kind |-> "eos"]>>)
+  ELSE IF ~IsNum(pos) \/ ~(IsNum(endpos) \/ endpos.t = "none")
+    THEN Err("TypeError", "'" \o TypeName(IF IsNum(pos) THEN endpos ELSE pos) \o "' object cannot be interpreted as an integer")
+  ELSE LET s == IF endpos.t = "none" THEN x.v ELSE SubSeq(x.v, 1, Clamp(endpos, Len(x.v)))
+           i == Clamp(pos, Len(s)) + 1
+       IN CASE how = "search" -> SearchFrom(p, s, i)
+            [] how = "match" -> MatchAt(p, s, i, p.nodes)
+            [] OTHER -> MatchAt(p, s, i, p.nodes \o <<[op |-> "at", kind |-> "eos"]>>)
 
 (* The text of group g of a match, or None when it took no part. *)
 GroupText(m, g) ==

@@ -500,7 +500,7 @@ class LibraryCalls:
             f"{operator}(e, s, i, n) ==\n"
             f"  LET m == IF n = 0 THEN PyNone ELSE SearchFrom({record}, s, i) IN\n"
             '  IF m.t # "match" THEN PyTuple(IF i <= Len(s) THEN <<PyStr(SubSeq(s, i, Len(s)))>> ELSE <<>>)\n'
-            f"  ELSE LET se == [e EXCEPT !.{match} = m] r == {returned} IN\n"
+            f"  ELSE LET se == [{match} |-> m] @@ e r == {returned} IN\n"
             "       IF IsExc(r) THEN r\n"
             f"       ELSE LET rest == {operator}(e, s, m.e, n - 1) IN\n"
             "            IF IsExc(rest) THEN rest\n"
@@ -513,7 +513,8 @@ class LibraryCalls:
             f"(IF IsExc(ReArgs({record}, {text})) THEN ReArgs({record}, {text}) "
             f"ELSE IF ~IsNum({count}) THEN NotInteger({count}) "
             f'ELSE IF SearchFrom({record}, {text}.v, 1).t # "match" \\/ Num({count}) < 0 THEN {text} '
-            f"ELSE SubJoin({operator}([{env} EXCEPT !.{replacement} = {evaluated[0]}], {text}.v, 1, {limit})))"
+            # @@, not EXCEPT: an invariant's env is the state record, which has no such fields.
+            f"ELSE SubJoin({operator}([{replacement} |-> {evaluated[0]}] @@ {env}, {text}.v, 1, {limit})))"
         )
 
     def _regex_call(

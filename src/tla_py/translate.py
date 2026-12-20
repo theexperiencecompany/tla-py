@@ -849,7 +849,13 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 return None
             if isinstance(sub, ast.Name) and sub.id in function.locals:
                 return None
-        return self._expr(value, function, STATE, {})
+        built = (len(self.definitions), len(self.recursive), len(function.code))
+        returned = self._expr(value, function, STATE, {})
+        if (len(self.definitions), len(self.recursive), len(function.code)) != built:
+            # It needs operators of its own (pattern.sub(f, ...)), which are already written out: use F_.
+            del self.definitions[built[0] :], self.recursive[built[1] :], function.code[built[2] :]
+            return None
+        return returned
 
     def _state_args(self) -> list[str]:
         return [STATE]

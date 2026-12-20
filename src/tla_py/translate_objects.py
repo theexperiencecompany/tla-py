@@ -408,7 +408,7 @@ class ObjectTranslation:
                 for argument in [*call.args, *(k.value for k in call.keywords)]
             ]
         binding, _assemble = self._method_arguments(call, translatable[0])
-        return [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
+        return self._argument_values(binding, function, env, renames)
 
     def _method_effect(
         self: "_Translator",
@@ -514,7 +514,7 @@ class ObjectTranslation:
         except BindingError as error:
             raise TranslationError(str(error)) from error
         assemble = self._assembler(binding)
-        arguments = [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
+        arguments = self._argument_values(binding, function, env, renames)
 
         def run(values: list[str]) -> str:
             made = self._fresh("n")

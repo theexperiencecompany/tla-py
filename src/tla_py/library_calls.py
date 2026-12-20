@@ -47,10 +47,10 @@ if TYPE_CHECKING:
 ITERATORS = {builtins.enumerate, builtins.zip, builtins.reversed}
 # Builtins that consume their iterable argument whole, so an iterator made in place is never seen twice.
 CONSUMERS = {"list", "tuple", "set", "frozenset", "sorted", "sum", "min", "max", "any", "all", "dict"}
-# Python's standard format spec; tla-py translates the parts an int or a str uses, without a precision.
+# Python's standard format spec: the parts an int (in base 10, 16, 8 or 2), a str or a fixed float uses.
 FORMAT_SPEC = re.compile(
     r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[-+ ])?(?P<zero>0)?(?P<width>\d+)?(?P<grouping>[,_])?"
-    r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%]?)"
+    r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%xXob]?)"
 )
 IDENTITY = "LAMBDA x: x"
 # Pattern methods that look for one match, from pos to endpos.

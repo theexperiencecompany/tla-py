@@ -268,7 +268,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 
 - [x] Library and built-in method calls (`str` and `list` methods, logging, `math`, `datetime`)
 - [x] Lists, dicts and sets shared between names, objects and calls, changed in place (a model with async actions still copies them)
-- [x] Slices, string indexing and ordering, iterating sets, floats
+- [x] Slices, string indexing and ordering, iterating sets, floats, and `float()` of a string read exactly as CPython reads it
 - [x] `await` inside `finally`, `super()`
 - [ ] `async for` in translated code (real-code models run it today)
 

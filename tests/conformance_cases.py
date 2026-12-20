@@ -214,6 +214,16 @@ for a in FLOATS:
         CASES += [f"{a} {op} {b}" for op in ("+", "-", "*", "/", "//", "%", "<", "==", ">=")]
         CASES += [f"{b} {op} {a}" for op in ("/", "//", "%", "-")]
 CASES += ["1 / 3", "7 / 2", "1 / 0", "1.0 / 0", "0.0 / -1", "0 * -1.5", "float('1.5')", "float([])", "float()"]
+# float() of a str: CPython's grammar and its error, exactly; what a float only rounds to is a gap.
+FLOAT_TEXTS = ["'1.5'", "' -2.25\\n'", "'+.5'", "'5.'", "'1e3'", "'1E+2'", "'2.5e-1'", "'1_0.2_5'", "'1e0_1'"]
+FLOAT_TEXTS += ["'00.125'", "'0e-999'", "'1000000000e-9'", "'.0'", "'0'", "'7'", "'-0.0625'", "'\\t3\\x0c'"]
+FLOAT_TEXT_ERRORS = ["''", "' '", "'.'", "'e5'", "'1e'", "'1e+'", "'.e1'", "'1_e1'", "'1_.5'", "'1._5'", "'_1'"]
+FLOAT_TEXT_ERRORS += ["'1__0'", "'1.2.3'", "'0x10'", "'1e1.5'", "'--1'", "'+-1'", "'\\x1c5'", "'5 5'", "'in f'"]
+FLOAT_TEXT_ERRORS += ["'\\ufffd'"]
+FLOAT_TEXT_CASES = [f"float({t})" for t in FLOAT_TEXTS + FLOAT_TEXT_ERRORS] + ["float('2.5') + 1", "int(float('1e2'))"]
+FLOAT_TEXT_GAPS = [f"float({t})" for t in ("'0.1'", "'inf'", "'-Infinity'", "'nan'", "'-0'", "'1e10'", "'1e400'")]
+FLOAT_TEXT_GAPS += [f"float({t})" for t in ("'1234567890'", "'1e-999'", "'3e-13'")]
+CASES += FLOAT_TEXT_CASES + FLOAT_TEXT_GAPS
 CASES += ["f'{1/3:.2f}'", "f'{5:.2f}'", "f'{5:.1}'", "f'{2.5:e}'", "f'{0.1:.2f}'", "round(2.5)", "round(-0.5)"]
 CASES += [f"{a} ** {b}" for a in ("2", "-3", "0", "0.5", "-1.5", "True") for b in ("0", "3", "-2", "0.5", "False")]
 

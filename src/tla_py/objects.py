@@ -482,8 +482,8 @@ class Decoder:
         for entry in heap:
             if entry["cls"] == CONTAINER:  # type: ignore[index]
                 kind = entry["v"]["t"]  # type: ignore[index]
-                # An iterator is built once every container it may walk exists.
-                if kind == "iter":
+                # An iterator is built once every container it may walk exists; a generator is a task's, not state.
+                if kind in ("iter", "agen"):
                     built.append(None)
                 elif "cls" in entry["v"]:  # type: ignore[operator]
                     built.append(dict.__new__(load_class(entry["v"]["cls"])))  # type: ignore[index, arg-type]
@@ -502,7 +502,7 @@ class Decoder:
             if entry["cls"] == CONTAINER and entry["v"]["t"] == "iter":  # type: ignore[index]
                 built[index] = _iterator(entry["v"], lambda value: decode(value, resolve))  # type: ignore[index]
         for instance, entry in zip(built, heap, strict=True):
-            if entry["cls"] == CONTAINER and entry["v"]["t"] == "iter":  # type: ignore[index]
+            if entry["cls"] == CONTAINER and entry["v"]["t"] in ("iter", "agen"):  # type: ignore[index]
                 continue
             if entry["cls"] == CONTAINER:  # type: ignore[index]
                 # Filled in place, so every value that refers to the container holds this one object.
@@ -567,6 +567,7 @@ def _walk_operators() -> list[str]:
         "         IF \\E i \\in 1..Len(seen) : seen[i] = v.id THEN seen ELSE Visit(h, h[v.id].v, Append(seen, v.id))",
         "    [] v.t \\in SeqKinds -> VisitSeq(h, v.v, seen)",
         '    [] v.t = "iter" -> VisitSeq(h, <<v.s>> \\o v.v, seen)',
+        '    [] v.t = "agen" -> VisitSeq(h, v.v, seen)',
         '    [] v.t = "bound" -> Visit(h, v.r, seen)',
         '    [] v.t = "dict" -> VisitSeq(h, [i \\in 1..(2 * Len(v.k)) |->',
         "                          IF i % 2 = 1 THEN v.k[(i + 1) \\div 2] ELSE v.v[i \\div 2]], seen)",
@@ -587,6 +588,7 @@ def _walk_operators() -> list[str]:
         '  CASE v.t \\in {"ref", "cref"} -> [v EXCEPT !.id = HeapPosition(seen, @)]',
         "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
         '    [] v.t = "iter" -> [v EXCEPT !.s = Renumber(@, seen), !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]',
+        '    [] v.t = "agen" -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]',
         '    [] v.t = "bound" -> [v EXCEPT !.r = Renumber(@, seen)]',
         '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Renumber(@[i], seen)],',
         "                               !.v = [i \\in 1..Len(@) |-> Renumber(@[i], seen)]]",
@@ -601,6 +603,7 @@ def _walk_operators() -> list[str]:
         '  CASE v.t \\in {"ref", "cref"} -> [v EXCEPT !.id = @ + k]',
         "    [] v.t \\in SeqKinds -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",
         '    [] v.t = "iter" -> [v EXCEPT !.s = Shift(@, k), !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]',
+        '    [] v.t = "agen" -> [v EXCEPT !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]',
         '    [] v.t = "bound" -> [v EXCEPT !.r = Shift(@, k)]',
         '    [] v.t = "dict" -> [v EXCEPT !.k = [i \\in 1..Len(@) |-> Shift(@[i], k)],',
         "                               !.v = [i \\in 1..Len(@) |-> Shift(@[i], k)]]",

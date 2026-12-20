@@ -16,6 +16,7 @@ import itertools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from tla_py.generators import is_async_generator, own_nodes
 from tla_py.objects import HEAP_FIELD
 
 if TYPE_CHECKING:
@@ -25,6 +26,8 @@ TEMP_PREFIX = "__tla_t"
 # The hidden field that holds a finally block's pending way out: a record, not a value.
 PENDING = "h_pf"
 CONTROLS = ("raise", "return", "break", "continue")
+# The hidden field of an async generator's frame that refers to the generator object holding it.
+AGEN_SELF = "h_self"
 
 
 class LoweringError(Exception):
@@ -78,11 +81,18 @@ class Lowered:
     waits: dict[str, str] = field(default_factory=dict)
     # Each async function's labels: a suspended frame's pc says whose locals it holds.
     function_labels: dict[str, list[str]] = field(default_factory=dict)
+    # The async functions that are async generators.
+    generators: list[str] = field(default_factory=list)
 
 
 def has_await(node: ast.AST) -> bool:
     """True when a statement or expression awaits or enters an async block anywhere inside it."""
     return any(isinstance(sub, ast.Await | ast.AsyncWith | ast.AsyncFor) for sub in ast.walk(node))
+
+
+def suspends(node: ast.AST) -> bool:
+    """True when a statement awaits, or yields from the async generator it is in: a point where the frame stops."""
+    return has_await(node) or any(isinstance(sub, ast.Yield) for sub in ast.walk(node))
 
 
 class AsyncLowering:
@@ -106,6 +116,10 @@ class AsyncLowering:
 
     def lower(self, function: "_Function") -> None:
         self.function = function
+        if is_async_generator(function.node):
+            self._refuse_yields_outside_statements(function.node)
+            function.extra_fields.append(AGEN_SELF)
+            self.out.generators.append(function.name)
         end = self._reserve("end")
         self._emit(end, [], (), ("end",))
         first = self._sequence(function.node.body, (), end)
@@ -131,6 +145,20 @@ class AsyncLowering:
         self.current.locals.add(name)
         return name
 
+    @property
+    def is_generator(self) -> bool:
+        return self.current.name in self.out.generators
+
+    def _refuse_yields_outside_statements(self, node: ast.AsyncFunctionDef) -> None:
+        statements = {id(sub.value) for sub in own_nodes(node) if isinstance(sub, ast.Expr)}
+        for sub in own_nodes(node):
+            if isinstance(sub, ast.Yield) and id(sub) not in statements:
+                raise self._error("tla-py translates yield in an async generator only as a statement, `yield x`", sub)
+            if isinstance(sub, ast.Try) and any(
+                isinstance(inner, ast.Yield) for final in sub.finalbody for inner in ast.walk(final)
+            ):
+                raise self._error("tla-py doesn't translate yield inside a finally block", sub)
+
     def _error(self, message: str, node: ast.AST) -> LoweringError:
         return LoweringError(f"{message} in {self.current.name} (line {getattr(node, 'lineno', '?')})")
 
@@ -140,7 +168,7 @@ class AsyncLowering:
         label = after
         plain: list[ast.stmt] = []
         for statement in reversed(statements):
-            if not has_await(statement):
+            if not suspends(statement):
                 plain.insert(0, statement)
                 continue
             if plain:
@@ -169,7 +197,15 @@ class AsyncLowering:
             case ast.Try():
                 return self._try(statement, context, after)
             case ast.AsyncFor():
-                raise self._error("tla-py can't translate async for", statement)
+                return self._async_for(statement, context, after)
+            case ast.Expr(value=ast.Yield(value=value)):
+                if value is not None and has_await(value):
+                    raise self._error(
+                        "tla-py can't translate an await inside yield; await into a variable first", statement
+                    )
+                label = self._reserve("y")
+                self._emit(label, [], context, ("yield", value, after))
+                return label
             case ast.Assign() | ast.AnnAssign() | ast.AugAssign() | ast.Expr() | ast.Return() | ast.Assert():
                 return self._simple(statement, context, after)
             case ast.Raise():
@@ -306,6 +342,30 @@ class AsyncLowering:
             body_context = (_TryExcept(dispatch), *outer)
         orelse = self._sequence(statement.orelse, outer, normal)
         return self._sequence(statement.body, body_context, orelse)
+
+    def _async_for(self, statement: ast.AsyncFor, context: Context, after: str) -> str:
+        """async for over a call to one of the module's async generators, which makes the generator object."""
+        call = statement.iter
+        generator = call.func.id if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) else None
+        if generator is None or not is_async_generator(self.t.function_nodes.get(generator)):
+            raise self._error(
+                "tla-py translates async for only over a call to the module's own async generator", statement
+            )
+        if has_await(call):
+            raise self._error("tla-py can't translate an await in the call an async for walks", statement)
+        self.t._require(generator)
+        iterator = self._hidden("ag")
+        item = self._hidden("ai")
+        head = self._reserve("af")
+        loop: Context = (_Loop(after, head, iterator), *context)
+        body = self._sequence(statement.body, loop, head)
+        orelse = self._sequence(statement.orelse, context, after)
+        got = self._reserve("ag")
+        self._emit(got, [], loop, ("agot", iterator, item, statement.target, body, orelse))
+        self._emit(head, [], loop, ("anext", generator, iterator, item, got))
+        start = self._reserve("ai")
+        self._emit(start, [], context, ("agen", generator, call, iterator, head))
+        return start
 
     def _async_with(self, statement: ast.AsyncWith, context: Context, after: str) -> str:
         if len(statement.items) != 1:
@@ -445,6 +505,50 @@ class AsyncLowering:
                     lambda _test: f'Yield("{resume}", [{env} EXCEPT !.{into} = {values[1]}])',
                 ),
             )
+        if kind == "yield":
+            _kind, value, after = terminator
+            item = "PyNone" if value is None else self.t._expr(value, function, env, {}, raw=True)
+            stored = self.t._fresh("a")
+            return self._value(
+                item,
+                env,
+                context,
+                lambda found: (
+                    f"LET {stored} == Alloc({env}.{HEAP_FIELD}, {found}) IN "
+                    f'AgenYield_{function.name}("{after}", [{env} EXCEPT !.{HEAP_FIELD} = {stored}.h], {stored}.v)'
+                ),
+            )
+        if kind == "agen":
+            _kind, generator, call, iterator, head = terminator
+            arguments, assemble = self.t._call_arguments(call, generator, function, env, {}, allow_async=True)
+
+            def made(values: list[str]) -> str:
+                filled = assemble(values)
+                stored = self.t._fresh("al")
+                parameters = [f"{stored}.v[{index}]" for index in range(1, len(filled) + 1)]
+                frame = f"Env_{generator}({', '.join([f'[{env} EXCEPT !.{HEAP_FIELD} = {stored}.h]', *parameters])})"
+                return (
+                    f"LET {stored} == AllocSeq({env}.{HEAP_FIELD}, <<{', '.join(filled)}>>) IN "
+                    f'LET a == AgenNew({stored}.h, "{generator}", "{entry_label(generator)}", '
+                    f"AgenPack_{generator}({frame})) IN "
+                    f'Jump("{head}", [{env} EXCEPT !.{HEAP_FIELD} = a.h, !.{iterator} = a.v])'
+                )
+
+            return self._values(arguments, env, context, made)
+        if kind == "anext":
+            _kind, generator, iterator, item, got = terminator
+            return f'AgenNext_{generator}("{got}", "{item}", {env}, {env}.{iterator})'
+        if kind == "agot":
+            _kind, iterator, item, target, body, orelse = terminator
+            bound = self.t._fresh("b")
+            assign = self.t._assign_in(target, f"{env}.{item}", function, env, {})
+            return (
+                f'IF {env}.{HEAP_FIELD}[{env}.{iterator}.id].v.st = "done" '
+                f'THEN Jump("{orelse}", {_clear(env, (iterator, item))}) '
+                f"ELSE LET {bound} == {assign} IN "
+                f'IF {bound}.ctl # "normal" THEN {self.route(context, "raise", bound)} '
+                f'ELSE Jump("{body}", {_clear(bound, (item,))})'
+            )
         if kind == "acquire":
             _kind, lock, body, wait = terminator
             return f'AcquireOut("{body}", "{wait}", "{lock}", {env})'
@@ -532,7 +636,7 @@ class AsyncLowering:
                         f'(LET {name} == ReleaseLock({env}, "{lock}") IN IF {name}.ctl = "raise" '
                         f"THEN {self.route(rest, 'raise', name)} ELSE {self.route(rest, control, name)})"
                     )
-        return f"Exit({env})"
+        return f"AgenEnd_{self.current.name}({env})" if self.is_generator else f"Exit({env})"
 
 
 def _is_dict_view(node: ast.expr) -> bool:

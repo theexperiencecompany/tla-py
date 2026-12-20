@@ -243,7 +243,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Deadlock checking (`--check-deadlock`)
 - [x] Say which functions can't be checked and why (`--explain`)
 - [x] Classes and objects, data models (Pydantic, dataclasses, attrs) and decorated functions as checked code ([#7](https://github.com/theexperiencecompany/tla-py/pull/7))
-- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source; subclasses of `dict` and `tuple` (namedtuples), generators, strings beyond ASCII, and C code with no pure-Python version don't yet
+- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source; subclasses of `dict` and `tuple` (namedtuples), iterators kept between calls (`iter()`, `next()`), functions and bound methods as values, and C code with no pure-Python version don't yet
 
 **Properties**
 
@@ -332,9 +332,11 @@ A set of objects, a class with its own `__getattr__`, `__setattr__` or `__delatt
 A function or class the model imports from the standard library or site-packages is translated from its own source, with the same rules as the model's code, and so are the functions and classes it calls in turn. So a model can call `posixpath.normpath`, `textwrap.dedent` or a parser class from a package and TLC checks that code too.
 
 - A function written in C is translated from the pure-Python version its module falls back to when the C one can't be imported (`posixpath.normpath`). C code with no such version is translated only for the calls tla-py models (the `str` methods, `math`, `json.dumps` and the rest); any other stops the check where a call reaches it.
-- A `str` holds any ASCII character, control characters included, and `bytes` hold bytes below 128, so a module constant such as `"\x00\x01...\x1f "` translates. A character outside ASCII is refused.
+- A `str` holds any ASCII character, control characters included, and the characters past ASCII the program holds that behave as punctuation (U+FFFD, U+2019); `bytes` hold bytes below 128. A letter, digit or space past ASCII is refused where it is spelled.
+- A generator runs to its end where it is used up at once (a `for` loop, a comprehension, `list(...)`, `"".join(...)`); a `for` loop sees its items, then the exception it raised after them. A generator that changes state, or one kept to use later, is refused.
+- A library cache filled in only when it is `None` (`global G; if G is None: G = ...`) is computed afresh on each call, since it changes no result.
 - A regular expression is compiled by CPython's own parser when it is fixed in the code; one the code builds at run time (`re.sub("(?m)^" + margin, "", text)`) is compiled when the call runs, for literals, escapes, classes, `.`, `^`, `$`, groups, `|` and repeats under the flags `A`, `I`, `M` and `S`. Any other construct in a built pattern stops the check with the reason.
-- A library function or method tla-py can't translate (a generator, one that changes a module global, one whose source can't be read) stops the check only when a call reaches it, so code that calls it on one branch is still checked. `--explain` names it.
+- A library line tla-py can't translate (a C call, a lambda, an int past TLC's 32-bit range) stops the check only when it runs, so the rest of the function is still checked. `--explain` names it.
 - A library class that subclasses a built-in value type (`dict`, `tuple`, `str`) is refused, since its objects behave as that type.
 
 ## Trusting the translation

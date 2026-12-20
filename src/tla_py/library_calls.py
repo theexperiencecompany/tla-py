@@ -521,6 +521,7 @@ class LibraryCalls:
             f"(IF IsExc(ReArgs({record}, {text})) THEN ReArgs({record}, {text}) "
             f"ELSE IF ~IsNum({count}) THEN NotInteger({count}) "
             f'ELSE IF SearchFrom({record}, {text}.v, 1).t # "match" \\/ Num({count}) < 0 THEN {text} '
+            # @@, not EXCEPT: an invariant's env is the state record, which has no such fields.
             f"ELSE SubJoin({operator}([{replacement} |-> {evaluated[0]}] @@ {env}, {text}.v, 1, {limit})))"
         )
 

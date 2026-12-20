@@ -307,3 +307,16 @@ def test_a_negative_count_makes_re_sub_replace_nothing(tmp_path: Path):
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert find_differences(direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.PASSED
+
+
+def test_an_invariant_may_call_pattern_sub_with_a_function(tmp_path: Path):
+    """Regression: the replacement was bound with EXCEPT on the env, which an invariant's state record lacks."""
+    source = tmp_path / "sub.py"
+    source.write_text(
+        SUB_BY_FUNCTION.replace('return seen != "<1><2>"', "return DIGITS.sub(_bracket, seen) != '<<1>><<2>>'")
+    )
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT

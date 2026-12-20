@@ -5,6 +5,7 @@ stars: 2815
 downloads: 5719730
 verified: 2026-12-20
 fix: "+1 −1"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the call to furl (line 9)"
 issue: gruns/furl#230
@@ -12,11 +13,15 @@ issue: gruns/furl#230
 # furl accepts spaces and backslashes in hostnames without raising.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [gruns/furl#230](https://github.com/gruns/furl/issues/230) is open.
+<div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> [gruns/furl#232](https://github.com/gruns/furl/pull/232) open, by [@aryanranderiya](https://github.com/aryanranderiya), <span class="fix-add">+8</span> <span class="fix-del">−1</span>
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [gruns/furl#230](https://github.com/gruns/furl/issues/230) <span class="gh-muted">· open</span>
 
-??? note "Diff"
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [gruns/furl#232](https://github.com/gruns/furl/pull/232) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+8</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #232"
 
     ```diff
     diff --git a/furl/furl.py b/furl/furl.py
@@ -52,7 +57,7 @@ issue: gruns/furl#230
              netloc = '1.2.3.4.5.6:999'
     ```
 
-    [Full diff](https://github.com/gruns/furl/pull/232.diff)
+    [Full diff on GitHub](https://github.com/gruns/furl/pull/232.diff)
 
 <!-- status:end -->
 

@@ -5,6 +5,7 @@ stars: 975
 downloads: 11341948
 verified: 2026-12-20
 fix: "+6 −1"
+category: crash
 engine: python
 blocked: "tla-py can't translate keyword arguments to num2words (line 11)"
 found_by: crash
@@ -13,11 +14,15 @@ issue: savoirfairelinux/num2words#731
 # num2words raises IndexError for small or large Italian floats.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [savoirfairelinux/num2words#731](https://github.com/savoirfairelinux/num2words/issues/731) is open.
+<div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> [savoirfairelinux/num2words#733](https://github.com/savoirfairelinux/num2words/pull/733) open, by [@aryanranderiya](https://github.com/aryanranderiya), <span class="fix-add">+21</span> <span class="fix-del">−2</span>
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [savoirfairelinux/num2words#731](https://github.com/savoirfairelinux/num2words/issues/731) <span class="gh-muted">· open</span>
 
-??? note "Diff"
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [savoirfairelinux/num2words#733](https://github.com/savoirfairelinux/num2words/pull/733) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+21</span> <span class="fix-del">−2</span>
+
+</div>
+
+??? note pr-diff "Diff of #733"
 
     ```diff
     diff --git a/num2words/lang_IT.py b/num2words/lang_IT.py
@@ -81,7 +86,7 @@ issue: savoirfairelinux/num2words#731
                  num2words(3.1415, lang="it", ordinal=True),
     ```
 
-    [Full diff](https://github.com/savoirfairelinux/num2words/pull/733.diff)
+    [Full diff on GitHub](https://github.com/savoirfairelinux/num2words/pull/733.diff)
 
 <!-- status:end -->
 

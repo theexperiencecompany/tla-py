@@ -5,6 +5,7 @@ stars: 2
 downloads: 15468
 verified: 2026-12-20
 fix: "+5 −1"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the method .is_valid_httpdate (line 15)"
 issue: jamielinux/httpdate#12
@@ -12,11 +13,15 @@ issue: jamielinux/httpdate#12
 # httpdate formats HTTP dates with locale-dependent weekday and month names.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [jamielinux/httpdate#12](https://github.com/jamielinux/httpdate/issues/12) is open.
+<div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> [jamielinux/httpdate#13](https://github.com/jamielinux/httpdate/pull/13) open, by [@aryanranderiya](https://github.com/aryanranderiya), <span class="fix-add">+18</span> <span class="fix-del">−1</span>
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [jamielinux/httpdate#12](https://github.com/jamielinux/httpdate/issues/12) <span class="gh-muted">· open</span>
 
-??? note "Diff"
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [jamielinux/httpdate#13](https://github.com/jamielinux/httpdate/pull/13) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+18</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #13"
 
     ```diff
     diff --git a/src/httpdate/httpdate.py b/src/httpdate/httpdate.py
@@ -66,7 +71,7 @@ issue: jamielinux/httpdate#12
     +        locale.setlocale(locale.LC_TIME, previous)
     ```
 
-    [Full diff](https://github.com/jamielinux/httpdate/pull/13.diff)
+    [Full diff on GitHub](https://github.com/jamielinux/httpdate/pull/13.diff)
 
 <!-- status:end -->
 

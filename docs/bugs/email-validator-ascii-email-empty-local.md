@@ -5,6 +5,7 @@ stars: 1465
 downloads: 262920380
 verified: 2026-12-20
 fix: "+1 −1"
+category: correctness
 engine: python
 blocked: "tla-py can't translate keyword arguments to validate_email (line 9)"
 issue: none

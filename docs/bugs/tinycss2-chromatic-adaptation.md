@@ -5,6 +5,7 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+17 −3"
+category: correctness
 engine: python
 blocked: "tla-py can't translate a value of type float to TLA+"
 issue: none

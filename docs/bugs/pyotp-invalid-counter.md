@@ -5,6 +5,8 @@ stars: 3362
 downloads: 45439133
 verified: 2026-12-20
 fix: "+2 −0"
+category: correctness
+featured: true
 engine: python
 blocked: "tla-py can't translate the method .endswith (line 8)"
 issue: pyauth/pyotp#220
@@ -12,11 +14,15 @@ issue: pyauth/pyotp#220
 # pyotp.parse_uri accepts negative and oversized HOTP counters.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [pyauth/pyotp#220](https://github.com/pyauth/pyotp/issues/220) is open.
+<div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> [pyauth/pyotp#221](https://github.com/pyauth/pyotp/pull/221) open, by [@aryanranderiya](https://github.com/aryanranderiya), <span class="fix-add">+10</span> <span class="fix-del">−0</span>
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [pyauth/pyotp#220](https://github.com/pyauth/pyotp/issues/220) <span class="gh-muted">· open</span>
 
-??? note "Diff"
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [pyauth/pyotp#221](https://github.com/pyauth/pyotp/pull/221) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+10</span> <span class="fix-del">−0</span>
+
+</div>
+
+??? note pr-diff "Diff of #221"
 
     ```diff
     diff --git a/src/pyotp/__init__.py b/src/pyotp/__init__.py
@@ -53,7 +59,7 @@ issue: pyauth/pyotp#220
                  min_secret_length_bits: ClassVar[int] = 72
     ```
 
-    [Full diff](https://github.com/pyauth/pyotp/pull/221.diff)
+    [Full diff on GitHub](https://github.com/pyauth/pyotp/pull/221.diff)
 
 <!-- status:end -->
 

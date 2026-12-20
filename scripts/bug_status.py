@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Regenerate the live GitHub status block on every bug page and the Bugs found list.
+"""Regenerate the live GitHub status block on every bug page, and docs/bugs/status.json.
 
 Reads `issue: owner/repo#n` from each docs/bugs/<slug>.md frontmatter, asks GitHub for the
 issue and the pull requests that fix it, and rewrites the block between the status markers.
+status.json holds the same status for scripts/bug_index.py, which builds the bugs table.
 Needs GITHUB_TOKEN. Any failed fetch exits non-zero and names the page.
 """
 
@@ -15,6 +16,7 @@ import urllib.request
 from pathlib import Path
 
 BUGS = Path(__file__).resolve().parent.parent / "docs" / "bugs"
+STATUS_FILE = BUGS / "status.json"
 START, END = "<!-- status:start -->", "<!-- status:end -->"
 DIFF_LINES = 80
 API = "https://api.github.com"
@@ -112,29 +114,41 @@ def render_diff(pr: dict) -> str:
     if len(lines) > DIFF_LINES:
         shown.append(f"... {len(lines) - DIFF_LINES} more lines, see the full diff on GitHub")
     body = "\n".join(f"    {line}" if line else "" for line in shown)
-    return f'??? note "Diff"\n\n    ```diff\n{body}\n    ```\n\n    [Full diff]({pr["url"]}.diff)\n'
+    return (f'??? note pr-diff "Diff of #{pr["number"]}"\n\n    ```diff\n{body}\n    ```\n\n'
+            f'    [Full diff on GitHub]({pr["url"]}.diff)\n')
+
+
+def muted(text: str) -> str:
+    return f'<span class="gh-muted">{text}</span>'
 
 
 def render_block(repo: str, issue: dict, prs: list[dict]) -> str:
-    parts = [f'{issue_icon(issue)} [{repo}#{issue["number"]}]({issue["url"]}) is {issue_label(issue)}.\n']
+    lines = [f'{issue_icon(issue)} Issue [{repo}#{issue["number"]}]({issue["url"]}) {muted("· " + issue_label(issue))}']
     for pr in prs:
-        repo_name = pr["baseRepository"]["nameWithOwner"]
-        parts.append(
-            f'{pr_icon(pr)} [{repo_name}#{pr["number"]}]({pr["url"]}) {pr_state(pr)}, by '
-            f'[@{pr["author"]["login"]}](https://github.com/{pr["author"]["login"]}), '
-            f'<span class="fix-add">+{pr["additions"]}</span> <span class="fix-del">−{pr["deletions"]}</span>\n'
+        login = pr["author"]["login"]
+        lines.append(
+            f'{pr_icon(pr)} Pull request [{pr["baseRepository"]["nameWithOwner"]}#{pr["number"]}]({pr["url"]}) '
+            f'{muted(f"· {pr_state(pr)} · by")} [@{login}](https://github.com/{login}) {muted("·")} '
+            f'<span class="fix-add">+{pr["additions"]}</span> <span class="fix-del">\u2212{pr["deletions"]}</span>'
         )
-        parts.append(render_diff(pr))
     if not prs:
-        parts.append("No pull request fixes this yet.\n")
-    return "\n".join(parts)
+        lines.append(muted(":octicons-git-pull-request-16: No pull request fixes this yet"))
+    block = '<div class="bug-status-block" markdown>\n\n' + "\n\n".join(lines) + "\n\n</div>\n"
+    return "\n".join([block, *(render_diff(pr) for pr in prs)])
 
 
-def index_badge(issue: dict, prs: list[dict]) -> str:
-    out = f'{issue_icon(issue)} [#{issue["number"]}]({issue["url"]})'
-    for pr in prs:
-        out += f' {pr_icon(pr)} [#{pr["number"]}]({pr["url"]})'
-    return f'<span class="bug-status">{out}</span>'
+def issue_state(issue: dict) -> str:
+    if issue["state"] == "OPEN":
+        return "open"
+    return "not_planned" if issue["stateReason"] == "NOT_PLANNED" else "closed"
+
+
+def status_record(issue: dict, prs: list[dict]) -> dict:
+    """The status the bugs index shows, read by scripts/bug_index.py."""
+    return {
+        "issue": {"number": issue["number"], "url": issue["url"], "state": issue_state(issue)},
+        "prs": [{"number": pr["number"], "url": pr["url"], "state": pr_state(pr)} for pr in prs],
+    }
 
 
 def replace_block(text: str, block: str) -> str:
@@ -144,7 +158,7 @@ def replace_block(text: str, block: str) -> str:
     return re.sub(r"^(# .*\n)", lambda m: f"{m.group(1)}\n{full}", text, count=1, flags=re.M)
 
 
-def update_page(page: Path) -> tuple[str, str] | None:
+def update_page(page: Path) -> dict | None:
     text = page.read_text()
     match = ISSUE_RE.search(text)
     if not match:
@@ -154,26 +168,14 @@ def update_page(page: Path) -> tuple[str, str] | None:
     issue = graphql({"owner": owner, "name": name, "number": number})
     prs = linked_prs(issue)
     page.write_text(replace_block(text, render_block(repo, issue, prs)))
-    return page.name, index_badge(issue, prs)
-
-
-def update_index(badges: dict[str, str]) -> None:
-    index = BUGS / "index.md"
-    lines = []
-    for line in index.read_text().splitlines():
-        line = re.sub(r' <span class="bug-status">.*?</span>', "", line)
-        link = re.search(r"\]\(([\w-]+\.md)\)", line)
-        if link and link.group(1) in badges:
-            line = re.sub(r"(<span class=\"fix-del\">[^<]*</span>)", lambda m: f"{m.group(1)} {badges[link.group(1)]}", line, count=1)
-        lines.append(line)
-    index.write_text("\n".join(lines) + "\n")
+    return status_record(issue, prs)
 
 
 def main() -> int:
     if "GITHUB_TOKEN" not in os.environ:
         print("GITHUB_TOKEN is not set", file=sys.stderr)
         return 1
-    badges: dict[str, str] = {}
+    statuses: dict[str, dict] = {}
     failed = False
     for page in sorted(BUGS.glob("*.md")):
         if page.name == "index.md":
@@ -185,11 +187,11 @@ def main() -> int:
             failed = True
             continue
         if result:
-            badges[result[0]] = result[1]
+            statuses[page.stem] = result
     if failed:
         return 1
-    update_index(badges)
-    print(f"updated {len(badges)} pages")
+    STATUS_FILE.write_text(json.dumps(statuses, indent=2, sort_keys=True) + "\n")
+    print(f"updated {len(statuses)} pages")
     return 0
 
 

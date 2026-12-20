@@ -56,6 +56,9 @@ IDENTITY = "LAMBDA x: x"
 # Pattern methods that look for one match, from pos to endpos.
 SEARCHES = ("search", "match", "fullmatch")
 # Methods whose result holds the receiver's own items: with containers in the heap, those stay references.
+# The names a replacement function and its match are bound to while pattern.sub(f, ...) calls f.
+SUB_REPLACEMENT = "__tlapy_sub_repl__"
+SUB_MATCH = "__tlapy_sub_match__"
 SHARING_METHODS = frozenset({"get", "copy", "values", "items", "keys"})
 SORTED = signature("iterable, /, *, key=, reverse=", "", functions="key")
 EXTREME = signature("iterable, /, *, key=, default=", "", functions="key")
@@ -247,7 +250,14 @@ class LibraryCalls:
                 if raw is None
                 else self._shallow(self._expr(receiver, function, env, renames, raw=True), env)
             )
-        expressions += [self._value_or_iteration(source, function, env, renames) for source in sources]
+        # A sharing method's default is returned as it is: d.get(k, items) is items itself.
+        defaults = {id(argument) for param, argument in bound if param.name == "default" and argument is not None}
+        expressions += [
+            self._expr(source, function, env, renames, raw=True)
+            if raw is not None and id(source) in defaults
+            else self._value_or_iteration(source, function, env, renames)
+            for source in sources
+        ]
         offset = 0 if receiver is None else 1
 
         def fill(values: list[str]) -> str:
@@ -469,6 +479,44 @@ class LibraryCalls:
             )
         raise TranslationError(f"tla-py translates re.{name} with flags fixed in the code (line {node.lineno})")
 
+    def _sub_by_function(
+        self, record: str, evaluated: list[str], function: "_Function", env: str, renames: dict[str, str]
+    ) -> str:
+        """pattern.sub(f, string, count): each match's replacement is what f returns for it."""
+        operator = self._fresh(f"{function.name}_subfn")
+        replacement, match = self._fresh("srepl"), self._fresh("smatch")
+        function.extra_fields += [replacement, match]
+        call = ast.Call(
+            func=ast.Name(id=SUB_REPLACEMENT, ctx=ast.Load()),
+            args=[ast.Name(id=SUB_MATCH, ctx=ast.Load())],
+            keywords=[],
+        )
+        inner = {**renames, SUB_REPLACEMENT: replacement, SUB_MATCH: match}
+        returned = self._expr(ast.fix_missing_locations(call), function, "se", inner)
+        self.recursive.append(f"{operator}(_, _, _, _)")
+        # The pieces CPython joins: each non-empty stretch between matches, and each replacement that isn't None.
+        self._define(
+            function,
+            f"{operator}(e, s, i, n) ==\n"
+            f"  LET m == IF n = 0 THEN PyNone ELSE SearchFrom({record}, s, i) IN\n"
+            '  IF m.t # "match" THEN PyTuple(IF i <= Len(s) THEN <<PyStr(SubSeq(s, i, Len(s)))>> ELSE <<>>)\n'
+            f"  ELSE LET se == [{match} |-> m] @@ e r == {returned} IN\n"
+            "       IF IsExc(r) THEN r\n"
+            f"       ELSE LET rest == {operator}(e, s, m.e, n - 1) IN\n"
+            "            IF IsExc(rest) THEN rest\n"
+            "            ELSE PyTuple((IF i < m.b THEN <<PyStr(SubSeq(s, i, m.b - 1))>> ELSE <<>>)\n"
+            '                         \\o (IF r.t = "none" THEN <<>> ELSE <<r>>) \\o rest.v)',
+        )
+        text, count = evaluated[1], evaluated[2] if len(evaluated) > 2 else "PyInt(0)"
+        limit = f"IF Num({count}) = 0 THEN -1 ELSE Num({count})"
+        return (
+            f"(IF IsExc(ReArgs({record}, {text})) THEN ReArgs({record}, {text}) "
+            f"ELSE IF ~IsNum({count}) THEN NotInteger({count}) "
+            f'ELSE IF SearchFrom({record}, {text}.v, 1).t # "match" \\/ Num({count}) < 0 THEN {text} '
+            # @@, not EXCEPT: an invariant's env is the state record, which has no such fields.
+            f"ELSE SubJoin({operator}([{replacement} |-> {evaluated[0]}] @@ {env}, {text}.v, 1, {limit})))"
+        )
+
     def _regex_call(
         self,
         method: str,
@@ -519,7 +567,12 @@ class LibraryCalls:
             if dynamic:
                 repl = self._fresh("rp")
                 rest = build_from(evaluated[1:], f"{repl}.pieces")
-                return f"(LET {repl} == ReplOf({evaluated[0]}) IN IF IsExc({repl}) THEN {repl} ELSE {rest})"
+                templated = f"(LET {repl} == ReplOf({evaluated[0]}) IN IF IsExc({repl}) THEN {repl} ELSE {rest})"
+                if pattern is None:
+                    return templated
+                # A function as the replacement runs on each match, as Python calls it, left to right.
+                called = self._sub_by_function(record, evaluated, function, env, renames)
+                return f'(IF {evaluated[0]}.t \\in {{"fn", "bound"}} THEN {called} ELSE {templated})'
             return build_from(evaluated, pieces)
 
         def build_from(evaluated: list[str], pieces: str) -> str:

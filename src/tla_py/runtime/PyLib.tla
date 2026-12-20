@@ -956,10 +956,19 @@ ReplOf(r) ==
   IF r.t # "str" THEN Gap("re.sub with a replacement that isn't a str")
   ELSE IF Find(r.v, "\\") > 0 THEN Gap("re.sub with a computed replacement holding a backslash")
   ELSE [t |-> "repl", pieces |-> <<[k |-> "lit", lit |-> r.v, g |-> 0]>>]
+(* "".join of what pattern.sub(f, ...) collected, or the TypeError join raises at the first piece not a str. *)
+SubJoin(items) ==
+  IF IsExc(items) THEN items
+  ELSE LET bad == {j \in 1..Len(items.v) : items.v[j].t # "str"} IN
+       IF bad = {} THEN PyStr(Concat([j \in 1..Len(items.v) |-> items.v[j].v]))
+       ELSE LET j == SetMin(bad) IN
+            Err("TypeError", "sequence item " \o ToString(j - 1) \o ": expected str instance, "
+                \o TypeName(items.v[j]) \o " found")
 ReSub(p, pieces, x, count) ==
   IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)
   ELSE IF ~IsNum(count) THEN NotInteger(count)
-  ELSE PyStr(SubFrom(p, x.v, 1, pieces, IF Num(count) <= 0 THEN -1 ELSE Num(count)))
+  ELSE IF Num(count) < 0 THEN x
+  ELSE PyStr(SubFrom(p, x.v, 1, pieces, IF Num(count) = 0 THEN -1 ELSE Num(count)))
 
 ReFindall(p, x) ==
   IF IsExc(ReArgs(p, x)) THEN ReArgs(p, x)

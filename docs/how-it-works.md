@@ -34,4 +34,4 @@ A test checks one order of calls that you thought of. tla-py checks every order,
 
 - A pass means nothing broke **for the values and sizes tla-py tried** (see [Writing models](models.md)). It's not a proof for every possible input.
 - If your file uses Python tla-py can't translate yet, it stops and names the line. It never guesses. Run `tla-py --explain file.py` to see what it can and can't check.
-- Not supported yet: rules about the future ("this eventually happens"), looping over a set of two or more items (Python visits them in hash order), objects in async models, and lambdas kept in a variable.
+- Not supported yet: rules about the future ("this eventually happens"), looping over a set of two or more items (Python visits them in hash order), and objects in async models.

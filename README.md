@@ -243,7 +243,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Deadlock checking (`--check-deadlock`)
 - [x] Say which functions can't be checked and why (`--explain`)
 - [x] Classes and objects, data models (Pydantic, dataclasses, attrs) and decorated functions as checked code ([#7](https://github.com/theexperiencecompany/tla-py/pull/7))
-- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source, and so do iterators kept between calls (`iter()`, `next()`) and functions and bound methods as values (`write = parts.append`); subclasses of `dict` and `tuple` (namedtuples), lambdas kept as values, and C code with no pure-Python version don't yet
+- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source, and so do iterators kept between calls (`iter()`, `next()`) and functions and bound methods as values (`write = parts.append`); and so do lambdas kept as values (`f = lambda x: x + n`, a lambda passed to a function, `pattern.sub(function, text)`); subclasses of `dict` and `tuple` (namedtuples) and C code with no pure-Python version don't yet
 
 **Properties**
 

@@ -8,12 +8,16 @@ place writes the heap entry the receiver refers to, wherever the receiver came f
 
 import ast
 import builtins
+import inspect
 import re
 from collections.abc import Callable
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from tla_py.library import READ_METHODS
+from tla_py.binding import BindingError, bind
+from tla_py.errors import TranslationError
+from tla_py.lambdas import CLOSURE
+from tla_py.library import READ_METHODS, string_literal
 from tla_py.objects import HEAP_FIELD
 
 if TYPE_CHECKING:
@@ -22,6 +26,8 @@ if TYPE_CHECKING:
 
 # The name a call through a variable binds the bound method's container to, inside each arm.
 BOUND = "__tlapy_bound__"
+# The tuple of values the lambda a variable holds captured.
+CAPTURES = "__tlapy_captures__"
 # How translated code calls a translated function (_entered); the callees a function's code names, read back.
 CALLEE = re.compile(r"\bCall\(F_(\w+), Env_")
 
@@ -129,6 +135,9 @@ class HeapTranslation:
             functions: set[str] = set()
             for node in nodes:
                 for sub in ast.walk(node):
+                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == CLOSURE:
+                        functions.add(sub.args[0].value)  # type: ignore[attr-defined]
+                        continue
                     if id(sub) in called or not isinstance(getattr(sub, "ctx", None), ast.Load):
                         continue
                     if isinstance(sub, ast.Attribute) and sub.attr in BINDABLE:
@@ -172,7 +181,9 @@ class HeapTranslation:
         callee = self._fresh("f")
         field = self._fresh("bound")
         function.extra_fields.append(field)
-        inner = {**renames, BOUND: field}
+        captures = self._fresh("cap")
+        function.extra_fields.append(captures)
+        inner = {**renames, BOUND: field, CAPTURES: captures}
         arm_env = self._fresh("e")
         arms = []
         for method in sorted(methods):
@@ -183,27 +194,67 @@ class HeapTranslation:
                 made = ast.fix_missing_locations(
                     ast.copy_location(ast.Call(func=target, args=call.args, keywords=call.keywords), call)
                 )
-                body = self._run(made, function, arm_env, inner, then)
+                body = self._arm(made, function, arm_env, inner, then)
             arms.append(f'{callee}.t = "bound" /\\ {callee}.m = "{method}" -> {body}')
         for name in sorted(functions):
             self._require(name)
+            # A lambda's captured values come first, read from the closure's tuple.
+            count = self.lambdas[name].captures if name in self.lambdas else 0
+            captured = [
+                ast.Subscript(
+                    value=ast.Name(id=CAPTURES, ctx=ast.Load()), slice=ast.Constant(value=index), ctx=ast.Load()
+                )
+                for index in range(count)
+            ]
             made = ast.fix_missing_locations(
                 ast.copy_location(
-                    ast.Call(func=ast.Name(id=name, ctx=ast.Load()), args=call.args, keywords=call.keywords), call
+                    ast.Call(
+                        func=ast.Name(id=name, ctx=ast.Load()), args=[*captured, *call.args], keywords=call.keywords
+                    ),
+                    call,
                 )
             )
-            arms.append(
-                f'{callee}.t = "fn" /\\ {callee}.n = "{name}" -> {self._run(made, function, arm_env, inner, then)}'
-            )
+            try:
+                bind(made, name, inspect.signature(self._definition(name, as_callee=True)))
+            except BindingError as error:
+                # Python raises when the call runs; the value may never be this function.
+                body = self._raised(f'Err("TypeError", {string_literal(str(error))})', arm_env, then)
+            else:
+                body = self._arm(made, function, arm_env, inner, then)
+            arms.append(f'{callee}.t = "fn" /\\ {callee}.n = "{name}" -> {body}')
         unknown = 'Gap("calling a value tla-py doesn\'t model calling")'
-        arms.append(f"OTHER -> {unknown if then is None else f'Raise({env}, {unknown})'}")
+        arms.append(f"OTHER -> {self._raised(unknown, env, then)}")
         dispatch = "CASE " + "\n    [] ".join(arms) if len(arms) > 1 else arms[0].removeprefix("OTHER -> ")
-        reached = f'[{env} EXCEPT !.{field} = IF {callee}.t = "bound" THEN {callee}.r ELSE PyNone]'
+        reached = (
+            f'[{env} EXCEPT !.{field} = IF {callee}.t = "bound" THEN {callee}.r ELSE PyNone, '
+            f'!.{captures} = IF {callee}.t = "fn" /\\ "c" \\in DOMAIN {callee} THEN PyTuple({callee}.c) ELSE PyNone]'
+        )
         return self._with_value(
             self._expr(call.func, function, env, renames, raw=True),
             env,
             lambda value: f"(LET {callee} == {value} IN LET {arm_env} == {reached} IN {dispatch})",
         )
+
+    def _arm(
+        self: "_Translator",
+        call: ast.Call,
+        function: "_Function",
+        env: str,
+        renames: dict[str, str],
+        then: Callable[[str, str], str] | None,
+    ) -> str:
+        """One callee a call through a variable may reach; code tla-py can't translate stops only if reached."""
+        built = (len(self.definitions), len(self.recursive))
+        try:
+            return self._run(call, function, env, renames, then)
+        except TranslationError as error:
+            del self.definitions[built[0] :], self.recursive[built[1] :]
+            return self._raised(f"Gap({string_literal(str(error))})", env, then)
+
+    @staticmethod
+    def _raised(exception: str, env: str, then: Callable[[str, str], str] | None) -> str:
+        """An arm that raises: the exception as an expression's value, or raised by a statement."""
+        return exception if then is None else f"Raise({env}, {exception})"
 
     def _run(
         self: "_Translator",

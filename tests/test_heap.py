@@ -8,7 +8,7 @@ from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
 from tla_py.tlc import run_tlc
-from tla_py.translate import translate
+from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
@@ -343,6 +343,81 @@ def not_both() -> bool:
 """
 
 
+REPEATED_ITEM = """
+made = 0
+
+
+def build() -> None:
+    global made
+    rows = [[]] * 3
+    rows[2].append(5)
+    made = len(rows[0])
+
+
+def one_list_three_times() -> bool:
+    return made in (0, 1)
+"""
+
+LAMBDA_VALUES = """
+from typing import Literal
+
+total = 0
+
+
+def _apply(fn, value: int) -> int:
+    return fn(value)
+
+
+def step(v: Literal[0, 1]) -> None:
+    global total
+    double = lambda x: x * 2
+    offset = 1
+    shift = lambda x: x + offset
+    total = (_apply(double, v) + shift(total)) % 5
+
+
+def small() -> bool:
+    return total < 4
+"""
+
+LAMBDA_SHARES_CAPTURED_LIST = """
+log: list[int] = []
+
+
+def add() -> None:
+    sink = log
+    record = lambda value: sink.append(value)
+    if len(log) < 2:
+        record(len(log))
+
+
+def short() -> bool:
+    return len(log) < 2
+"""
+
+
+GET_DEFAULT_SHARED = """
+from typing import Literal
+
+items: list[int] = []
+table: dict[str, list[int]] = {}
+
+
+def _pick(key: str) -> list[int]:
+    return table.get(key, items)
+
+
+def add(k: Literal["a", "b"]) -> None:
+    found = _pick(k)
+    if len(found) < 2:
+        found.append(1)
+
+
+def items_short() -> bool:
+    return len(items) < 2
+"""
+
+
 DICT_COPY_SHARES = """
 from typing import Literal
 
@@ -381,6 +456,10 @@ def short() -> bool:
         (HELPER_PARAMETER, Outcome.INVARIANT),
         (CHAINED, Outcome.INVARIANT),
         (ROW_BEFORE_ARGUMENT, Outcome.PASSED),
+        (REPEATED_ITEM, Outcome.PASSED),
+        (LAMBDA_VALUES, Outcome.INVARIANT),
+        (LAMBDA_SHARES_CAPTURED_LIST, Outcome.INVARIANT),
+        (GET_DEFAULT_SHARED, Outcome.INVARIANT),
         (DICT_COPY_SHARES, Outcome.INVARIANT),
     ],
     ids=[
@@ -402,6 +481,10 @@ def short() -> bool:
         "helper-parameter",
         "chained",
         "row-before-argument",
+        "repeated-item",
+        "lambda-values",
+        "lambda-shares-captured-list",
+        "get-default-shared",
         "dict-copy-shares",
     ],
 )
@@ -413,3 +496,38 @@ def test_shared_containers_agree_with_python(source: str, outcome: Outcome, tmp_
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert find_differences(direct, tlc) == []
     assert direct.outcome is outcome
+
+
+LATE_BINDING = {
+    "rebound": "n = 0\n\ndef f() -> None:\n    global n\n    k = 1\n    g = lambda: k\n    k = 2\n    n = g()\n",
+    "loop": "n = 0\n\ndef f() -> None:\n    global n\n    for k in [1, 2]:\n        g = lambda: k\n    n = g()\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(LATE_BINDING))
+def test_a_lambda_over_a_name_bound_again_is_refused(name: str, tmp_path: Path):
+    """A closure reads the name when it is called, so capturing its value when the lambda is made is wrong."""
+    path = tmp_path / "model.py"
+    path.write_text(LATE_BINDING[name])
+    with pytest.raises(TranslationError, match="only when nothing binds k again"):
+        translate(load_model(path), **SETTINGS)
+
+
+def test_library_code_with_a_refused_lambda_stops_only_where_it_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression: a lambda tla-py refuses, in library code a model never runs, failed the whole translation."""
+    (tmp_path / "helper_late.py").write_text(
+        "def pick(n: int) -> int:\n    if n > 5:\n        k = 1\n        g = lambda: k\n        k = 2\n"
+        "        return g()\n"
+        "    return n + 1\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = tmp_path / "model.py"
+    path.write_text(
+        "from typing import Literal\n\nfrom helper_late import pick\n\nn = 0\n\n\ndef step(v: Literal[0, 1]) -> None:\n"
+        "    global n\n    n = pick(v)\n\n\ndef small() -> bool:\n    return n < 2\n"
+    )
+    model = load_model(path)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT

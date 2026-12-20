@@ -22,7 +22,7 @@ flowchart LR
 
 ## Lists, dicts and sets
 
-In Python, `b = a` doesn't copy a list: `a` and `b` are two names for one list, and `b.append(1)` changes what `a` shows too. tla-py's TLA+ works the same way. Every list, dict and set lives in a table of objects (the same table class instances live in), and a name holds a reference to its entry. Passing a list to a function, storing it in an object or putting it in another list shares the entry; `append`, `x[k] = v` and `+=` change the entry, so every holder sees the change. `iter(x)` is an entry too, which remembers how far it has got, so `next()` and `for` loops pick up where the last one stopped.
+In Python, `b = a` doesn't copy a list: `a` and `b` are two names for one list, and `b.append(1)` changes what `a` shows too. tla-py's TLA+ works the same way. Every list, dict and set lives in a table of objects (the same table class instances live in), and a name holds a reference to its entry. Passing a list to a function, storing it in an object or putting it in another list shares the entry; `append`, `x[k] = v` and `+=` change the entry, so every holder sees the change. `iter(x)` is an entry too, which remembers how far it has got, so `next()` and `for` loops pick up where the last one stopped. Async models work the same way: a task that waits at an `await` keeps its references, so it sees what other tasks change meanwhile, and the tidying below counts what waiting tasks hold too.
 
 After every step the table is tidied: entries nothing refers to any more are dropped, and the rest are numbered in a fixed order. So two states that differ only in where things sit in the table count as one state, and TLC counts exactly the states the Python search counts.
 
@@ -34,4 +34,4 @@ A test checks one order of calls that you thought of. tla-py checks every order,
 
 - A pass means nothing broke **for the values and sizes tla-py tried** (see [Writing models](models.md)). It's not a proof for every possible input.
 - If your file uses Python tla-py can't translate yet, it stops and names the line. It never guesses. Run `tla-py --explain file.py` to see what it can and can't check.
-- Not supported yet: rules about the future ("this eventually happens"), looping over a set of two or more items (Python visits them in hash order), objects in async models, changing one list from two places in an async model, and lambdas kept in a variable.
+- Not supported yet: rules about the future ("this eventually happens"), looping over a set of two or more items (Python visits them in hash order), objects in async models, and lambdas kept in a variable.

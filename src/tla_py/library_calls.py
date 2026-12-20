@@ -83,7 +83,6 @@ class LibraryCalls:
     _iterated: Callable[..., str]
     _load: Callable[[str, str], str]
     _shallow: Callable[[str, str], str]
-    holds_containers: bool
     _strict: Callable[[list[str], Callable[[list[str]], str]], str]
     _fresh: Callable[[str], str]
     _define: Callable[["_Function", str], None]
@@ -185,7 +184,7 @@ class LibraryCalls:
             callee = DATETIME_REPLACE
         if callee is None:
             raise TranslationError(f"tla-py can't translate the method .{func.attr} (line {node.lineno})")
-        if self.holds_containers and func.attr in SHARING_METHODS:
+        if func.attr in SHARING_METHODS:
             return self._apply(callee, node, func.value, function, env, renames, raw=raw)
         return self._apply(callee, node, func.value, function, env, renames)
 
@@ -741,7 +740,7 @@ class LibraryCalls:
         """list.sort(key=..., reverse=...): the operator, and the call left with reverse as its one argument."""
         bound = self._named(signature("*, key=, reverse=", ""), call)
         keyed = self._key_function(bound["key"], function, env, renames)
-        if keyed == IDENTITY and self.holds_containers:
+        if keyed == IDENTITY:
             # Items that refer to lists compare by what the lists hold.
             keyed = f"LAMBDA x: Load({env}.{HEAP_FIELD}, x)"
         reverse = bound["reverse"] if bound["reverse"] is not None else ast.Constant(value=False)
@@ -763,7 +762,7 @@ class LibraryCalls:
         """c[lo:hi:step], evaluated in Python's order: the container, then lo, hi and step. A slice is a new
         container of the same items: raw keeps them references."""
         bounds = [key.lower, key.upper, key.step]
-        container = self._shallow(self._expr(value, function, env, renames, raw=self.holds_containers), env)
+        container = self._shallow(self._expr(value, function, env, renames, raw=True), env)
         expressions = [container] + [
             "PyNone" if part is None else self._expr(part, function, env, renames) for part in bounds
         ]

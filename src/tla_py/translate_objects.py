@@ -13,7 +13,6 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from tla_py.binding import Binding, BindingError, bind
-from tla_py.effects import BUILTIN_MUTATORS
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.objects import HEAP_FIELD, OBJECT_EQ, OBJECT_INIT, ClassInfo, Method, MethodKind, case_arms, method_operator
@@ -113,7 +112,7 @@ class ObjectTranslation:
         return to_tla(value)
 
     def _heap(self: "_Translator", env: str) -> str:
-        return f"{env}.{HEAP_FIELD}" if self.has_heap else "<<>>"
+        return f"{env}.{HEAP_FIELD}"
 
     # ------------------------------------------------------------ comparing
 
@@ -480,55 +479,6 @@ class ObjectTranslation:
 
     # ---------------------------------------------------------- constructing
 
-    def is_isolated_effect(self: "_Translator", call: ast.Call, receiver: ast.expr) -> bool:
-        """True when a call can't change which list, dict or set the receiver expression names."""
-        if isinstance(receiver, ast.Name) and receiver.id not in self.model.state_names:
-            # A call can't rebind a local, and a local changed in place is a fresh value no call can reach.
-            return True
-        if isinstance(call.func, ast.Name) and call.func.id in self.function_nodes:
-            # A function that writes no name the receiver reads, and changes no object, leaves the receiver be.
-            writes = self.model.writes.get(call.func.id, frozenset())
-            names = {node.id for node in ast.walk(receiver) if isinstance(node, ast.Name)}
-            return not (names & writes) and call.func.id not in self._heap_changers()
-        return self.is_isolated_construction(call)
-
-    def _heap_changers(self: "_Translator") -> frozenset[str]:
-        """Module functions that change objects, not only module names."""
-        return frozenset(
-            name
-            for name, node in self.function_nodes.items()
-            if any(
-                (isinstance(sub, ast.Call) and (self.is_construction(sub) or self.is_user_method_call(sub)))
-                or (isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store))
-                for sub in ast.walk(node)
-            )
-        )
-
-    def is_isolated_construction(self: "_Translator", call: ast.Call) -> bool:
-        """True for C(...) whose initialisation sets only the new object's own attributes."""
-        if not self.is_construction(call):
-            return False
-        info = self.classes.by_name[call.func.id]  # type: ignore[attr-defined]
-        for name in ("__init__", "__post_init__"):
-            method = info.methods.get(name)
-            if method is None:
-                continue
-            if method.node is None:
-                return False
-            self_name = method.node.args.args[0].arg if method.node.args.args else ""
-            for sub in ast.walk(method.node):
-                if isinstance(sub, ast.Call) and self.effects.changes_state(sub):
-                    return False
-                if (
-                    isinstance(sub, ast.Attribute)
-                    and isinstance(sub.ctx, ast.Store)
-                    and not (isinstance(sub.value, ast.Name) and sub.value.id == self_name)
-                ):
-                    return False
-                if isinstance(sub, ast.Global):
-                    return False
-        return True
-
     def is_construction(self: "_Translator", call: ast.Call) -> bool:
         return (
             isinstance(call.func, ast.Name)
@@ -689,24 +639,6 @@ class ObjectTranslation:
             env,
             lambda base: self._stored(value, env, lambda after, stored: store(base, after, stored)),
         )
-
-
-def names_changed_in_place(tree: ast.Module) -> frozenset[str]:
-    """The variables some code changes a container of in place: items in items.append(x) or items[k] = v."""
-    return frozenset(name for node in ast.walk(tree) if (name := _changed_name(node)) is not None)
-
-
-def _changed_name(node: ast.AST) -> str | None:
-    """The variable a container change starts from: items in items.append(x) or items[k] = v."""
-    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del):
-        target: ast.expr = node.value
-    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in BUILTIN_MUTATORS:
-        target = node.func.value
-    else:
-        return None
-    while isinstance(target, ast.Subscript):
-        target = target.value
-    return target.id if isinstance(target, ast.Name) else None
 
 
 def _is_super(node: ast.expr) -> bool:

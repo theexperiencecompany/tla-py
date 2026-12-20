@@ -65,17 +65,11 @@ IN_PLACE: dict[type[ast.operator], tuple[str, str]] = {
 class HeapTranslation:
     """Translator methods for containers in the heap; self is the _Translator."""
 
-    holds_containers: bool
     _used_values: tuple[frozenset[str], frozenset[str]] | None = None
-
-    @property
-    def has_heap(self: "_Translator") -> bool:
-        """Is there a heap: objects of the model's classes, or lists, dicts and sets as heap objects?"""
-        return self.classes.is_used or self.holds_containers
 
     def _load(self: "_Translator", value: str, env: str) -> str:
         """The plain value of a read: what it refers to, copied out of the heap."""
-        if not self.holds_containers or f"{env}." not in value:
+        if f"{env}." not in value:
             return value
         loaded = f"Load({env}.{HEAP_FIELD}, {value})"
         if value in self.plain_reads:
@@ -84,8 +78,6 @@ class HeapTranslation:
 
     def _shallow(self: "_Translator", value: str, env: str) -> str:
         """The container a raw value refers to, its items still references: what indexing and iteration read."""
-        if not self.holds_containers:
-            return value
         return f"D({env}.{HEAP_FIELD}, {value})"
 
     def _is_stored(self: "_Translator", value: str) -> bool:
@@ -94,7 +86,7 @@ class HeapTranslation:
 
     def _stored(self: "_Translator", value: str, env: str, then: Callable[[str, str], str]) -> str:
         """Store value: its plain containers move into the heap; then(env after, the value as stored)."""
-        if not self.holds_containers or self._is_stored(value):
+        if self._is_stored(value):
             return then(env, value)
         stored, after = self._fresh("a"), self._fresh("e")
         return (
@@ -113,9 +105,8 @@ class HeapTranslation:
 
     def _entered(self: "_Translator", operator: str, values: list[str], env: str) -> str:
         """F_op run on a new env from env, its parameters bound to values, stored first."""
-        state = [env] if self.state else []
-        if not self.holds_containers or all(self._is_stored(value) for value in values):
-            return f"Call(F_{operator}, Env_{operator}({', '.join([*state, *values])}))"
+        if all(self._is_stored(value) for value in values):
+            return f"Call(F_{operator}, Env_{operator}({', '.join([env, *values])}))"
         stored = self._fresh("al")
         bound = [f"{stored}.v[{index}]" for index in range(1, len(values) + 1)]
         return (
@@ -125,8 +116,6 @@ class HeapTranslation:
 
     def _returned(self: "_Translator", result: str, env: str, *, raw: bool) -> str:
         """What a call run inside an expression returns, against the caller's heap: raw, or as a plain value."""
-        if not self.holds_containers:
-            return f"{result}.ret"
         lift = "Lift" if raw else "LiftLoad"
         return f"{lift}({env}.{HEAP_FIELD}, {result}.{HEAP_FIELD}, {result}.ret)"
 
@@ -164,8 +153,7 @@ class HeapTranslation:
     def is_dynamic_call(self: "_Translator", call: ast.Call, function: "_Function", renames: dict[str, str]) -> bool:
         """A call through a variable: write(x) after write = parts.append, or a function passed as an argument."""
         return (
-            self.holds_containers
-            and isinstance(call.func, ast.Name)
+            isinstance(call.func, ast.Name)
             and call.func.id not in self.function_nodes
             and (call.func.id in function.locals or call.func.id in renames or call.func.id in self.state)
         )
@@ -232,8 +220,7 @@ class HeapTranslation:
     def is_advance(self: "_Translator", call: ast.Call) -> bool:
         """next(it) or next(it, default) on an iterator a name holds: a change of the heap, so a statement."""
         return (
-            self.holds_containers
-            and isinstance(call.func, ast.Name)
+            isinstance(call.func, ast.Name)
             and call.func.id == "next"
             and call.func.id not in self.function_nodes
             and getattr(self.model.module, "next", builtins.next) is builtins.next

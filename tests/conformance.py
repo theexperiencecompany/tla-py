@@ -93,8 +93,8 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
             continue
         kind, want = expected(case)
         # With lists, dicts and sets in the heap, what a probe returns is read out of its heap.
-        returned = f"Load(r.{HEAP_FIELD}, r.ret)" if translator.holds_containers else "r.ret"
-        call = f"F_p{index}(Env_p{index}{EMPTY_HEAP if translator.has_heap else ''})"
+        returned = f"Load(r.{HEAP_FIELD}, r.ret)"
+        call = f"F_p{index}(Env_p{index}{EMPTY_HEAP})"
         if kind == "gap":
             check = (
                 f'LET r == {call} IN IF r.ctl = "raise" /\\ r.exc.cls = "TlaPyGap" THEN Out({index}, "gap", r.exc.msg) '
@@ -122,7 +122,7 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
         "EXTENDS PyLib",
         'Out(i, verdict, detail) == ToString(i) \\o "|" \\o verdict \\o "|" \\o detail',
         "ToFrozenSet(s) == LET r == ToSet(s) IN IF IsExc(r) THEN r ELSE PyFrozenSet(r.v)",
-        *(translator.classes.definitions() if translator.has_heap else []),
+        *translator.classes.definitions(),
         *([f"RECURSIVE {', '.join(translator.recursive)}"] if translator.recursive else []),
         *(translator._env_operator(function) for function in functions),
         *translator.definitions,

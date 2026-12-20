@@ -20,20 +20,8 @@ TEMP_PREFIX = "_tlapy_t"
 class Hoister:
     """Rewrite one function's body; is_effect says which calls must stand alone."""
 
-    def __init__(
-        self,
-        is_effect: Callable[[ast.Call], bool],
-        is_container_method: Callable[[ast.Call], bool],
-        is_isolated: Callable[[ast.Call, ast.expr], bool],
-        changed_names: frozenset[str] = frozenset(),
-    ) -> None:
-        """is_container_method: a call that may change a list, dict or set receiver in place, which has no
-        object identity to bind; is_isolated: an effect that can't change what such a receiver (the second
-        argument) refers to."""
+    def __init__(self, is_effect: Callable[[ast.Call], bool]) -> None:
         self.is_effect = is_effect
-        self.is_container_method = is_container_method
-        self.is_isolated = is_isolated
-        self.changed_names = changed_names
         self.globals: set[str] = set()
         self.counter = itertools.count(1)
 
@@ -209,15 +197,6 @@ class Hoister:
     def _call(self, node: ast.Call, prelude: list[ast.stmt], *, is_top: bool) -> ast.expr:
         new = copy.copy(node)
         receiver = [node.func.value] if isinstance(node.func, ast.Attribute) else []
-        if receiver and self.is_container_method(node):
-            # Python reads the receiver first; a copy in a temporary would be changed instead of the container.
-            effects = [sub for argument in [*node.args, *node.keywords] for sub in ast.walk(argument)]
-            if self._has_effect(receiver[0]) or any(
-                isinstance(sub, ast.Call) and self.is_effect(sub) and not self.is_isolated(sub, receiver[0])
-                for sub in effects
-            ):
-                raise self._error(f"a call that changes state in the arguments of .{node.func.attr}", node)  # type: ignore[attr-defined]
-            receiver = []
         ordered = sorted(
             [*node.args, *(keyword.value for keyword in node.keywords)], key=lambda item: (item.lineno, item.col_offset)
         )
@@ -232,26 +211,13 @@ class Hoister:
             return self._bind(new, prelude)
         return new
 
-    def _check_held(self, operand: ast.expr, effects: list[ast.Call]) -> None:
-        """An operand read before a state change holds a copy in TLA+; refuse when the change could alter it."""
-        reads_container = any(isinstance(sub, ast.Name) and sub.id in self.changed_names for sub in ast.walk(operand))
-        if reads_container and not all(self.is_isolated(effect, operand) for effect in effects):
-            raise self._error("a call that changes state after reading a container it may change", operand)
-
     def _operands(self, children: list[ast.expr], prelude: list[ast.stmt]) -> list[ast.expr]:
         """Rewrite children evaluated left to right; bind each one evaluated before a later state change."""
         last = max((index for index, child in enumerate(children) if self._has_effect(child)), default=-1)
-        later_effects = [
-            sub
-            for child in children[1:]
-            for sub in ast.walk(child)
-            if isinstance(sub, ast.Call) and self.is_effect(sub)
-        ]
         result = []
         for index, child in enumerate(children):
             rewritten = self._expr(child, prelude, is_top=False)
             if index < last and not isinstance(rewritten, ast.Constant):
-                self._check_held(child, later_effects)
                 rewritten = self._bind(rewritten, prelude)
             result.append(rewritten)
         return result

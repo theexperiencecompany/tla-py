@@ -27,7 +27,7 @@ from tla_py.crosscheck import find_differences
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
 from tla_py.tasks import UnschedulableAwaitError
-from tla_py.tlc import run_tlc
+from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome, Result
 
@@ -92,7 +92,11 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
         refused = direct if isinstance(direct, Exception) else spec
         side = "python" if isinstance(direct, Exception) else "tla"
         return f"REFUSED-{side.upper()}-ONLY", f"{type(refused).__name__}: {refused}"[:200]
-    tlc = run_tlc(model, spec, is_strict_throws=False, workdir=work, max_tasks=2).result
+    try:
+        tlc = run_tlc(model, spec, is_strict_throws=False, workdir=work, max_tasks=2).result
+    except TranslationGapError as error:
+        # TLC reached code tla-py stops at as it runs: a refusal, never a verdict that could be wrong.
+        return "refused", f"TLC stopped at a gap: {error}".splitlines()[0][:200]
     differences = find_differences(direct, tlc)
     detail = f"{direct.outcome} {direct.distinct}"
     if direct.outcome is Outcome.TEMPORAL and tlc.outcome is Outcome.TEMPORAL:

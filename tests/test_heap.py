@@ -99,7 +99,7 @@ def grow_set() -> None:
 
 
 def agree() -> bool:
-    return items == view and 2 not in seen
+    return items == view and (2 in seen) == (2 in alias)
 """
 
 DICT_AND_SET = """
@@ -350,7 +350,7 @@ def not_both() -> bool:
         (PARAMETER_CHANGED, Outcome.INVARIANT),
         (LOCAL_ROW, Outcome.INVARIANT),
         (SHARED_BY_OBJECTS, Outcome.PASSED),
-        (AUGMENTED, Outcome.INVARIANT),
+        (AUGMENTED, Outcome.PASSED),
         (DICT_AND_SET, Outcome.PASSED),
         (FOR_ROWS, Outcome.PASSED),
         (ITERATORS, Outcome.PASSED),

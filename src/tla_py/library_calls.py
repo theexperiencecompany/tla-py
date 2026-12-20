@@ -250,7 +250,14 @@ class LibraryCalls:
                 if raw is None
                 else self._shallow(self._expr(receiver, function, env, renames, raw=True), env)
             )
-        expressions += [self._value_or_iteration(source, function, env, renames) for source in sources]
+        # A sharing method's default is returned as it is: d.get(k, items) is items itself.
+        defaults = {id(argument) for param, argument in bound if param.name == "default" and argument is not None}
+        expressions += [
+            self._expr(source, function, env, renames, raw=True)
+            if raw is not None and id(source) in defaults
+            else self._value_or_iteration(source, function, env, renames)
+            for source in sources
+        ]
         offset = 0 if receiver is None else 1
 
         def fill(values: list[str]) -> str:

@@ -396,6 +396,28 @@ def short() -> bool:
 """
 
 
+GET_DEFAULT_SHARED = """
+from typing import Literal
+
+items: list[int] = []
+table: dict[str, list[int]] = {}
+
+
+def _pick(key: str) -> list[int]:
+    return table.get(key, items)
+
+
+def add(k: Literal["a", "b"]) -> None:
+    found = _pick(k)
+    if len(found) < 2:
+        found.append(1)
+
+
+def items_short() -> bool:
+    return len(items) < 2
+"""
+
+
 @pytest.mark.parametrize(
     ("source", "outcome"),
     [
@@ -420,6 +442,7 @@ def short() -> bool:
         (REPEATED_ITEM, Outcome.PASSED),
         (LAMBDA_VALUES, Outcome.INVARIANT),
         (LAMBDA_SHARES_CAPTURED_LIST, Outcome.INVARIANT),
+        (GET_DEFAULT_SHARED, Outcome.INVARIANT),
     ],
     ids=[
         "aliased-names",
@@ -443,6 +466,7 @@ def short() -> bool:
         "repeated-item",
         "lambda-values",
         "lambda-shares-captured-list",
+        "get-default-shared",
     ],
 )
 def test_shared_containers_agree_with_python(source: str, outcome: Outcome, tmp_path: Path):

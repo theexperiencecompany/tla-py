@@ -4,8 +4,8 @@ With is_async, the actions are async and await between statements and inside loo
 lists, so another task changes a container while one holds it across an await.
 
 Every statement either makes two holders of one container (an alias, a container inside another, a
-call that returns its argument) or changes a container in place through one holder, so the heap
-translation is fuzzed against Python's own sharing. Guards cap every list at three items.
+call that returns its argument, a lambda over one, [[]] * n) or changes a container in place through
+one holder, so the heap translation is fuzzed against Python's own sharing. Guards cap every list at three items.
 """
 
 import random
@@ -50,6 +50,9 @@ HEAP_STATEMENTS = [
     "view = grid[0] = [v]",
     "top = inner = []\ninner.append(v)\ngrid[v % 2] = top",
     "first = second = table.setdefault(k, [])\nif len(first) < 2:\n    second.append(v)",
+    "grid = [[]] * 2\nif len(grid[v]) < 3:\n    grid[v].append(n)",
+    "push = lambda value: _push(view, value)\npush(v)",
+    "pick = lambda key: table.get(key, items)\nfound = pick(k)\nif len(found) < 3:\n    found.append(n)",
 ]
 
 ASYNC_HEAP_STATEMENTS = [

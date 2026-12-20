@@ -39,3 +39,8 @@ tla-py found these 24 bugs in Python libraries. Each page has the model, tla-py'
 - [werkzeug](werkzeug-options-header-empty.md): parse_options_header discards parameters when the primary header value is empty.
 - [werkzeug](werkzeug-authorization-scheme-case.md): werkzeug Authorization('Basic', ...) emits parameters instead of a Basic token.
 - [werkzeug](werkzeug-authorization-missing-password.md): werkzeug Authorization for Basic auth encodes the literal password 'None' when no password is given.
+- [urllib3](urllib3-url-authority-slash.md): urllib3 Url.url omits the // before an authority when there is no scheme, breaking userinfo round trips.
+- [hyperlink](hyperlink-url-set-order.md): hyperlink URL.set inserts a new query parameter before the last existing parameter.
+- [netaddr](netaddr-ipv4-conversion-range.md): netaddr .ipv4() converts unmappable IPv6 values into negative addresses instead of raising AddrConversionError.
+- [netaddr](netaddr-ipv4-network-prefix.md): netaddr IPNetwork('::/0').ipv4() subtracts 96 from the prefix and raises AddrFormatError for a negative prefix.
+- [rfc3986](rfc3986-validator-case.md): rfc3986 Validator rejects allowed schemes and hosts when the URI writes them in uppercase.

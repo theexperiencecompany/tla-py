@@ -1,5 +1,82 @@
 # Changelog
 
+## [0.4.0](https://github.com/theexperiencecompany/tla-py/compare/v0.3.0...v0.4.0) (2026-12-20)
+
+
+### Features
+
+* *x at the end of a call's positional arguments, and int format types x, X, o and b ([a9badf9](https://github.com/theexperiencecompany/tla-py/commit/a9badf9658dee26b3d72022d970158c6c9600f49))
+* *x in a call and int format types x, X, o, b; the division gap documented ([2b5f96a](https://github.com/theexperiencecompany/tla-py/commit/2b5f96afc3f05a3417bd5b6b8c1bb489cdaeef87))
+* a C function is translated from the pure-Python version its module falls back to ([6b54bdb](https://github.com/theexperiencecompany/tla-py/commit/6b54bdb6843d6c0ca9431e1c32ead70c1b5506b2))
+* a call that changes state may sit in one arm of an if-expression or the right of and/or ([4e69415](https://github.com/theexperiencecompany/tla-py/commit/4e69415b11df20abe6d4e2e7ae862599f1603e96))
+* a regular expression the code builds at run time is compiled when the call runs ([64f7387](https://github.com/theexperiencecompany/tla-py/commit/64f738741092f1afeb78706b79995ab732f24f71))
+* a str may hold every ASCII character, control characters included ([4c382ca](https://github.com/theexperiencecompany/tla-py/commit/4c382ca272e3b28fc2f5023650e2a063f70a1a14))
+* async for over the module's own async generators translates to TLA+ ([674964b](https://github.com/theexperiencecompany/tla-py/commit/674964b3be0ba740eca817fcda46175e5e5b31aa))
+* async for over the module's own async generators translates to TLA+ ([6d067af](https://github.com/theexperiencecompany/tla-py/commit/6d067af152336378a28a0da65f7b8f26742ed6d8))
+* bytes values: literals, encode and decode, and the text methods over bytes ([6628b3a](https://github.com/theexperiencecompany/tla-py/commit/6628b3aec5a8f0853e23e439388f6a5f8c12bb32))
+* check whole async frameworks: every task scheduled, deterministic replays, crash mode ([#20](https://github.com/theexperiencecompany/tla-py/issues/20)) ([8bfee9e](https://github.com/theexperiencecompany/tla-py/commit/8bfee9ec6e0e7ae76da7ac099c4ff4f981d884f1))
+* classes from other modules are translated from their class statements ([1d9a2b5](https://github.com/theexperiencecompany/tla-py/commit/1d9a2b589bede4f8da0cb98aab6d861f3b3f4160))
+* classes with their own special methods, __slots__, type(x) and library exceptions ([b7c2dd8](https://github.com/theexperiencecompany/tla-py/commit/b7c2dd8b2a2a06bb643a2ad0940e612e86f1f6e9))
+* classes with their own special methods, __slots__, type(x) and library exceptions ([7b059c3](https://github.com/theexperiencecompany/tla-py/commit/7b059c3de676d128f104397745c063769296d282))
+* d[k] += 1 runs __missing__ too; the heap lanes fuzz namedtuples and dict subclasses ([e202dcd](https://github.com/theexperiencecompany/tla-py/commit/e202dcd237ef9ca4b7500c4f99ce1a80fd361477))
+* float() of a string reads it exactly as CPython does ([7b44d6c](https://github.com/theexperiencecompany/tla-py/commit/7b44d6caea6adad0d2799431291882ac135283eb))
+* float() of a string reads it exactly as CPython does, errors included ([0295d0b](https://github.com/theexperiencecompany/tla-py/commit/0295d0b4baeff99ce53966a74c17a26e78b70668))
+* generators, lazily filled library caches, characters past ASCII, and ints past TLC's range ([de51b35](https://github.com/theexperiencecompany/tla-py/commit/de51b35bb1c0325211460326919d8143154cf07a))
+* generators, lazily filled library caches, characters past ASCII, ints past TLC's range ([8a40399](https://github.com/theexperiencecompany/tla-py/commit/8a4039915341ce20f985ca8d8414024634275add))
+* lambdas are values, [[]] * n shares its item, and pattern.sub takes a function ([fb67851](https://github.com/theexperiencecompany/tla-py/commit/fb67851b1fe8de523a7f1c3fe422f5722c0f46d3))
+* lambdas as values, [[]] * n, and pattern.sub with a function ([a70e007](https://github.com/theexperiencecompany/tla-py/commit/a70e0075ba4c32ec540459e6ee3f29cbea4d3702))
+* library code translated end to end: control characters, bytes, C fallbacks, built patterns, library classes ([8f18a2b](https://github.com/theexperiencecompany/tla-py/commit/8f18a2b0a9ef395469755935c6e5b8cba5fcb7fb))
+* lists, dicts and sets are shared heap objects in async models too ([47f67fb](https://github.com/theexperiencecompany/tla-py/commit/47f67fba6046c3937915f036a4873ead2ceddd69))
+* lists, dicts and sets are shared heap objects in async models too ([d658161](https://github.com/theexperiencecompany/tla-py/commit/d658161a28be48e5ecec23746046d3b49d94d4ef))
+* lists, dicts, sets and iterators are shared heap objects in the TLA+ translation ([#26](https://github.com/theexperiencecompany/tla-py/issues/26)) ([2b28701](https://github.com/theexperiencecompany/tla-py/commit/2b28701b7097c4375ce16b75755691ab116b253a))
+* namedtuples and dict subclasses are values that keep their class ([b7e961c](https://github.com/theexperiencecompany/tla-py/commit/b7e961c5b93af6ad2138c940b25388afbc2db39e))
+* namedtuples and dict subclasses are values that keep their class ([745b21e](https://github.com/theexperiencecompany/tla-py/commit/745b21e11b9a5385e1ca925782b570fc58dd0368))
+* super() calls and await inside finally are translated ([daf2a6f](https://github.com/theexperiencecompany/tla-py/commit/daf2a6f24a2dad5a6e289b510d8424abe4b65f60))
+* super() method calls and an await inside finally are translated ([f8bb888](https://github.com/theexperiencecompany/tla-py/commit/f8bb8885b45fb77ea379c4fb58b3d6b3b9fc43d6))
+
+
+### Bug Fixes
+
+* a call through a variable fails at run time on a callee that doesn't fit, not at translation ([b106902](https://github.com/theexperiencecompany/tla-py/commit/b10690202a3c3c4613c5af6c933014541a60bcf0))
+* a chained comparison inside a generator no longer crashes the translator ([c4cb64c](https://github.com/theexperiencecompany/tla-py/commit/c4cb64ce6e1398796f6ea76fc6c314c4aa899cf7))
+* a lambda tla-py refuses stops library code only where it runs ([7cc4f58](https://github.com/theexperiencecompany/tla-py/commit/7cc4f58df3a2aa9607cbfbb73beb89f479d59ca7))
+* a loop over a dict whose keys change at one size stops at a gap, and keying it no longer crashes ([350c729](https://github.com/theexperiencecompany/tla-py/commit/350c72943eb2f8a7a241ce11a01064bb2533171d))
+* a step's written fields follow calls made through Call ([4fca381](https://github.com/theexperiencecompany/tla-py/commit/4fca38127b1a8dc95a6a71a66adc00f9b0bd1b33))
+* an invariant may call pattern.sub with a function ([4d5ae04](https://github.com/theexperiencecompany/tla-py/commit/4d5ae042c4ca571d738ae9d896c4b7cd5bce8e25))
+* d.get(k, default) returns the default itself, not a copy ([f45ad4b](https://github.com/theexperiencecompany/tla-py/commit/f45ad4bc35ea1b6d2b351044e2734a0d14ac35a4))
+* dict(d) shares d's values, as Python's shallow copy does ([e295c07](https://github.com/theexperiencecompany/tla-py/commit/e295c07a1c95641dc19e2b9cbef8fe9c98afd1af))
+* dict(d) shares d's values, as Python's shallow copy does ([9636df5](https://github.com/theexperiencecompany/tla-py/commit/9636df57f4891a17093990822b764aa1aa4d313c))
+* explain names library code as the library names it, not by tla-py's grafted names ([5bf9504](https://github.com/theexperiencecompany/tla-py/commit/5bf9504cec22e08821b25004f440fb1596cce2c4))
+* Pattern.search, match and fullmatch start at pos and stop at endpos ([d7e06f9](https://github.com/theexperiencecompany/tla-py/commit/d7e06f921dcdbca6f37acd11f4cf043d5715c83d))
+* Pattern.search, match and fullmatch start at pos and stop at endpos ([#28](https://github.com/theexperiencecompany/tla-py/issues/28)) ([e622917](https://github.com/theexperiencecompany/tla-py/commit/e62291733256209369c2cf1e02a58fa95117a3d6))
+* the alphabet reads only plain data from classes and objects, never a Pydantic model's machinery ([ecc2d9b](https://github.com/theexperiencecompany/tla-py/commit/ecc2d9b272d6b7121f7e42293422a6d61b4b4781))
+* the async engine keys a namedtuple or dict subclass by its contents ([1ba96d9](https://github.com/theexperiencecompany/tla-py/commit/1ba96d94c2d157a338fc6f91aaec88c3f074f2a4))
+* TLC gets a 64 MB thread stack, so a deep chain of calls doesn't overflow it ([b1d7dd0](https://github.com/theexperiencecompany/tla-py/commit/b1d7dd0a25e38a7e46c1f133441071c863115360))
+
+
+### Performance Improvements
+
+* a translated function call is a leaf to TLC's level walk, so library models start at once ([ac3ff94](https://github.com/theexperiencecompany/tla-py/commit/ac3ff947b8e8dbf48bf01d52db7477420a068b6f))
+* TLC starts library models at once (calls are leaves to its level walk) ([5f88509](https://github.com/theexperiencecompany/tla-py/commit/5f885094f7658d664cd2a9d8906672d69213353b))
+
+
+### Documentation
+
+* 23 more bug pages (round 2) ([#37](https://github.com/theexperiencecompany/tla-py/issues/37)) ([03d016b](https://github.com/theexperiencecompany/tla-py/commit/03d016b19e68080e69f5f5f5d3dd70b0a55b5580))
+* 30 more bug pages (round 3) and round-2 issue links ([#38](https://github.com/theexperiencecompany/tla-py/issues/38)) ([63c5734](https://github.com/theexperiencecompany/tla-py/commit/63c573408a6aa25f12333986f57e534e88665d13))
+* a short homepage for newcomers; red/green diffs and fix sizes on bug pages ([#29](https://github.com/theexperiencecompany/tla-py/issues/29)) ([9f6b737](https://github.com/theexperiencecompany/tla-py/commit/9f6b737c08c68e80d6dc5ee54c3b046706509cc4))
+* async for over the module's own async generators translates ([7bc7c2b](https://github.com/theexperiencecompany/tla-py/commit/7bc7c2b2a5838a745f8f62d9a27e22c9832a4194))
+* bugs found in Python libraries (24 pages) ([#23](https://github.com/theexperiencecompany/tla-py/issues/23)) ([cc66650](https://github.com/theexperiencecompany/tla-py/commit/cc6665030302cddd1dce523093ee5b92ec6f41b1))
+* calmer site styling, a left sidebar on every page and quieter charts ([#32](https://github.com/theexperiencecompany/tla-py/issues/32)) ([b06defc](https://github.com/theexperiencecompany/tla-py/commit/b06defc1836b01ad0ba90e7084971456c85aad1c))
+* finding bugs, the method for scanning a codebase alone or with agents, and its skill ([#18](https://github.com/theexperiencecompany/tla-py/issues/18)) ([1307445](https://github.com/theexperiencecompany/tla-py/commit/130744562d79037d879862c8e1abcffe2d9934ac))
+* generators, library caches and characters past ASCII, in plain words ([d8b9b54](https://github.com/theexperiencecompany/tla-py/commit/d8b9b542b8525a5696406cf0a8ed2d5fbd728b84))
+* library code translated from its source, in plain words; tick classes and objects ([c1b08b7](https://github.com/theexperiencecompany/tla-py/commit/c1b08b78661036af1c4af693a7e80ffef4eadfe1))
+* namedtuples and dict subclasses from a library translate too ([bf75322](https://github.com/theexperiencecompany/tla-py/commit/bf75322f85d8f7a27040b4c967fd2b2486835e4d))
+* redesign the homepage and Bugs found page ([#31](https://github.com/theexperiencecompany/tla-py/issues/31)) ([5702997](https://github.com/theexperiencecompany/tla-py/commit/570299708feec4740cff08ce97edd27a7c25d13c))
+* say where library code tla-py can't translate stops ([e192dbd](https://github.com/theexperiencecompany/tla-py/commit/e192dbd15e61f8ecdc53f8e519a789c72cee0e3a))
+* show live GitHub issue and PR status on bug pages ([#30](https://github.com/theexperiencecompany/tla-py/issues/30)) ([0d9616e](https://github.com/theexperiencecompany/tla-py/commit/0d9616e1e628584ea7d59bede661e366ec15e800))
+* special methods, __slots__, type(x) and library exceptions, in plain words ([cf3fe91](https://github.com/theexperiencecompany/tla-py/commit/cf3fe913faf53402e50863250b7d5a299efb17bb))
+
 ## [0.3.0](https://github.com/theexperiencecompany/tla-py/compare/v0.2.0...v0.3.0) (2026-12-19)
 
 

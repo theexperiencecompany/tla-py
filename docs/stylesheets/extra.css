@@ -1,0 +1,7 @@
+/* Diff blocks on bug pages: added lines green, removed lines red. */
+.highlight .gi { color: #1a7f37; background: rgba(46, 160, 67, 0.15); display: inline-block; width: 100%; }
+.highlight .gd { color: #cf222e; background: rgba(248, 81, 73, 0.15); display: inline-block; width: 100%; }
+.highlight .gu, .highlight .gh { color: var(--md-default-fg-color--light); }
+/* Fix-size badges in the bugs list. */
+.fix-add { color: #1a7f37; font-weight: 600; }
+.fix-del { color: #cf222e; font-weight: 600; }

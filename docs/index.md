@@ -1,57 +1,66 @@
 # tla-py
 
-**Find the bugs your tests miss.** You write down a rule your code must always keep. tla-py tries every way your functions can be called, in every order, and shows you the shortest sequence of calls that breaks the rule.
+**tla-py finds the bugs your tests miss.**
 
-Tests check the situations you thought of. tla-py checks the ones you didn't: two requests at the same time, a retry after a failure, a write that lands just before a timeout.
+A test checks one situation you thought of. tla-py checks *all* of them: every input, every
+order of calls, every point where two things run at once. When something breaks, it shows you
+the shortest list of steps that causes it.
 
-Here's a bank deposit with a hidden bug:
+## In one minute
+
+You write normal Python, plus one function that says what must always be true:
 
 ```python
-# deposit.py: two clients read the balance, then write it back plus one
-from typing import Literal
+import asyncio
 
-balance = 0
-seen: dict[str, int | None] = {"alice": None, "bob": None}
-done = {"alice": False, "bob": False}
+tickets = 1
+sold = 0
 
 
-def read(client: Literal["alice", "bob"]) -> None:
-    if done[client] or seen[client] is not None:
-        return
-    seen[client] = balance
+async def buy() -> None:
+    global tickets, sold
+    if tickets > 0:
+        await asyncio.sleep(0)  # say, waiting for the payment
+        tickets -= 1
+        sold += 1
 
 
-def write(client: Literal["alice", "bob"]) -> None:
-    global balance
-    value = seen[client]
-    if value is None:
-        return
-    balance = value + 1
-    seen[client] = None
-    done[client] = True
-
-
-def counts_every_deposit() -> bool:
-    return not (done["alice"] and done["bob"]) or balance == 2
+def never_oversold() -> bool:
+    return sold <= 1
 ```
+
+tla-py tries every way two buyers can overlap:
 
 ```text
-$ tla-py deposit.py
-Error: Invariant counts_every_deposit is violated.
-State 1: <Initial predicate>
-State 2: <read('alice')>
-State 3: <read('bob')>
-State 4: <write('alice')>
-State 5: <write('bob')>     balance = 1
+$ tla-py tickets.py
+Error: Invariant never_oversold is violated.
+State 2: <buy() [task 1]>              both buyers see 1 ticket left...
+State 3: <buy() [task 2]>
+State 4: <buy() resumes [task 1]>
+State 5: <buy() resumes [task 2]>      ...so one ticket is sold twice
 ```
 
-Both clients read the balance (0) before either writes it back, so one deposit is lost. Nobody wrote a test for that order. tla-py found it because it tries every order.
+A test that calls `buy()` twice in a row would pass. The bug only shows when the two calls
+overlap, and tla-py tries that for you.
 
-Under the hood, tla-py turns your Python into [TLA+](https://lamport.azurewebsites.net/tla/tla.html) and checks it with TLC, the official TLA+ checker. You never have to write or read TLA+ yourself.
+## What you need to know
+
+- **State** is any variable at the top of the file.
+- **Actions** are your functions. tla-py calls them with every input and in every order.
+- **Rules** are functions with no arguments that return `True` or `False`, like `never_oversold`.
+- tla-py turns all this into [TLA+](https://lamport.azurewebsites.net/tla/tla.html), the language
+  engineers at Amazon and Microsoft use to check distributed systems, and runs the official
+  checker. You never have to read TLA+ yourself.
+
+## Try it
 
 ```shell
-pip install tla-python     # needs Java 11+; the command is tla-py
-tla-py deposit.py
+pip install tla-python     # needs Java 11+
+tla-py tickets.py
 ```
 
-Next: [Quickstart](quickstart.md) · [Writing models](models.md) · [Async and real code](async-and-real-code.md)
+## Next
+
+- [Quickstart](quickstart.md): your first model, step by step
+- [Finding bugs](finding-bugs.md): checking a real library or app
+- [Bugs found](bugs/index.md): real bugs tla-py found in popular Python libraries

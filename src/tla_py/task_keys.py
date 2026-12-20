@@ -32,9 +32,16 @@ SEQUENCE_ITERATORS = tuple(
 class StateWalk(_Walk):
     """fingerprint's walk, knowing asyncio's objects; task_name names a task the same on every replay."""
 
-    def __init__(self, hook: Hook | None, task_name: Callable[[asyncio.Task], str]) -> None:
+    def __init__(
+        self,
+        hook: Hook | None,
+        task_name: Callable[[asyncio.Task], str],
+        frame_contents: Callable[[object, "StateWalk"], object] | None = None,
+    ) -> None:
         super().__init__(hook)
         self.task_name = task_name
+        # Keys a suspended frame's locals and stack: an async generator an async for holds is its frame.
+        self.frame_contents = frame_contents
         self.addresses = False
 
     def resolve(self, key: object) -> object:
@@ -114,6 +121,12 @@ class StateWalk(_Walk):
             (getattr(value, name) for name in ("cr_frame", "gi_frame", "ag_frame") if getattr(value, name, None)),
             None,
         )
+        if isinstance(value, types.AsyncGeneratorType) and frame is not None and self.frame_contents is not None:
+            # Its frame is shared state: the generator object is numbered, and keyed by what its frame holds.
+            return self._numbered(
+                value,
+                lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc]
+            )
         return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
 
     def _iterator(self, value: object) -> object:

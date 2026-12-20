@@ -212,6 +212,10 @@ ASYNC_STATEMENTS = [
     "pair = (n, await _get(v))\nn = (pair[0] + pair[1]) % 4",
     "n = max(n, await _get(v))",
     "await _locked_bump()",
+    "async for item in _count(v):\n    n = (n + item) % 4",
+    "async for item in _count(2):\n    await asyncio.sleep(0)\n    if item == v:\n        break\n"
+    "else:\n    flag = not flag",
+    "try:\n    async for item in _count_risky(v):\n        n = (n + item) % 4\nexcept ValueError:\n    n = 0",
 ]
 
 
@@ -257,6 +261,20 @@ def generate_async(seed: int) -> str:
         "    global n",
         "    async with lock:",
         "        await _bump(1)",
+        "",
+        "",
+        "async def _count(limit: int):",
+        "    i = 0",
+        "    while i < limit:",
+        "        await asyncio.sleep(0)",
+        "        yield (n + i) % 3",
+        "        i += 1",
+        "",
+        "",
+        "async def _count_risky(x: int):",
+        "    yield 1",
+        "    await _risky(x)",
+        "    yield 2",
         "",
     ]
     for index in range(rng.randint(1, 2)):

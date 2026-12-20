@@ -30,6 +30,7 @@ from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
+from tla_py.heap import CONTAINER
 from tla_py.hoist import Hoister
 from tla_py.lambdas import CLOSURE, REFUSED, lift_lambdas, signature_of
 from tla_py.library import (
@@ -42,7 +43,7 @@ from tla_py.library import (
     string_literal,
 )
 from tla_py.library_calls import UNRESOLVED, LibraryCalls
-from tla_py.lower import PENDING, AsyncLowering, LoweringError, entry_label
+from tla_py.lower import AGEN_SELF, PENDING, AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
 from tla_py.objects import HEAP, HEAP_FIELD, Classes, Decoder, instances
 from tla_py.properties import PropertyKind
@@ -778,9 +779,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         roots, maps = [], []
         for name, labels in self.lowering.out.function_labels.items():
             function = self.functions[name]
-            fields = [f"l_{param}" for param in function.params]
-            fields += [f"l_{local}" for local in sorted(function.locals - set(function.params))]
-            fields += function.extra_fields
+            fields = self._frame_fields(function)
             listed = ", ".join(f'"{label}"' for label in labels)
             values = [
                 f"PendingRet(e.{field_name})" if field_name.startswith(PENDING) else f"e.{field_name}"
@@ -795,6 +794,7 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             maps.append(f"pc \\in {{{listed}}} -> {mapped}")
         renumbered = ", ".join(f"{name} |-> Renumber(st.{name}, seen)" for name in others)
         return [
+            *self._generator_operators(),
             "(* The return value a pending way out of a finally block holds; it may refer into the heap. *)",
             'PendingRet(p) == IF "ret" \\in DOMAIN p THEN p.ret ELSE Unbound',
             'PendingMap(p, F(_)) == IF "ret" \\in DOMAIN p THEN [p EXCEPT !.ret = F(@)] ELSE p',
@@ -816,6 +816,48 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             "      ts |-> [s \\in 1..MaxTasks |-> IF ts[s] = Free THEN Free",
             "              ELSE [ts[s] EXCEPT !.fs = [i \\in DOMAIN @ |-> RenumberFrame(@[i], F)]]]]",
         ]
+
+    def _frame_fields(self, function: _Function) -> list[str]:
+        """A frame's fields in the order the heap walk visits them (FrameRoots)."""
+        fields = [f"l_{param}" for param in function.params]
+        fields += [f"l_{local}" for local in sorted(function.locals - set(function.params))]
+        return fields + function.extra_fields
+
+    def _generator_operators(self) -> list[str]:
+        """An async generator object is a heap entry holding its suspended frame: its pc and its fields, the
+        exception it handles first, in the walk's order, so Canon numbers what they refer to."""
+        lines = [
+            "AgenNew(h, fn, pc, v) ==",
+            f'  [h |-> Append(h, [cls |-> "{CONTAINER}",',
+            '                     v |-> [t |-> "agen", fn |-> fn, st |-> "new", pc |-> pc, v |-> v]]),',
+            "   v |-> CRef(Len(h) + 1)]",
+            "(* The heap with generator a's state replaced. *)",
+            f"AgenPut(e, a, st, pc, v) == [e EXCEPT !.{HEAP_FIELD} = [@ EXCEPT ![a.id] = [@ EXCEPT !.v =",
+            '  [t |-> "agen", fn |-> @.fn, st |-> st, pc |-> pc, v |-> v]]]]',
+        ]
+        for name in self.lowering.out.generators:
+            function = self.functions[name]
+            fields = ["cur", *(field for field in self._frame_fields(function) if field != AGEN_SELF)]
+            packed = ", ".join(f"e.{field}" for field in fields)
+            loaded = ", ".join(f"!.{field} = s[{index}]" for index, field in enumerate(fields, start=1))
+            unbound = ", ".join(["c", *("Unbound" for _ in function.params)])
+            lines += [
+                f"AgenPack_{name}(e) == <<{packed}>>",
+                f"AgenLoad_{name}(e, s) == [e EXCEPT {loaded}]",
+                "(* yield x: the frame goes back into its generator object, and x to the async for that resumed it. *)",
+                f"AgenYield_{name}(pc, e, x) ==",
+                f'  Exit([AgenPut(e, e.{AGEN_SELF}, "ready", pc, AgenPack_{name}(e)) EXCEPT !.ctl = "return",',
+                "        !.ret = x])",
+                f'AgenEnd_{name}(e) == Exit([AgenPut(e, e.{AGEN_SELF}, "done", "", <<>>) EXCEPT !.ret = PyNone])',
+                "(* The async for's next step: resume the generator's frame on top of the task's, as an await does. *)",
+                f"AgenNext_{name}(pc, into, e, a) ==",
+                f"  LET ag == e.{HEAP_FIELD}[a.id].v IN",
+                '  IF ag.st = "done" THEN Jump(pc, [e EXCEPT ![into] = PyNone])',
+                '  ELSE LET c == AgenPut(e, a, "running", "", <<>>) IN',
+                "       CallOut(pc, into, c, ag.pc,",
+                f"               [AgenLoad_{name}(Env_{name}({unbound}), ag.v) EXCEPT !.{AGEN_SELF} = a])",
+            ]
+        return lines
 
     def _object_action(self, name: str, function: _Function, params: list[str], variables: list[str]) -> list[str]:
         """A sync action over objects: graft argument objects into the heap, run, then renumber the heap."""

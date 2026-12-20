@@ -20,7 +20,7 @@ CONSUMERS = frozenset({"list", "tuple", "set", "frozenset", "sorted", "sum", "an
 NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
-def _own_nodes(node: ast.AST) -> list[ast.AST]:
+def own_nodes(node: ast.AST) -> list[ast.AST]:
     """Every node of a function's own body, not of the functions, lambdas or classes nested in it."""
     found = []
     stack = list(ast.iter_child_nodes(node))
@@ -32,9 +32,13 @@ def _own_nodes(node: ast.AST) -> list[ast.AST]:
     return found
 
 
+def is_async_generator(node: ast.AST) -> bool:
+    return isinstance(node, ast.AsyncFunctionDef) and any(isinstance(sub, ast.Yield) for sub in own_nodes(node))
+
+
 def is_generator(node: ast.AST) -> bool:
     return isinstance(node, ast.FunctionDef) and any(
-        isinstance(sub, ast.Yield | ast.YieldFrom) for sub in _own_nodes(node)
+        isinstance(sub, ast.Yield | ast.YieldFrom) for sub in own_nodes(node)
     )
 
 
@@ -42,7 +46,7 @@ def lower(node: ast.FunctionDef) -> ast.FunctionDef:
     """The generator as a function that collects what it yields in YIELDED: yield v appends v, yield from it
     appends each item of it. A yield whose value the body uses, and return with a value, are refused."""
     lowered = copy.deepcopy(node)
-    for sub in _own_nodes(lowered):
+    for sub in own_nodes(lowered):
         if isinstance(sub, ast.Return) and sub.value is not None:
             raise TranslationError(f"tla-py doesn't translate return with a value in a generator (line {sub.lineno})")
     lowered.body = [_collector(lowered), *_lowered_block(lowered.body)]

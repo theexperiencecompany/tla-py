@@ -31,7 +31,7 @@ def container_operators() -> list[str]:
         "RECURSIVE Load(_, _)",
         "(* x with every container it reaches copied out of the heap; objects stay references. *)",
         "Load(h, x) ==",
-        '  CASE x.t = "cref" -> IF h[x.id].v.t = "iter" THEN x ELSE Load(h, h[x.id].v)',
+        '  CASE x.t = "cref" -> IF h[x.id].v.t \\in {"iter", "agen"} THEN x ELSE Load(h, h[x.id].v)',
         "    [] x.t \\in Holders -> [x EXCEPT !.v = [i \\in 1..Len(@) |-> Load(h, @[i])]]",
         "    [] OTHER -> x",
         "RECURSIVE Alloc(_, _), AllocSeq(_, _)",

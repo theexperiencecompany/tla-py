@@ -7,6 +7,8 @@ verified: 2026-12-20
 fix: "+2 −2"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 does not clamp out-of-range rgb() components at parse time.
 

@@ -8,6 +8,8 @@ fix: "+11 −12"
 engine: python
 blocked: "tla-py can't translate the method .join (line 10)"
 found_by: idempotent
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 serializes a closing bracket inside an unclosed string in a block.
 

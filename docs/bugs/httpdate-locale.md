@@ -7,8 +7,68 @@ verified: 2026-12-20
 fix: "+5 −1"
 engine: python
 blocked: "tla-py can't translate the method .is_valid_httpdate (line 15)"
+issue: jamielinux/httpdate#12
 ---
 # httpdate formats HTTP dates with locale-dependent weekday and month names.
+
+<!-- status:start -->
+<span class="gh-open">:octicons-issue-opened-16:</span> [jamielinux/httpdate#12](https://github.com/jamielinux/httpdate/issues/12) is open.
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> [jamielinux/httpdate#13](https://github.com/jamielinux/httpdate/pull/13) open, by [@aryanranderiya](https://github.com/aryanranderiya), <span class="fix-add">+18</span> <span class="fix-del">−1</span>
+
+??? note "Diff"
+
+    ```diff
+    diff --git a/src/httpdate/httpdate.py b/src/httpdate/httpdate.py
+    index 6c9fa0b..5dd8ac8 100644
+    --- a/src/httpdate/httpdate.py
+    +++ b/src/httpdate/httpdate.py
+    @@ -300,7 +300,11 @@ def unixtime_to_httpdate(unixtime: int) -> str:
+             raise ValueError(msg) from None
+     
+         # IMF-fixdate format.
+    -    return date.strftime("%a, %d %b %Y %H:%M:%S GMT")
+    +    return (
+    +        f"{WEEKDAYS[date.weekday()][1]}, {date.day:02d} "
+    +        f"{list(MONTHS)[date.month - 1]} {date.year:04d} "
+    +        f"{date.hour:02d}:{date.minute:02d}:{date.second:02d} GMT"
+    +    )
+     
+     
+     def is_valid_httpdate(httpdate: str) -> bool:
+    diff --git a/tests/test_unixtime_to_httpdate.py b/tests/test_unixtime_to_httpdate.py
+    index 62f7f45..36124ab 100644
+    --- a/tests/test_unixtime_to_httpdate.py
+    +++ b/tests/test_unixtime_to_httpdate.py
+    @@ -1,6 +1,7 @@
+     # SPDX-FileCopyrightText: Copyright © 2023 Jamie Nguyen <j@jamielinux.com>
+     # SPDX-License-Identifier: MIT
+     
+    +import locale
+     import sys
+     
+     import pytest
+    @@ -50,3 +51,15 @@ def test_unixtime_good(value, expected):
+     def test_unixtime_bad(value):
+         with pytest.raises(ValueError, match="is out of range"):
+             unixtime_to_httpdate(value)
+    +
+    +
+    +def test_unixtime_locale_independent():
+    +    previous = locale.setlocale(locale.LC_TIME)
+    +    try:
+    +        try:
+    +            locale.setlocale(locale.LC_TIME, ("fr_FR", "UTF-8"))
+    +        except locale.Error:
+    +            pytest.skip("fr_FR.UTF-8 locale is not available")
+    +        assert unixtime_to_httpdate(784111777) == "Sun, 06 Nov 1994 08:49:37 GMT"
+    +    finally:
+    +        locale.setlocale(locale.LC_TIME, previous)
+    ```
+
+    [Full diff](https://github.com/jamielinux/httpdate/pull/13.diff)
+
+<!-- status:end -->
 
 On a machine using a French locale, formatting Unix timestamp 784111777 returns `dim., 06 nov. 1994 08:49:37 GMT`. That is not an IMF-fixdate: weekday and month names must be English, and the library's own `is_valid_httpdate` rejects the result.
 

@@ -7,8 +7,16 @@ verified: 2026-12-20
 fix: "+10 −2"
 engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
+issue: python/cpython#164087
 ---
 # urllib.robotparser decodes percent-encoded slashes when normalizing paths.
+
+<!-- status:start -->
+<span class="gh-open">:octicons-issue-opened-16:</span> [python/cpython#164087](https://github.com/python/cpython/issues/164087) is open.
+
+No pull request fixes this yet.
+
+<!-- status:end -->
 
 With `Disallow: /a/b`, `can_fetch("*", "http://x/a%2Fb")` returns False. A percent-encoded slash (`%2F`) is a reserved octet and identifies a different path than `/a/b`; RFC 9309 normalization only decodes unreserved characters.
 

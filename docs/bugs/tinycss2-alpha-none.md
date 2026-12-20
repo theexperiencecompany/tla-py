@@ -7,6 +7,8 @@ verified: 2026-12-20
 fix: "+9 −4"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 10)"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 rejects the valid CSS Color 4 none keyword for alpha.
 

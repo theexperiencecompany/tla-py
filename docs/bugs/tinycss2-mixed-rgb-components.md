@@ -7,6 +7,8 @@ verified: 2026-12-20
 fix: "+4 −3"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 rejects modern rgb() colors that mix percentages and numbers.
 

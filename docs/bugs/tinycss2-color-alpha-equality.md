@@ -7,6 +7,8 @@ verified: 2026-12-20
 fix: "+2 −1"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 9)"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 Color objects compare equal while ignoring alpha, breaking hashing.
 

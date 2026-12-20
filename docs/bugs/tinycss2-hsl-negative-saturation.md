@@ -7,6 +7,8 @@ verified: 2026-12-20
 fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 leaves negative hsl() saturation unclamped.
 

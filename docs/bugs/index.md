@@ -26,3 +26,11 @@ tla-py found these 24 bugs in Python libraries. Each page has the model, tla-py'
 - [cpython](email-utils-subminute-offset.md) <span class="fix-add">+2</span> <span class="fix-del">−0</span>: email.utils.format_datetime emits a six-digit zone for sub-minute UTC offsets.
 - [email-validator](email-validator-ascii-email-empty-local.md) <span class="fix-add">+1</span> <span class="fix-del">−1</span>: email-validator leaves ascii_email unset when an empty local part is allowed.
 - [httpdate](httpdate-locale.md) <span class="fix-add">+5</span> <span class="fix-del">−1</span>: httpdate formats HTTP dates with locale-dependent weekday and month names.
+
+## Round 2 — web
+
+- [cpython](mimetypes-add-type-stale-extension.md): mimetypes.guess_extension returns a stale extension for a type after add_type remaps its extension.
+- [cpython](mimetypes-add-type-case.md): mimetypes.add_type accepts uppercase types and extensions that guess_type and guess_extension cannot find.
+- [httpx](httpx-headers-len.md): len(httpx.Headers) counts duplicate header lines instead of distinct keys.
+- [httpx](httpx-queryparams-hash.md): Equal httpx.QueryParams objects have different hashes depending on parameter order.
+- [httpx](httpx-url-port-range.md): httpx.URL accepts out-of-range ports such as 65536 and -1.

@@ -325,7 +325,7 @@ Lists, dicts and sets are shared the way Python shares them: two names, two obje
 
 - A class's own `__eq__`, `__ne__`, `__len__`, `__bool__`, `__contains__`, `__getitem__`, `__repr__` and `__str__` run for `==`, `!=`, `len()`, `bool()`, `in`, `x[k]`, `str()`, `repr()` and f-strings, in Python's order (the left operand's `__eq__`, then the right's, then identity). Any other operation that would run a special method (an object's truth in an `if`, hashing it, comparing it inside a list, iterating it) stops the check with a gap. `__slots__` classes, `type(x)` as a value, and a library's own exception classes work too.
 
-A set of objects, a class with its own `__getattr__`, `__setattr__` or `__delattr__`, a subclass of `dict`, `tuple` or another built-in value type, and objects in a model with async actions are not translated yet.
+A set of objects, a class with its own `__getattr__`, `__setattr__` or `__delattr__`, a subclass of a built-in value type other than a namedtuple or a `dict` subclass (whose own methods, past `__missing__`, are refused), and objects in a model with async actions are not translated yet.
 
 ## Library code
 
@@ -338,7 +338,7 @@ A function or class the model imports from the standard library or site-packages
 - A regular expression is compiled by CPython's own parser when it is fixed in the code; one the code builds at run time (`re.sub("(?m)^" + margin, "", text)`) is compiled when the call runs, for literals, escapes, classes, `.`, `^`, `$`, groups, `|` and repeats under the flags `A`, `I`, `M` and `S`. Any other construct in a built pattern stops the check with the reason.
 - A float is held exactly, as a 32-bit int over a power of two, so `/` gives CPython's float when the quotient is one (`3 / 4`). A quotient that isn't (`2 / 255`) stops the check with a gap where it runs: CPython rounds it to a 53-bit float, which TLC's ints can't hold, and carrying the exact fraction instead would change what `str()`, `==` near the rounded value and every later float operation give.
 - A library line tla-py can't translate (a C call, a lambda, an int past TLC's 32-bit range) stops the check only when it runs, so the rest of the function is still checked. `--explain` names it.
-- A library class that subclasses a built-in value type (`dict`, `tuple`, `str`) is refused, since its objects behave as that type.
+- A namedtuple or `dict` subclass from a library is a tuple or dict that keeps its class, as one in the model is; one with methods of its own, or a subclass of another built-in value type (`str`), stops the check where it is used.
 
 ## Trusting the translation
 

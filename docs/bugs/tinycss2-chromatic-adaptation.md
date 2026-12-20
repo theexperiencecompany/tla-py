@@ -5,8 +5,11 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+17 −3"
+category: correctness
 engine: python
 blocked: "tla-py can't translate a value of type float to TLA+"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 converts xyz-d65 and Oklab colors to Lab without D65-to-D50 chromatic adaptation.
 

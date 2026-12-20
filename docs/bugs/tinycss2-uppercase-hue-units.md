@@ -5,8 +5,11 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+4 −4"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 rejects uppercase CSS angle units in color functions.
 

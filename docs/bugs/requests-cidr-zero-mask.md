@@ -5,10 +5,25 @@ stars: 54895
 downloads: 1494662656
 verified: 2026-12-20
 fix: "+1 −1"
+category: correctness
+logo: python
+featured: true
 engine: python
 blocked: "tla-py can't translate the call to is_valid_cidr (line 10)"
+issue: psf/requests#7665
 ---
 # requests.utils.is_valid_cidr rejects the valid /0 network mask.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [psf/requests#7665](https://github.com/psf/requests/issues/7665) <span class="gh-muted">· open</span>
+
+<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+
+</div>
+
+<!-- status:end -->
 
 `requests.utils.is_valid_cidr("0.0.0.0/0")` returns False. `/0` is a valid IPv4 CIDR prefix, and the library's own `address_in_network` handles it; the helper checks no_proxy CIDR entries.
 

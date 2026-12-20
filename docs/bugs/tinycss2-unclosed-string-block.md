@@ -5,9 +5,12 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+11 −12"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the method .join (line 10)"
 found_by: idempotent
+issue: none
+issue_reason: skipped
 ---
 # tinycss2 serializes a closing bracket inside an unclosed string in a block.
 

@@ -5,10 +5,73 @@ stars: 76868
 downloads: n/a (stdlib)
 verified: 2026-12-20
 fix: "+1 −1"
+category: correctness
+logo: python
 engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
+issue: python/cpython#164088
 ---
 # urllib.robotparser matches robots rules against URL fragments.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164088](https://github.com/python/cpython/issues/164088) <span class="gh-muted">· open</span>
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python/cpython#164097](https://github.com/python/cpython/pull/164097) <span class="gh-muted">· open · by</span> [@devashish10079](https://github.com/devashish10079) <span class="gh-muted">·</span> <span class="fix-add">+13</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #164097"
+
+    ```diff
+    diff --git a/Lib/test/test_robotparser.py b/Lib/test/test_robotparser.py
+    index 504180a282da370..e212842889d6c5e 100644
+    --- a/Lib/test/test_robotparser.py
+    +++ b/Lib/test/test_robotparser.py
+    @@ -511,6 +511,15 @@ class DisallowQueryStringTest(BaseRobotTest, unittest.TestCase):
+                '/yet/one/path?name=value&more']
+     
+     
+    +class URLFragmentTest(BaseRobotTest, unittest.TestCase):
+    +    robots_txt = """\\
+    +User-agent: *
+    +Disallow: /*private
+    +"""
+    +    good = ['https://example.com/public#/private']
+    +    bad = ['https://example.com/public/private']
+    +
+    +
+     class PercentEncodingTest(BaseRobotTest, unittest.TestCase):
+         robots_txt = """\
+     User-agent: *
+    diff --git a/Lib/urllib/robotparser.py b/Lib/urllib/robotparser.py
+    index d50cb70e03813ea..c4071dabfc227b2 100644
+    --- a/Lib/urllib/robotparser.py
+    +++ b/Lib/urllib/robotparser.py
+    @@ -217,7 +217,9 @@ def can_fetch(self, useragent, url):
+             # TODO: The private API is used in order to preserve an empty query.
+             # This is temporary until the public API starts supporting this feature.
+             parsed_url = urllib.parse._urlsplit(url, '')
+    -        url = urllib.parse._urlunsplit(None, None, *parsed_url[2:])
+    +        url = urllib.parse._urlunsplit(
+    +            None, None, parsed_url.path, parsed_url.query, None
+    +        )
+             url = normalize_uri(url)
+             if not url:
+                 url = "/"
+    diff --git a/Misc/NEWS.d/next/Library/2026-12-20-04-20-00.gh-issue-164088.RobotFrag.rst b/Misc/NEWS.d/next/Library/2026-12-20-04-20-00.gh-issue-164088.RobotFrag.rst
+    new file mode 100644
+    index 000000000000000..ca3a82c5e182ed7
+    --- /dev/null
+    +++ b/Misc/NEWS.d/next/Library/2026-12-20-04-20-00.gh-issue-164088.RobotFrag.rst
+    @@ -0,0 +1 @@
+    +Fix :class:`urllib.robotparser.RobotFileParser` to ignore URL fragments when matching rules.
+    ```
+
+    [Full diff on GitHub](https://github.com/python/cpython/pull/164097.diff)
+
+<!-- status:end -->
 
 `RobotFileParser` with `Disallow: /*private` returns `can_fetch("*", "http://x/public#/private") == False`. Fragments are never sent to HTTP servers and are not part of the robots.txt path; the path here is `/public`.
 

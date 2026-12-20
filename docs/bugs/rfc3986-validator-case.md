@@ -13,6 +13,69 @@ issue: python-hyper/rfc3986#175
 ---
 # rfc3986 Validator rejects allowed schemes and hosts when the URI writes them in uppercase.
 
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [python-hyper/rfc3986#175](https://github.com/python-hyper/rfc3986/issues/175) <span class="gh-muted">· open</span>
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python-hyper/rfc3986#176](https://github.com/python-hyper/rfc3986/pull/176) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+23</span> <span class="fix-del">−0</span>
+
+</div>
+
+??? note pr-diff "Diff of #176"
+
+    ```diff
+    diff --git a/src/rfc3986/validators.py b/src/rfc3986/validators.py
+    index d68f16b..83b8ffd 100644
+    --- a/src/rfc3986/validators.py
+    +++ b/src/rfc3986/validators.py
+    @@ -254,6 +254,11 @@ def ensure_one_of(
+     ) -> None:
+         """Assert that the uri's attribute is one of the allowed values."""
+         value = getattr(uri, attribute)
+    +    if value is not None:
+    +        if attribute == "scheme":
+    +            value = normalizers.normalize_scheme(value)
+    +        elif attribute == "host":
+    +            value = normalizers.normalize_host(value)
+         if value is not None and allowed_values and value not in allowed_values:
+             raise exceptions.UnpermittedComponentError(
+                 attribute,
+    diff --git a/tests/test_validators.py b/tests/test_validators.py
+    index 2bab3a1..18e5122 100644
+    --- a/tests/test_validators.py
+    +++ b/tests/test_validators.py
+    @@ -203,6 +203,24 @@ def test_allowed_hosts_and_schemes(uri, failed_component):
+         assert exc.component_name == failed_component
+     
+     
+    +@pytest.mark.parametrize(
+    +    "uri",
+    +    [
+    +        rfc3986.uri_reference("https://example.com/"),
+    +        rfc3986.uri_reference("HTTPS://example.com/"),
+    +        rfc3986.uri_reference("https://EXAMPLE.COM/"),
+    +    ],
+    +)
+    +def test_allowed_hosts_and_schemes_are_case_insensitive(uri):
+    +    """Verify allowed schemes and hosts match regardless of case."""
+    +    validator = (
+    +        validators.Validator()
+    +        .allow_schemes("https")
+    +        .allow_hosts("example.com")
+    +    )
+    +    validator.validate(uri)
+    +
+    +
+     @pytest.mark.parametrize(
+         "uri",
+         [
+    ```
+
+    [Full diff on GitHub](https://github.com/python-hyper/rfc3986/pull/176.diff)
+
+<!-- status:end -->
+
 `Validator().allow_schemes("https").allow_hosts("example.com").validate(uri_reference("HTTPS://EXAMPLE.COM/"))` raises `UnpermittedComponentError`. The same validator accepts the lowercase URI, and `URIReference.normalize()` lowercases both components, so the case difference should not change acceptance.
 
 ## The bug

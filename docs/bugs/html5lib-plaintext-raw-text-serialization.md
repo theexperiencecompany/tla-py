@@ -13,6 +13,94 @@ issue: html5lib/html5lib-python#617
 ---
 # html5lib serializes `<plaintext>plain` as `<plaintext>plain</plaintext>`, so reparsing turns the end tag into text.
 
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [html5lib/html5lib-python#617](https://github.com/html5lib/html5lib-python/issues/617) <span class="gh-muted">· open</span>
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [html5lib/html5lib-python#619](https://github.com/html5lib/html5lib-python/pull/619) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+14</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #619"
+
+    ```diff
+    diff --git a/AUTHORS.rst b/AUTHORS.rst
+    index 90401390..190d39fd 100644
+    --- a/AUTHORS.rst
+    +++ b/AUTHORS.rst
+    @@ -63,4 +63,4 @@ Patches and suggestions
+     - Ville Skyttä
+     - Hugo van Kemenade
+     - Mark Vasilkov
+    -
+    +- Aryan Randeriya
+    diff --git a/CHANGES.rst b/CHANGES.rst
+    index 47dcda3a..973e6a0b 100644
+    --- a/CHANGES.rst
+    +++ b/CHANGES.rst
+    @@ -20,6 +20,8 @@ Bug fixes:
+     
+     * The sanitizer now permits ``<summary>`` tags. It used to allow ``<details>``
+       already. (#423)
+    +* Serialize ``<plaintext>`` contents as raw text without an end tag. (#617)
+    +  (Thank you, Aryan Randeriya!)
+     
+     1.1
+     ~~~
+    diff --git a/html5lib/serializer.py b/html5lib/serializer.py
+    index a171ac1c..e9392b20 100644
+    --- a/html5lib/serializer.py
+    +++ b/html5lib/serializer.py
+    @@ -10,6 +10,8 @@
+     from . import treewalkers, _utils
+     from xml.sax.saxutils import escape
+     
+    +rcdataElements = rcdataElements | {"plaintext"}
+    +
+     _quoteAttributeSpecChars = "".join(spaceCharacters) + "\"'=<>`"
+     _quoteAttributeSpec = re.compile("[" + _quoteAttributeSpecChars + "]")
+     _quoteAttributeLegacy = re.compile("[" + _quoteAttributeSpecChars +
+    @@ -350,6 +352,8 @@ def serialize(self, treewalker, encoding=None):
+                         in_cdata = False
+                     elif in_cdata:
+                         self.serializeError("Unexpected child element of a CDATA element")
+    +                if name == "plaintext":
+    +                    continue
+                     yield self.encodeStrict("</%s>" % name)
+     
+                 elif type == "Comment":
+    diff --git a/html5lib/tests/test_serializer.py b/html5lib/tests/test_serializer.py
+    index a2be0be5..0aa9e548 100644
+    --- a/html5lib/tests/test_serializer.py
+    +++ b/html5lib/tests/test_serializer.py
+    @@ -7,6 +7,7 @@
+     
+     from .support import get_data_files
+     
+    +from html5lib import parseFragment
+     from html5lib import constants
+     from html5lib.filters.lint import Filter as Lint
+     from html5lib.serializer import HTMLSerializer, serialize
+    @@ -116,6 +117,12 @@ def testCharacters():
+                         ["&amacr;"], {"encoding": "iso-8859-1"})
+     
+     
+    +def testPlaintextSerialization():
+    +    fragment = parseFragment("<plaintext>plain", treebuilder="etree")
+    +    result = serialize(fragment, tree="etree", omit_optional_tags=False)
+    +    assert result == "<plaintext>plain"
+    +
+    +
+     def testStartTagName():
+         throwsWithLatin1([["StartTag", "http://www.w3.org/1999/xhtml", "\u0101", []]])
+     
+    ```
+
+    [Full diff on GitHub](https://github.com/html5lib/html5lib-python/pull/619.diff)
+
+<!-- status:end -->
+
 `html5lib.parseFragment("<plaintext>plain")` gives an element whose text is `"plain"`. Serializing it returns `"<plaintext>plain</plaintext>"`, and parsing that again gives the text `"plain</plaintext>"`; each round trip appends more text.
 
 ## The bug

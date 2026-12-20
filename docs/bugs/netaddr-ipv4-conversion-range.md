@@ -13,6 +13,17 @@ issue: netaddr/netaddr#429
 ---
 # netaddr .ipv4() converts unmappable IPv6 values into negative addresses instead of raising AddrConversionError.
 
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [netaddr/netaddr#429](https://github.com/netaddr/netaddr/issues/429) <span class="gh-muted">· open</span>
+
+<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+
+</div>
+
+<!-- status:end -->
+
 `IPAddress("::1:0:0").ipv4()` raises `AddrFormatError: bad address format: -281466386776064`, and `IPNetwork("::1:0:0/96").ipv4()` raises `ValueError: -281466386776064 is not a valid 32-bit unsigned integer!`. Both methods document that an IPv6 value that cannot be converted raises `AddrConversionError`.
 
 ## The bug

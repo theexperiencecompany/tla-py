@@ -13,6 +13,55 @@ issue: bear/parsedatetime#308
 ---
 # Calendar.parseDT('twelve hours') returns 08:00, not 20:00.
 
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [bear/parsedatetime#308](https://github.com/bear/parsedatetime/issues/308) <span class="gh-muted">· open</span>
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [bear/parsedatetime#310](https://github.com/bear/parsedatetime/pull/310) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+9</span> <span class="fix-del">−0</span>
+
+</div>
+
+??? note pr-diff "Diff of #310"
+
+    ```diff
+    diff --git a/parsedatetime/pdt_locales/base.py b/parsedatetime/pdt_locales/base.py
+    index 45e058f..c178ffd 100644
+    --- a/parsedatetime/pdt_locales/base.py
+    +++ b/parsedatetime/pdt_locales/base.py
+    @@ -72,6 +72,7 @@
+         'nine': 9,
+         'ten': 10,
+         'eleven': 11,
+    +    'twelve': 12,
+         'thirteen': 13,
+         'fourteen': 14,
+         'fifteen': 15,
+    diff --git a/tests/TestSimpleOffsetsHours.py b/tests/TestSimpleOffsetsHours.py
+    index 1175812..0c77c9d 100644
+    --- a/tests/TestSimpleOffsetsHours.py
+    +++ b/tests/TestSimpleOffsetsHours.py
+    @@ -102,6 +102,14 @@ def testHoursFromNow(self):
+                 self.cal.parse('an hamburger', start),
+                 (start, pdtContext()))
+     
+    +    def testTwelveHours(self):
+    +        s = datetime.datetime(2020, 6, 15, 8, 0, 0)
+    +        start = s.timetuple()
+    +        target = (s + datetime.timedelta(hours=12)).timetuple()
+    +        self.assertExpectedResult(
+    +            self.cal.parse('twelve hours', start),
+    +            (target, pdtContext(pdtContext.ACU_HOUR)))
+    +
+         def testHoursBeforeNow(self):
+             s = datetime.datetime.now()
+             t = s + datetime.timedelta(hours=-5)
+    ```
+
+    [Full diff on GitHub](https://github.com/bear/parsedatetime/pull/310.diff)
+
+<!-- status:end -->
+
 With a source time of `2020-06-15 08:00`, `parseDT('eleven hours')` returns 19:00 and `parseDT('thirteen hours')` returns 21:00, but `parseDT('twelve hours')` returns 08:00 unchanged with flag 0. The English number-word table lists `eleven` and `thirteen` but omits `twelve`.
 
 ## The bug

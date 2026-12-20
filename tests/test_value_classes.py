@@ -156,3 +156,39 @@ def test_a_namedtuple_with_its_own_methods_is_refused(tmp_path: Path):
     )
     with pytest.raises(TranslationError, match="P defines twice, which tla-py doesn't translate on a namedtuple"):
         translate(load_model(path), **SETTINGS)
+
+
+ASYNC_TALLY = """
+import asyncio
+from typing import Literal
+
+
+class Tally(dict):
+    def __missing__(self, key: str) -> int:
+        return 0
+
+
+tally = Tally()
+
+
+async def bump(k: Literal["a", "b"]) -> None:
+    await asyncio.sleep(0)
+    if tally[k] < 2:
+        tally[k] += 1
+
+
+def small() -> bool:
+    return sum(tally.values()) < 4
+"""
+
+
+def test_a_dict_subclass_held_by_tasks_counts_its_contents(tmp_path: Path):
+    """Regression: the async engine keyed a dict subclass by its attributes, so every tally was one state."""
+    path = tmp_path / "model.py"
+    path.write_text(ASYNC_TALLY)
+    model = load_model(path)
+    settings = {**SETTINGS, "max_tasks": 2}
+    direct = check(model, **settings)
+    tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc", max_tasks=2)
+    assert find_differences(direct, tlc.result) == []
+    assert direct.outcome is Outcome.INVARIANT

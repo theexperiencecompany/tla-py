@@ -5,6 +5,7 @@ stars: 975
 downloads: 11341948
 verified: 2026-12-20
 fix: "+3 −1"
+category: crash
 engine: python
 blocked: "tla-py can't translate keyword arguments to num2words (line 11)"
 found_by: crash
@@ -13,11 +14,15 @@ issue: savoirfairelinux/num2words#732
 # num2words raises ValueError for small or large Ukrainian floats.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [savoirfairelinux/num2words#732](https://github.com/savoirfairelinux/num2words/issues/732) is open.
+<div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> [savoirfairelinux/num2words#734](https://github.com/savoirfairelinux/num2words/pull/734) open, by [@aryanranderiya](https://github.com/aryanranderiya), <span class="fix-add">+17</span> <span class="fix-del">−1</span>
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [savoirfairelinux/num2words#732](https://github.com/savoirfairelinux/num2words/issues/732) <span class="gh-muted">· open</span>
 
-??? note "Diff"
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [savoirfairelinux/num2words#734](https://github.com/savoirfairelinux/num2words/pull/734) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+17</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #734"
 
     ```diff
     diff --git a/num2words/lang_UK.py b/num2words/lang_UK.py
@@ -69,7 +74,7 @@ issue: savoirfairelinux/num2words#732
                  word = num2words(test[0], lang='uk', gender='feminine')
     ```
 
-    [Full diff](https://github.com/savoirfairelinux/num2words/pull/734.diff)
+    [Full diff on GitHub](https://github.com/savoirfairelinux/num2words/pull/734.diff)
 
 <!-- status:end -->
 

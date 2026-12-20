@@ -5,6 +5,7 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+8 −8"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the call to parse_color (line 8)"
 issue: none

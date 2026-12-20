@@ -5,6 +5,7 @@ stars: 2815
 downloads: 5719730
 verified: 2026-12-20
 fix: "+1 −1"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the call to furl (line 10)"
 issue: gruns/furl#229
@@ -12,11 +13,15 @@ issue: gruns/furl#229
 # furl rejects an empty port even though RFC 3986 allows it.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [gruns/furl#229](https://github.com/gruns/furl/issues/229) is open.
+<div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> [gruns/furl#231](https://github.com/gruns/furl/pull/231) open, by [@Hugohong258](https://github.com/Hugohong258), <span class="fix-add">+16</span> <span class="fix-del">−1</span>
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [gruns/furl#229](https://github.com/gruns/furl/issues/229) <span class="gh-muted">· open</span>
 
-??? note "Diff"
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [gruns/furl#231](https://github.com/gruns/furl/pull/231) <span class="gh-muted">· open · by</span> [@Hugohong258](https://github.com/Hugohong258) <span class="gh-muted">·</span> <span class="fix-add">+16</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #231"
 
     ```diff
     diff --git a/furl/furl.py b/furl/furl.py
@@ -60,7 +65,7 @@ issue: gruns/furl#229
              assert furl.furl('http://www.pumps.com/').port == 80
     ```
 
-    [Full diff](https://github.com/gruns/furl/pull/231.diff)
+    [Full diff on GitHub](https://github.com/gruns/furl/pull/231.diff)
 
 <!-- status:end -->
 

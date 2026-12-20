@@ -5,6 +5,8 @@ stars: 76868
 downloads: n/a (stdlib)
 verified: 2026-12-20
 fix: "+1 −1"
+category: correctness
+logo: python
 engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
 issue: python/cpython#164088
@@ -12,11 +14,15 @@ issue: python/cpython#164088
 # urllib.robotparser matches robots rules against URL fragments.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [python/cpython#164088](https://github.com/python/cpython/issues/164088) is open.
+<div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> [python/cpython#164097](https://github.com/python/cpython/pull/164097) open, by [@devashish10079](https://github.com/devashish10079), <span class="fix-add">+13</span> <span class="fix-del">−1</span>
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164088](https://github.com/python/cpython/issues/164088) <span class="gh-muted">· open</span>
 
-??? note "Diff"
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python/cpython#164097](https://github.com/python/cpython/pull/164097) <span class="gh-muted">· open · by</span> [@devashish10079](https://github.com/devashish10079) <span class="gh-muted">·</span> <span class="fix-add">+13</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #164097"
 
     ```diff
     diff --git a/Lib/test/test_robotparser.py b/Lib/test/test_robotparser.py
@@ -63,7 +69,7 @@ issue: python/cpython#164088
     +Fix :class:`urllib.robotparser.RobotFileParser` to ignore URL fragments when matching rules.
     ```
 
-    [Full diff](https://github.com/python/cpython/pull/164097.diff)
+    [Full diff on GitHub](https://github.com/python/cpython/pull/164097.diff)
 
 <!-- status:end -->
 

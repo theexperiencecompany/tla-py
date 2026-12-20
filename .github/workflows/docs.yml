@@ -2,7 +2,7 @@ name: Docs
 on:
   push:
     branches: [main]
-    paths: ["docs/**", "scripts/bug_status.py", "zensical.toml", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "scripts/bug_status.py", "scripts/bug_index.py", "zensical.toml", ".github/workflows/docs.yml"]
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
@@ -31,6 +31,8 @@ jobs:
         run: python3 scripts/bug_status.py
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - name: Build the bugs table and homepage cards
+        run: python3 scripts/bug_index.py
       - run: uvx zensical==0.1.7 build --clean --strict
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

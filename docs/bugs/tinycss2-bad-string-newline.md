@@ -5,6 +5,7 @@ stars: 194
 downloads: 129891654
 verified: 2026-12-20
 fix: "+8 −1"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the method .join (line 10)"
 found_by: idempotent

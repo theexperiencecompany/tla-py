@@ -5,6 +5,8 @@ stars: 76868
 downloads: n/a (stdlib)
 verified: 2026-12-20
 fix: "+10 −2"
+category: correctness
+logo: python
 engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
 issue: python/cpython#164087
@@ -12,9 +14,13 @@ issue: python/cpython#164087
 # urllib.robotparser decodes percent-encoded slashes when normalizing paths.
 
 <!-- status:start -->
-<span class="gh-open">:octicons-issue-opened-16:</span> [python/cpython#164087](https://github.com/python/cpython/issues/164087) is open.
+<div class="bug-status-block" markdown>
 
-No pull request fixes this yet.
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164087](https://github.com/python/cpython/issues/164087) <span class="gh-muted">· open</span>
+
+<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+
+</div>
 
 <!-- status:end -->
 

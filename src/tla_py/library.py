@@ -308,9 +308,9 @@ REGEX_FUNCTIONS = {
     "compile": "pattern, flags=",
 }
 PATTERN_METHODS = {
-    "search": "string",
-    "match": "string",
-    "fullmatch": "string",
+    "search": "string, pos=, endpos=",
+    "match": "string, pos=, endpos=",
+    "fullmatch": "string, pos=, endpos=",
     "sub": "repl, string, count=",
     "findall": "string",
     "finditer": "string",

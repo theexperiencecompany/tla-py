@@ -15,9 +15,13 @@ from tests.conformance_cases import (
     CONTROL_CASES,
     WIDE_CASES,
 )
+from tla_py.checker import check
+from tla_py.crosscheck import find_differences
 from tla_py.library import BindingError, bind, signature
 from tla_py.model import load_model
+from tla_py.tlc import run_tlc
 from tla_py.translate import explain, runtime_modules, translate
+from tla_py.verdict import Outcome
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
 # Every seventh case keeps the suite to one TLC run a chunk; tests.conformance runs them all.
@@ -198,3 +202,23 @@ def test_explain_does_not_count_a_call_that_stops_at_run_time(tmp_path: Path, mo
     reasons = _explain(tmp_path, DECLARED_LOGGER)
     assert reasons["step"] is not None
     assert "library method .note of Recorder is not translated" in reasons["step"]
+
+
+def test_a_pattern_method_starts_at_pos_and_stops_at_endpos(tmp_path: Path):
+    """Regression (tinycss2's tokenizer): NUMBER.match(css, pos) ignored pos and matched at the start."""
+    source = tmp_path / "positions.py"
+    source.write_text(
+        "import re\n\nNUMBER = re.compile(r'[0-9]+')\nSTART = re.compile(r'^a')\nEND = re.compile(r'b$')\n"
+        "seen = ''\n\n\ndef scan() -> None:\n    global seen\n    if seen:\n        return\n"
+        "    text = 'ab12cb'\n    found = NUMBER.match(text, 2)\n"
+        "    parts = [str(found.end()) if found else '-', 'y' if NUMBER.match(text, 1) else 'n',\n"
+        "             'y' if START.match('aa', 1) else 'n', 'y' if END.search(text, 0, 2) else 'n',\n"
+        "             str(NUMBER.search(text, pos=3).group()), 'y' if NUMBER.fullmatch(text, 2, 4) else 'n',\n"
+        "             'y' if NUMBER.match(text, -9) else 'n', 'y' if NUMBER.search(text, 9) else 'n']\n"
+        "    seen = ''.join(parts)\n\n\ndef unchanged() -> bool:\n    return seen in ('', '4nnyx')\n"
+    )
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is Outcome.INVARIANT

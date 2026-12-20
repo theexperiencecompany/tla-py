@@ -2154,6 +2154,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self, name: str, node: ast.Call, function: _Function, env: str, renames: dict[str, str], *, raw: bool = False
     ) -> str:
         args = node.args
+        if raw and name == "dict" and (args or node.keywords):
+            return self._dict(node, function, env, renames, raw=True)
         if name == "iter" and len(args) == 1 and not node.keywords:
             # An iterator is an object: stored, it lives in the heap, and next() advances it there.
             return self._strict(

@@ -7,8 +7,16 @@ verified: 2026-12-20
 fix: "+2 −0"
 engine: python
 blocked: "tla-py can't translate the method .rsplit (line 18)"
+issue: python/cpython#164085
 ---
 # email.utils.format_datetime emits a six-digit zone for sub-minute UTC offsets.
+
+<!-- status:start -->
+<span class="gh-open">:octicons-issue-opened-16:</span> [python/cpython#164085](https://github.com/python/cpython/issues/164085) is open.
+
+No pull request fixes this yet.
+
+<!-- status:end -->
 
 `format_datetime(datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(seconds=30))))` returns `"Tue, 02 Jan 2024 03:04:05 +000030"`. RFC 2822 numeric zones are `[+-]HHMM` only, so this output is not a valid RFC 2822 date.
 

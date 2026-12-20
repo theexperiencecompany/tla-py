@@ -5,3 +5,9 @@
 /* Fix-size badges in the bugs list. */
 .fix-add { color: #1a7f37; font-weight: 600; }
 .fix-del { color: #cf222e; font-weight: 600; }
+/* GitHub status icons on bug pages and the bugs list. */
+.gh-open { color: #1a7f37; }
+.gh-merged { color: #8250df; }
+.gh-closed { color: #cf222e; }
+.gh-muted { color: var(--md-default-fg-color--light); }
+.bug-status { white-space: nowrap; }

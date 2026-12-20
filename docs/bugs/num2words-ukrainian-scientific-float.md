@@ -8,8 +8,70 @@ fix: "+3 −1"
 engine: python
 blocked: "tla-py can't translate keyword arguments to num2words (line 11)"
 found_by: crash
+issue: savoirfairelinux/num2words#732
 ---
 # num2words raises ValueError for small or large Ukrainian floats.
+
+<!-- status:start -->
+<span class="gh-open">:octicons-issue-opened-16:</span> [savoirfairelinux/num2words#732](https://github.com/savoirfairelinux/num2words/issues/732) is open.
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> [savoirfairelinux/num2words#734](https://github.com/savoirfairelinux/num2words/pull/734) open, by [@aryanranderiya](https://github.com/aryanranderiya), <span class="fix-add">+17</span> <span class="fix-del">−1</span>
+
+??? note "Diff"
+
+    ```diff
+    diff --git a/num2words/lang_UK.py b/num2words/lang_UK.py
+    index 188d7ced7..3977edb9a 100644
+    --- a/num2words/lang_UK.py
+    +++ b/num2words/lang_UK.py
+    @@ -17,6 +17,8 @@
+     
+     from __future__ import unicode_literals
+     
+    +from decimal import Decimal
+    +
+     from .base import Num2Word_Base
+     from .utils import get_digits, splitbyx
+     
+    @@ -923,7 +925,7 @@ def to_cardinal(self, number, **kwargs):
+             else:
+                 gender = False
+     
+    -        n = str(number).replace(',', '.')
+    +        n = format(Decimal(str(number).replace(',', '.')), 'f')
+             if '.' in n:
+                 left, right = n.split('.')
+                 leading_zero_count = len(right) - len(right.lstrip('0'))
+    diff --git a/tests/test_uk.py b/tests/test_uk.py
+    index 4dcd7cb1a..ce4467127 100644
+    --- a/tests/test_uk.py
+    +++ b/tests/test_uk.py
+    @@ -3036,6 +3036,20 @@ def test_to_cardinal(self):
+             for test in TEST_CASES_CARDINAL:
+                 self.assertEqual(num2words(test[0], lang='uk'), test[1])
+     
+    +    def test_to_cardinal_scientific_floats(self):
+    +        self.assertEqual(
+    +            num2words(1e-5, lang='uk'),
+    +            "нуль кома нуль нуль нуль нуль один"
+    +        )
+    +        self.assertEqual(
+    +            num2words(1e-7, lang='uk'),
+    +            "нуль кома нуль нуль нуль нуль нуль нуль один"
+    +        )
+    +        self.assertEqual(
+    +            num2words(1e21, lang='uk'),
+    +            "один секстильйон"
+    +        )
+    +
+         def test_to_cardinal_feminine(self):
+             for test in TEST_CASES_CARDINAL_FEMININE:
+                 word = num2words(test[0], lang='uk', gender='feminine')
+    ```
+
+    [Full diff](https://github.com/savoirfairelinux/num2words/pull/734.diff)
+
+<!-- status:end -->
 
 `num2words(1e-5, lang="uk")` raises `ValueError: invalid literal for int() with base 10: '1e-05'`; `num2words(1e-7, lang="uk")` and `num2words(1e21, lang="uk")` fail the same way, while `num2words(0.1, lang="uk")` returns `"нуль кома один"`.
 

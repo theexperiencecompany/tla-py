@@ -39,7 +39,7 @@ def never_overdrawn() -> bool:
 
 ## Async code and real application code
 
-- `async def` actions run as tasks that interleave at every `await` (`--max-tasks`, default 2 in flight).
+- `async def` actions run as tasks that interleave at every `await` (`--max-tasks`, default 2 in flight); an `async for` over one of the module's own async generators interleaves at every `await` inside the generator and every item it yields.
 - To check real code, import it unchanged and point it at stand-ins:
   - `tla.bind(module, name=obj)` replaces a dependency, before every replay.
   - `tla.environment(obj)` makes every call on `obj` a place where another task can run, and a place the call can fail. The failure is injected either before the call (`ConnectionError`) or after it ran (`TimeoutError`).

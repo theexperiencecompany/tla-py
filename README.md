@@ -96,7 +96,7 @@ State 5: <increment() resumes [task 2]>     count = 1, finished = 2
 - An exception that escapes a task ends that task; what it wrote before stays written, as in Python. An interpreter error fails the check as it does for sync actions.
 - Labels in a trace name the call and its task: `increment() [task 1]` starts it, `increment() resumes [task 1]` runs its next step.
 
-An `await` in a `finally:` block is a step like any other: the return or error the block is finishing carries on after it. Anything else a task awaits (undeclared I/O, other libraries' futures), `async for`, and a task holding a list, dict or set that module state also holds across an await stop the check with the construct and line. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
+An `await` in a `finally:` block is a step like any other: the return or error the block is finishing carries on after it. Anything else a task awaits (undeclared I/O, other libraries' futures) stops the check with the construct and line. An `async for` over one of the module's own async generators translates: each `await` inside the generator and each item it yields is a step where another task runs. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
 
 ## Real application code: I/O that interleaves and fails
 
@@ -270,7 +270,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Lists, dicts and sets shared between names, objects and calls, changed in place, in async models too
 - [x] Slices, string indexing and ordering, iterating sets, floats, and `float()` of a string read exactly as CPython reads it
 - [x] `await` inside `finally`, `super()`
-- [ ] `async for` in translated code (real-code models run it today)
+- [x] `async for` over the module's own async generators, in translated code
 
 **Beyond TLA-ts**
 

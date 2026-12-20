@@ -10,6 +10,7 @@ TranslationError naming the construct, never a silent approximation.
 import ast
 import asyncio
 import builtins
+import copy
 import dataclasses
 import inspect
 import itertools
@@ -30,6 +31,7 @@ from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
+from tla_py.lambdas import CLOSURE, lambda_signature, lift_lambdas
 from tla_py.library import (
     ASCII_ALPHABET,
     CURRENT_ALPHABET,
@@ -110,6 +112,8 @@ MUTATING_METHODS: dict[str, dict[int, str]] = {
 LITERAL = re.compile(r'PyNone|PyBool\((?:TRUE|FALSE)\)|PyInt\(-?\d+\)|PyStr\("(?:[^"\\]|\\.)*"\)')
 # A record built with state fields, rather than an EXCEPT on one: the code may write any field.
 WHOLE_STATE_RECORD = re.compile(r"\bg_\w+ \|->")
+# The names [[]] * n binds its new items to (_bind_repeated_items).
+REPEAT_PREFIX = "_tlapy_item"
 # Built-ins _builtin translates itself; every other built-in call goes through the library table.
 BUILTINS = frozenset(
     {"len", "abs", "bool", "list", "tuple", "set", "frozenset", "sum", "any", "all"}
@@ -225,6 +229,12 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         self.grafter = Grafter(model.module, self._is_modeled, self.exceptions)
         self._graft_library_code()
         self.exceptions.update(self.grafter.exceptions)
+        # Lambdas kept as values become module functions; the lambda expression, a closure over one.
+        self.lambdas = lift_lambdas(
+            [node for node in ast.walk(self.tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+            + [node for name, node in self.grafter.nodes.items() if node not in self.tree.body]
+        )
+        self.function_nodes.update({name: lifted.node for name, lifted in self.lambdas.items()})
         # Every string the program may hold, so the alphabet has a stand-in for each character past ASCII.
         self.alphabet = alphabet_for(_texts(self.tree, self.grafter.nodes.values(), vars(model.module), model))
         CURRENT_ALPHABET.set(self.alphabet)
@@ -1049,6 +1059,43 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
             spelled = reason.encode("ascii", "backslashreplace").decode("ascii")
             return f"Raise({env}, Gap({string_literal(spelled)}))"
 
+    def _bind_repeated_items(self, node: ast.stmt, function: _Function) -> list[ast.stmt] | None:
+        """[[]] * n holds one list n times: make each new item first, then repeat a name for it.
+
+        Only items built from constants move: making one has no effect another operand could see.
+        The names are unbound after the statement, so a waiting task holds no extra reference.
+        """
+        if not isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Expr | ast.Return):
+            return None
+        repeats = [
+            side
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Mult)
+            for side in (sub.left, sub.right)
+            if _repeats_new_container(side)
+        ]
+        items = [item for side in repeats for item in side.elts if _is_new_empty_like(item)]  # type: ignore[attr-defined]
+        if not items:
+            return None
+        rewritten = copy.deepcopy(node)
+        moved = {id(item) for item in items}
+        prelude: list[ast.stmt] = []
+        names: list[str] = []
+        # The copy's nodes, by the node of the statement each was copied from: ast.walk visits both alike.
+        originals = {id(after): before for before, after in zip(ast.walk(node), ast.walk(rewritten), strict=True)}
+        for sub in list(ast.walk(rewritten)):
+            if isinstance(sub, ast.List | ast.Tuple):
+                for index, item in enumerate(sub.elts):
+                    if id(originals[id(item)]) in moved:
+                        name = f"{REPEAT_PREFIX}{next(self.counter)}"
+                        function.locals.add(name)
+                        names.append(name)
+                        prelude.append(ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=item))
+                        sub.elts[index] = ast.Name(id=name, ctx=ast.Load())
+        cleanup = ast.Delete(targets=[ast.Name(id=name, ctx=ast.Del()) for name in names])
+        statements = [*prelude, rewritten] if isinstance(node, ast.Return) else [*prelude, rewritten, cleanup]
+        return [ast.fix_missing_locations(ast.copy_location(statement, node)) for statement in statements]
+
     def _is_library(self, function: _Function) -> bool:
         """Is this a function or method grafted from another module?"""
         if function.name in self.grafter.nodes:
@@ -1058,6 +1105,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
 
     def _translated_statement(self, node: ast.stmt, function: _Function, env: str, renames: dict[str, str]) -> str:
         if has_walrus(node) and (rewritten := hoist(node)) is not None:
+            return self._block(rewritten, function, env, renames)
+        if (rewritten := self._bind_repeated_items(node, function)) is not None:
             return self._block(rewritten, function, env, renames)
         match node:
             case ast.Pass() | ast.Global():
@@ -1256,6 +1305,8 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
 
     def _definition(self, name: str, *, as_callee: bool) -> Callable[..., object]:
         """Return the def a module name runs; refuse a decorator whose own code would run instead."""
+        if name in self.lambdas:
+            return lambda_signature(self.lambdas[name])
         if name in self.grafter.nodes:
             # A function from another module, grafted undecorated: its own def runs.
             return getattr(self.model.module, name)
@@ -1752,6 +1803,15 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
                 return read
             case ast.JoinedStr(values=parts):
                 return self._format_string(parts, function, env, renames, node.lineno)
+            case ast.Call(func=ast.Name(id=name), args=[ast.Constant(value=str() as lifted), *captured]) if (
+                name == CLOSURE
+            ):
+                # A lambda: a function value that carries what it captured, as a closure's cells do.
+                self._require(lifted)
+                return self._strict(
+                    [self._expr(value, function, env, renames, raw=True) for value in captured],
+                    lambda values: f'[t |-> "fn", n |-> "{lifted}", c |-> <<{", ".join(values)}>>]',
+                )
             case ast.Call():
                 return self._call(node, function, env, renames, raw=raw)
             case ast.Attribute():
@@ -2274,6 +2334,16 @@ def _spliced(elements: list[ast.expr], values: list[str]) -> str:
     for element, value in zip(elements, values, strict=True):
         parts.append(f"{value}.v" if isinstance(element, ast.Starred) else f"<<{value}>>")
     return " \\o ".join(parts) if parts else "<<>>"
+
+
+def _is_new_empty_like(node: ast.expr) -> bool:
+    """A display or constructor call that makes a new list, dict or set from constants alone."""
+    return isinstance(node, ast.List | ast.Dict | ast.Set | ast.Call) and all(
+        isinstance(sub, ast.List | ast.Dict | ast.Set | ast.Tuple | ast.Constant | ast.Load | ast.expr_context)
+        or (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in ("list", "dict", "set"))
+        or (isinstance(sub, ast.Name) and sub.id in ("list", "dict", "set"))
+        for sub in ast.walk(node)
+    )
 
 
 def _repeats_new_container(node: ast.expr) -> bool:

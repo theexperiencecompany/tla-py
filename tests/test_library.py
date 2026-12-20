@@ -1,6 +1,7 @@
 """Built-in and library calls: argument binding, what tla-py refuses, and agreement with CPython under TLC."""
 
 import ast
+import re
 import textwrap
 from pathlib import Path
 
@@ -231,3 +232,78 @@ def test_a_pattern_method_starts_at_pos_and_stops_at_endpos(tmp_path: Path):
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert find_differences(direct, tlc) == []
     assert direct.outcome is Outcome.INVARIANT
+
+
+SUB_BY_FUNCTION = """
+import re
+from typing import Literal
+
+DIGITS = re.compile(r"[0-9]")
+seen = ""
+
+
+def _bracket(match: re.Match) -> str:
+    return "<" + match.group() + ">"
+
+
+def rewrite(text: Literal["a1b2", "x", "12"], how: Literal[0, 1, 2]) -> None:
+    global seen
+    if how == 0:
+        seen = DIGITS.sub(_bracket, text)
+    elif how == 1:
+        seen = DIGITS.sub(lambda m: m.group() * 2, text, 1)
+    else:
+        seen = DIGITS.sub(lambda m: None, text)
+
+
+def unchanged() -> bool:
+    return seen != "<1><2>"
+"""
+
+
+def test_a_function_as_the_replacement_runs_on_each_match(tmp_path: Path):
+    """Regression (tinycss2's serializer): pattern.sub(function, text) stopped the check as a gap."""
+    source = tmp_path / "sub.py"
+    source.write_text(SUB_BY_FUNCTION)
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+    assert tlc.trace[-1].state["seen"] == "<1><2>"
+    source.write_text(SUB_BY_FUNCTION.replace('return seen != "<1><2>"', "return True"))
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc2").result
+    assert direct.outcome is tlc.outcome is Outcome.PASSED
+    assert direct.distinct == tlc.distinct
+
+
+def test_a_replacement_function_that_returns_no_str_raises_type_error(tmp_path: Path):
+    source = tmp_path / "sub.py"
+    source.write_text(
+        SUB_BY_FUNCTION.replace("lambda m: None", "lambda m: len(m.group())").replace(
+            'return seen != "<1><2>"', "return True"
+        )
+    )
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert tlc.outcome is Outcome.EXCEPTION
+    assert re.search(r"TypeError: sequence item \d: expected str instance, int found", tlc.message)
+
+
+def test_a_negative_count_makes_re_sub_replace_nothing(tmp_path: Path):
+    """Regression: re.sub(..., count=-1) replaced every match, as count=0 does; CPython replaces none."""
+    source = tmp_path / "negative.py"
+    source.write_text(
+        "import re\n\nDIGIT = re.compile('[0-9]')\nseen = ''\n\n\ndef go() -> None:\n    global seen\n"
+        "    seen = re.sub('[0-9]', 'x', 'a1b2', count=-1) + DIGIT.sub(lambda m: 'y', 'c3', -2)\n"
+        "\n\ndef same() -> bool:\n    return seen in ('', 'a1b2c3')\n"
+    )
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+    assert direct.outcome is tlc.outcome is Outcome.PASSED

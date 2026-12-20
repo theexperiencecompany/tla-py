@@ -13,6 +13,7 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from tla_py.lambdas import CLOSURE
 from tla_py.library import READ_METHODS
 from tla_py.objects import HEAP_FIELD
 
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 
 # The name a call through a variable binds the bound method's container to, inside each arm.
 BOUND = "__tlapy_bound__"
+# The tuple of values the lambda a variable holds captured.
+CAPTURES = "__tlapy_captures__"
 # How translated code calls a translated function (_entered); the callees a function's code names, read back.
 CALLEE = re.compile(r"\bCall\(F_(\w+), Env_")
 
@@ -129,6 +132,9 @@ class HeapTranslation:
             functions: set[str] = set()
             for node in nodes:
                 for sub in ast.walk(node):
+                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == CLOSURE:
+                        functions.add(sub.args[0].value)  # type: ignore[attr-defined]
+                        continue
                     if id(sub) in called or not isinstance(getattr(sub, "ctx", None), ast.Load):
                         continue
                     if isinstance(sub, ast.Attribute) and sub.attr in BINDABLE:
@@ -172,7 +178,9 @@ class HeapTranslation:
         callee = self._fresh("f")
         field = self._fresh("bound")
         function.extra_fields.append(field)
-        inner = {**renames, BOUND: field}
+        captures = self._fresh("cap")
+        function.extra_fields.append(captures)
+        inner = {**renames, BOUND: field, CAPTURES: captures}
         arm_env = self._fresh("e")
         arms = []
         for method in sorted(methods):
@@ -187,9 +195,20 @@ class HeapTranslation:
             arms.append(f'{callee}.t = "bound" /\\ {callee}.m = "{method}" -> {body}')
         for name in sorted(functions):
             self._require(name)
+            # A lambda's captured values come first, read from the closure's tuple.
+            count = self.lambdas[name].captures if name in self.lambdas else 0
+            captured = [
+                ast.Subscript(
+                    value=ast.Name(id=CAPTURES, ctx=ast.Load()), slice=ast.Constant(value=index), ctx=ast.Load()
+                )
+                for index in range(count)
+            ]
             made = ast.fix_missing_locations(
                 ast.copy_location(
-                    ast.Call(func=ast.Name(id=name, ctx=ast.Load()), args=call.args, keywords=call.keywords), call
+                    ast.Call(
+                        func=ast.Name(id=name, ctx=ast.Load()), args=[*captured, *call.args], keywords=call.keywords
+                    ),
+                    call,
                 )
             )
             arms.append(
@@ -198,7 +217,10 @@ class HeapTranslation:
         unknown = 'Gap("calling a value tla-py doesn\'t model calling")'
         arms.append(f"OTHER -> {unknown if then is None else f'Raise({env}, {unknown})'}")
         dispatch = "CASE " + "\n    [] ".join(arms) if len(arms) > 1 else arms[0].removeprefix("OTHER -> ")
-        reached = f'[{env} EXCEPT !.{field} = IF {callee}.t = "bound" THEN {callee}.r ELSE PyNone]'
+        reached = (
+            f'[{env} EXCEPT !.{field} = IF {callee}.t = "bound" THEN {callee}.r ELSE PyNone, '
+            f'!.{captures} = IF {callee}.t = "fn" /\\ "c" \\in DOMAIN {callee} THEN PyTuple({callee}.c) ELSE PyNone]'
+        )
         return self._with_value(
             self._expr(call.func, function, env, renames, raw=True),
             env,

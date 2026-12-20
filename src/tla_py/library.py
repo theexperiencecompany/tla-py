@@ -8,6 +8,7 @@ to when the module is loaded, never by the name the code happens to give it.
 
 import ast
 import builtins
+import contextvars
 import datetime
 import functools
 import json
@@ -15,6 +16,7 @@ import logging
 import math
 import os
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,24 +27,70 @@ NO_ARG = "NoArg"
 TLC_INT_MAX = 2**31 - 1
 # The largest k with 2^k a TLC integer.
 TLC_POWER_MAX = 30
-# The characters a model's str may hold: all of ASCII. A TLA+ literal spells these as escapes and holds the
-# other control characters raw, which TLC reads as one character each.
+# Every ASCII character: a literal spells a few as escapes and holds the other controls raw.
 ALPHABET = tuple(chr(code) for code in range(128))
 
 
+@dataclass(frozen=True)
+class Alphabet:
+    """The characters a translation's strings may hold: ASCII, and the characters past it the program holds
+    that behave in CPython as punctuation does (no case, not a letter, digit or space, printable), since
+    PyLib's character tables are ASCII's. TLC reads and prints them as UTF-8."""
+
+    extras: tuple[str, ...] = ()
+
+    def spell(self, text: str) -> str:
+        """text, checked to hold only the alphabet's characters; any other is a TranslationError."""
+        missing = sorted({char for char in text if not char.isascii() and char not in self.extras})
+        if missing:
+            raise TranslationError(
+                f"tla-py holds a character past ASCII only when it has no case and is no letter, digit or "
+                f"space, not {missing[0]!r} (in {text!r})"
+            )
+        return text
+
+    @property
+    def chars(self) -> tuple[str, ...]:
+        return ALPHABET + self.extras
+
+
+ASCII_ALPHABET = Alphabet()
+# The alphabet of the translation in progress: string_literal spells every string with it.
+CURRENT_ALPHABET: contextvars.ContextVar[Alphabet] = contextvars.ContextVar("alphabet", default=ASCII_ALPHABET)
+
+
+def alphabet_for(texts: Iterable[str]) -> Alphabet:
+    """The alphabet for the strings a program may hold: ASCII and its characters past ASCII that behave as
+    punctuation. A string with any other character past ASCII can't be spelled, which stops only the code
+    that spells it."""
+    used = set().union(*(set(text) for text in texts))
+    return Alphabet(tuple(sorted(char for char in used if not char.isascii() and _is_plain(char))))
+
+
+def _is_plain(char: str) -> bool:
+    return (
+        ord(char) <= 0xFFFF
+        and char.isprintable()
+        and not (char.isalnum() or char.isspace() or char.isidentifier() or char.isdecimal())
+        and char.lower() == char == char.upper() == char.casefold() == char.title()
+    )
+
+
 def string_literal(text: str) -> str:
-    """The TLA+ string literal for text; a character outside ASCII is a TranslationError."""
-    if not text.isascii():
-        raise TranslationError(f"tla-py translates only ASCII strings, not {text!r}")
-    return f'"{text.translate(STRING_ESCAPES)}"'
+    """The TLA+ string literal for text, in the current translation's alphabet."""
+    return f'"{CURRENT_ALPHABET.get().spell(text).translate(STRING_ESCAPES)}"'
 
 
-def chars_module() -> str:
+def chars_module(alphabet: Alphabet = ASCII_ALPHABET) -> str:
     """PyChars, the module PyRuntime reads its alphabet from: written here, as its literal holds raw controls."""
+    wide = " @@ ".join(f'"{char}" :> {ord(char)}' for char in alphabet.extras)
     return (
         "------------------------------ MODULE PyChars ------------------------------\n"
-        "(* Every character a str may hold, in code point order: all of ASCII. *)\n"
-        f"Alphabet == {string_literal(''.join(ALPHABET))}\n"
+        "EXTENDS TLC\n"
+        "(* Every ASCII character, in code point order. *)\n"
+        f'Alphabet == "{"".join(ALPHABET).translate(STRING_ESCAPES)}"\n'
+        "(* The characters past ASCII the program holds, each to its code point. *)\n"
+        f"Wide == {'(' + wide + ')' if wide else '[c \\in {} |-> 0]'}\n"
         "=============================================================================\n"
     )
 
@@ -171,7 +219,7 @@ READ_METHODS: dict[str, Callee] = {
     "isalnum": _predicate("isalnum", "Letters \\cup Digits"),
     "isspace": _predicate("isspace", "Whitespace"),
     "splitlines": signature("keepends=", "MSplitlines({self}, {keepends})"),
-    "isascii": signature("", 'IF {self}.t = "str" THEN PyBool(TRUE) ELSE NoAttribute({self}, "isascii")'),
+    "isascii": signature("", 'IF {self}.t = "str" THEN PyBool(IsAscii({self}.v)) ELSE NoAttribute({self}, "isascii")'),
     "isupper": signature("", "MIsUpper({self})"),
     "islower": signature("", "MIsLower({self})"),
     "isidentifier": signature("", "MIsIdentifier({self})"),

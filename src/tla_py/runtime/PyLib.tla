@@ -15,6 +15,7 @@ ArgName(x) == IF x.t = "none" THEN "None" ELSE TypeName(x)
 NotInteger(x) == Err("TypeError", "'" \o TypeName(x) \o "' object cannot be interpreted as an integer")
 SliceTypeError == Err("TypeError", "slice indices must be integers or None or have an __index__ method")
 IsText(x) == x.t \in {"str", "bytes"}
+IsAscii(s) == \A i \in 1..Len(s) : OrdTab[Ch(s, i)] < 128
 (* type(x): a built-in value's type by name, an object's or Enum member's class by tla-py's name for it. *)
 PyTypeOf(x) ==
   CASE x.t = "ref" -> PyType("ref:" \o x.cls) [] x.t = "enum" -> PyType("enum:" \o x.cls)
@@ -365,6 +366,7 @@ MCodec(x, encoding, errors, name) ==
      ELSE IF enc.t # "str" THEN Err("TypeError", name \o "() argument 'encoding' must be str, not " \o TypeName(enc))
      ELSE IF err.t # "str" THEN Err("TypeError", name \o "() argument 'errors' must be str, not " \o TypeName(err))
      ELSE IF MapStr(enc.v, LowerTab) \notin AsciiCodecs THEN Gap(name \o "() with the codec " \o enc.v)
+     ELSE IF ~IsAscii(x.v) THEN Gap(name \o "() of a str past ASCII")
      ELSE IF name = "encode" THEN PyBytes(x.v) ELSE PyStr(x.v)
 
 (* os.fspath: a str or bytes is its own path; an object's __fspath__ is code tla-py doesn't run here. *)
@@ -1095,7 +1097,7 @@ JsonEscape(s) ==
   ELSE LET c == Ch(s, 1) IN
        (CASE c = "\"" -> "\\\"" [] c = "\\" -> "\\\\" [] c = "\t" -> "\\t" [] c = "\n" -> "\\n"
           [] c = "\f" -> "\\f" [] c = "\r" -> "\\r" [] OrdTab[c] = 8 -> "\\b"
-          [] IsControl(c) -> "\\u00" \o Hex2(OrdTab[c]) [] OTHER -> c) \o JsonEscape(Rest(s))
+          [] IsControl(c) \/ OrdTab[c] > 127 -> "\\u" \o Hex4(OrdTab[c]) [] OTHER -> c) \o JsonEscape(Rest(s))
 
 JsonKey(k) ==
   CASE k.t = "str" -> [e |-> PyNone, s |-> "\"" \o JsonEscape(k.v) \o "\""]

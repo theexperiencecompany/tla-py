@@ -62,9 +62,9 @@ def run_tlc(
     directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
     directory.mkdir(parents=True, exist_ok=True)
     for name, text in spec.modules.items():
-        (directory / f"{name}.tla").write_text(text)
-    (directory / f"{spec.name}.tla").write_text(spec.module)
-    (directory / f"{spec.name}.cfg").write_text(spec.config)
+        (directory / f"{name}.tla").write_text(text, encoding="utf-8")
+    (directory / f"{spec.name}.tla").write_text(spec.module, encoding="utf-8")
+    (directory / f"{spec.name}.cfg").write_text(spec.config, encoding="utf-8")
     try:
         java = find_java()
     except TlcLaunchError as error:

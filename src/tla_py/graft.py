@@ -192,6 +192,7 @@ class Grafter:
         node.name = name
         node.decorator_list = []
         self.nodes[name] = node  # type: ignore[assignment]
+        _localise_lazy_globals(node, function)
         refusal = _refusal(node, function)
         if refusal:
             # Translated as a stop where a call reaches it, so code calling it on one branch still translates.
@@ -305,11 +306,72 @@ def _method_refusal(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     """Why a library class's method can't be translated from its source, or ""."""
     if any(isinstance(sub, ast.Global | ast.Nonlocal) for sub in ast.walk(node)):
         return "it changes a module global"
-    if any(isinstance(sub, ast.Yield | ast.YieldFrom) for sub in ast.walk(node)):
-        return "it is a generator"
     if isinstance(node, ast.AsyncFunctionDef):
         return "it is async"
     return ""
+
+
+def _localise_lazy_globals(node: ast.FunctionDef | ast.AsyncFunctionDef, function: types.FunctionType) -> None:
+    """A module global a function only fills in when it is None, as a cache, becomes a local of the call.
+
+    global G; if G is None: G = <expression> computes the same G on every call when the expression only reads
+    the module's constants, so computing it afresh in a local changes no result: only the cache is dropped.
+    The module must write G nowhere else, and bind it at module level only to None.
+    """
+    lazy = {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
+    tree = _module_tree(function.__module__)
+    if not lazy or tree is None:
+        return
+    lazy = {name for name in lazy if _only_filled_when_none(tree, name)}
+    if not lazy:
+        return
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Global):
+            sub.names = [name for name in sub.names if name not in lazy]
+    node.body = [
+        statement for statement in node.body if not (isinstance(statement, ast.Global) and not statement.names)
+    ]
+    starts = [
+        ast.copy_location(ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=ast.Constant(None)), node)
+        for name in sorted(lazy)
+    ]
+    node.body = [*starts, *node.body]
+    ast.fix_missing_locations(node)
+
+
+def _only_filled_when_none(tree: ast.Module, name: str) -> bool:
+    """Does the module bind name only to None at its top level, and assign it only under `if name is None:`?"""
+    guarded: set[int] = set()
+    for sub in ast.walk(tree):
+        if (
+            isinstance(sub, ast.If)
+            and isinstance(sub.test, ast.Compare)
+            and isinstance(sub.test.left, ast.Name)
+            and sub.test.left.id == name
+            and isinstance(sub.test.ops[0], ast.Is)
+            and isinstance(sub.test.comparators[0], ast.Constant)
+            and sub.test.comparators[0].value is None
+            and not sub.orelse
+        ):
+            guarded |= {
+                id(target)
+                for statement in sub.body
+                if isinstance(statement, ast.Assign)
+                for target in statement.targets
+            }
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in statement.targets
+        ):
+            if not (isinstance(statement.value, ast.Constant) and statement.value.value is None):
+                return False
+            guarded |= {id(target) for target in statement.targets}
+    stores = [
+        sub
+        for sub in ast.walk(tree)
+        if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store | ast.Del)
+    ]
+    return bool(stores) and all(id(store) in guarded for store in stores)
 
 
 def _refusal(node: ast.FunctionDef | ast.AsyncFunctionDef, function: types.FunctionType) -> str:
@@ -318,8 +380,6 @@ def _refusal(node: ast.FunctionDef | ast.AsyncFunctionDef, function: types.Funct
         return "it is a nested function or closes over variables"
     if any(isinstance(sub, ast.Global | ast.Nonlocal) for sub in ast.walk(node)):
         return "it changes a module global"
-    if any(isinstance(sub, ast.Yield | ast.YieldFrom) for sub in ast.walk(node)):
-        return "it is a generator"
     if function.__code__.co_flags & inspect.CO_COROUTINE:
         return "it is async"
     return ""

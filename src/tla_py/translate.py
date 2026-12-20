@@ -16,20 +16,29 @@ import itertools
 import re
 import types
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib import resources
 
+from tla_py import generators
 from tla_py.binding import Binding, BindingError, bind, parameter_names
 from tla_py.callables import CallKind, NotAFunctionError, is_docstring, resolve
 from tla_py.domains import list_values
 from tla_py.effects import find_effects
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
-from tla_py.fingerprint import is_instance
+from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
 from tla_py.hoist import Hoister
-from tla_py.library import READ_METHODS, chars_module, string_literal
+from tla_py.library import (
+    ASCII_ALPHABET,
+    CURRENT_ALPHABET,
+    READ_METHODS,
+    Alphabet,
+    alphabet_for,
+    chars_module,
+    string_literal,
+)
 from tla_py.library_calls import UNRESOLVED, LibraryCalls
 from tla_py.lower import AsyncLowering, LoweringError, entry_label
 from tla_py.model import Action, Model
@@ -109,10 +118,10 @@ RUNTIME_MODULES = ("PyRuntime", "PyLib")
 COLLECTORS = {"list": "PyList(acc)", "tuple": "PyTuple(acc)", "set": "ToSet(acc)", "frozenset": "ToFrozenSet(acc)"}
 
 
-def runtime_modules() -> dict[str, str]:
+def runtime_modules(alphabet: Alphabet = ASCII_ALPHABET) -> dict[str, str]:
     """The TLA+ modules every translation extends, by name: the alphabet, values and operators, the built-in calls."""
     files = {name: resources.files("tla_py").joinpath(f"runtime/{name}.tla").read_text() for name in RUNTIME_MODULES}
-    return {"PyChars": chars_module(), **files}
+    return {"PyChars": chars_module(alphabet), **files}
 
 
 @dataclass(frozen=True)
@@ -129,10 +138,12 @@ class Spec:
     @property
     def modules(self) -> dict[str, str]:
         """The other modules TLC needs next to this one, by name."""
-        return runtime_modules()
+        return runtime_modules(self.alphabet)
 
     # TLC then checks temporal properties once, after the whole state graph is built, as the Python search does.
     has_liveness: bool = False
+    # The characters its strings may hold, past ASCII too.
+    alphabet: Alphabet = ASCII_ALPHABET
 
 
 @dataclass
@@ -207,11 +218,15 @@ class _Translator(ObjectTranslation, LibraryCalls):
         )
         self.lowering = AsyncLowering(self, self.locks)
         self.compiled: set[str] = set()
+        self.generator_functions: set[str] = set()
         self.library_receivers: set[str] = set()
         # Functions and classes from other modules the model calls, translated from their own source.
         self.grafter = Grafter(model.module, self._is_modeled, self.exceptions)
         self._graft_library_code()
         self.exceptions.update(self.grafter.exceptions)
+        # Every string the program may hold, so the alphabet has a stand-in for each character past ASCII.
+        self.alphabet = alphabet_for(_texts(self.tree, self.grafter.nodes.values(), vars(model.module), model))
+        CURRENT_ALPHABET.set(self.alphabet)
         self.discarded_call: ast.expr | None = None
         # Calls translated as a stop at run time on every path through them (a library method's code).
         self.run_time_stops: list[str] = []
@@ -228,6 +243,15 @@ class _Translator(ObjectTranslation, LibraryCalls):
             for method in info.methods.values()
             if method.node is not None and method.owner == info.name
         }
+        # The functions and method names that are generators, which a caller must use up at once.
+        self.generator_names = (
+            frozenset(
+                {name for name, node in self.function_nodes.items() if generators.is_generator(node)}
+                | {node.name for node in self.method_nodes.values() if generators.is_generator(node)}
+            )
+            - READ_METHODS.keys()
+            - MUTATING_METHODS.keys()
+        )
         self.raw_store_functions: set[str] = set()
         self.attributes = attribute_safety(self.tree)
         self.constant_objects = _constant_objects(self.tree, model)
@@ -360,6 +384,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
             decoder=self.classes.decoder(),
             state_names=tuple(self.state),
             has_liveness=declarations.has_liveness,
+            alphabet=self.alphabet,
         )
 
     def _task_machinery(self, variables: list[str], max_tasks: int) -> list[str]:
@@ -802,6 +827,18 @@ class _Translator(ObjectTranslation, LibraryCalls):
             node = self.method_nodes.get(current) or self.function_nodes.get(current)
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 raise TranslationError(f"tla-py translates only plain def functions, and {current} is not one")
+            misplaced = generators.misplaced_call(node, self.generator_names)
+            if misplaced is not None:
+                raise TranslationError(
+                    "tla-py translates a generator only where it is used up at once (a for loop, a comprehension, "
+                    f"list(...), ''.join(...)), line {misplaced.lineno}"
+                )
+            if generators.is_generator(node):
+                if current in self.method_nodes and (node.name in READ_METHODS or node.name in MUTATING_METHODS):
+                    # A call to it can't be told from the built-in method of that name, so its use can't be checked.
+                    raise TranslationError(f"tla-py doesn't translate a generator method named .{node.name}")
+                node = generators.lower(node)  # type: ignore[arg-type]
+                self.generator_functions.add(current)
             if isinstance(node, ast.FunctionDef):
                 node = self.hoister.function(node)
             self.functions[current] = self._describe_function(node, current)  # type: ignore[arg-type]
@@ -874,6 +911,8 @@ class _Translator(ObjectTranslation, LibraryCalls):
         if any(action.name == function.name and not action.is_async for action in self.model.actions):
             function.guard = self._guard(function)
         body = self._block(function.node.body, function, "e", {})
+        if function.name in self.generator_functions:
+            return self._generator_operator(function, body)
         operator = (
             f"F_{function.name}(e) ==\n"
             f"  LET r == {body} IN\n"
@@ -882,6 +921,22 @@ class _Translator(ObjectTranslation, LibraryCalls):
             "  ELSE r"
         )
         function.code.append(operator)
+        return operator
+
+    def _generator_operator(self, function: _Function, body: str) -> str:
+        """A generator's operator: its body runs to the end, and the call returns what it yielded, with the
+        exception it raised after yielding, if any. A generator that changes state is refused."""
+        collected = f"r.l_{generators.YIELDED}.v"
+        operator = (
+            f"F_{function.name}(e) ==\n"
+            f"  LET r == {body} IN\n"
+            f'  IF r.ctl = "raise" /\\ r.l_{generators.YIELDED}.t = "unbound" THEN r\n'
+            f'  ELSE [r EXCEPT !.ctl = "normal", !.ret = PyGen({collected}, IF r.ctl = "raise" THEN r.exc ELSE PyNone)]'
+        )
+        function.code.append(operator)
+        written = self._written_state(function.name)
+        if written is None or written:
+            raise TranslationError(f"tla-py translates a generator only when it changes no state ({function.name})")
         return operator
 
     def _define(self, function: _Function, operator: str) -> None:
@@ -1439,31 +1494,35 @@ class _Translator(ObjectTranslation, LibraryCalls):
 
     def _for(self, node: ast.For, function: _Function, env: str, renames: dict[str, str]) -> str:
         operator = self._fresh(f"{function.name}_for")
-        self.recursive.append(f"{operator}(_, _, _)")
+        self.recursive.append(f"{operator}(_, _, _, _)")
         body = self._block(node.body, function, "b", renames)
         orelse = self._block(node.orelse, function, "e", renames)
         bind = self._assign_in(node.target, "items[i]", function, "e", renames)
         self._define(
             function,
-            f"{operator}(e, items, i) ==\n"
-            f"  IF i > Len(items) THEN {orelse}\n"
+            f"{operator}(e, items, i, tail) ==\n"
+            f'  IF i > Len(items) THEN (IF tail.t # "none" THEN Raise(e, tail) ELSE {orelse})\n'
             f"  ELSE LET b0 == {bind} IN\n"
             f'       IF b0.ctl # "normal" THEN b0\n'
             f"       ELSE LET b == b0 IN LET a == {body} IN\n"
             f'            IF a.ctl = "break" THEN [a EXCEPT !.ctl = "normal"]\n'
-            f'            ELSE IF a.ctl = "continue" THEN {operator}([a EXCEPT !.ctl = "normal"], items, i + 1)\n'
+            f'            ELSE IF a.ctl = "continue" THEN {operator}([a EXCEPT !.ctl = "normal"], items, i + 1, tail)\n'
             f'            ELSE IF a.ctl # "normal" THEN a\n'
-            f"            ELSE {operator}(a, items, i + 1)",
+            f"            ELSE {operator}(a, items, i + 1, tail)",
         )
         return self._with_value(
-            self._iterate(self._value_or_iteration(node.iter, function, env, renames)),
+            self._iterate(self._value_or_iteration(node.iter, function, env, renames), env, "ForItems"),
             env,
-            lambda items: f"{operator}({env}, {items}.v, 1)",
+            lambda items: f"{operator}({env}, {items}.v, 1, {items}.tail)",
         )
 
-    def _iterate(self, expression: str) -> str:
+    def _iterate(self, expression: str, env: str, iterate: str = "Iter") -> str:
+        """The items of a value, by iterate (Iter, or ForItems for a for loop); an object's own __iter__ runs."""
         name = self._fresh("i")
-        return f"(LET {name} == {expression} IN IF IsExc({name}) THEN {name} ELSE Iter({name}))"
+        items = self._hooked(
+            "__iter__", name, f"{iterate}({name})", lambda: f"{iterate}({self._hook('__iter__', name, [], env, 0)})"
+        )
+        return f"(LET {name} == {expression} IN IF IsExc({name}) THEN {name} ELSE {items})"
 
     def _while(self, node: ast.While, function: _Function, env: str, renames: dict[str, str]) -> str:
         operator = self._fresh(f"{function.name}_while")
@@ -1693,7 +1752,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
                 kind = {ast.List: "PyList", ast.Tuple: "PyTuple", ast.Set: "ToSet"}[type(node)]
                 return self._strict(
                     [
-                        self._iterate(self._expr(element.value, function, env, renames))
+                        self._iterate(self._expr(element.value, function, env, renames), env)
                         if isinstance(element, ast.Starred)
                         else self._expr(element, function, env, renames)
                         for element in elements
@@ -1973,7 +2032,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
 
         def over_items(value: str, make: Callable[[str], str]) -> str:
             items = self._fresh("it")
-            return f"(LET {items} == Iter({value}) IN IF IsExc({items}) THEN {items} ELSE {make(items)})"
+            return f"(LET {items} == {self._iterate(value, env)} IN IF IsExc({items}) THEN {items} ELSE {make(items)})"
 
         unary: dict[str, Callable[[str], str]] = {
             "len": lambda value: self._hooked(
@@ -1985,7 +2044,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
             "abs": lambda value: f"Abs({value})",
             "bool": lambda value: self._truth(value, env, node.lineno),
             "list": lambda value: over_items(value, lambda items: f"PyList({items}.v)"),
-            "tuple": lambda value: f"Iter({value})",
+            "tuple": lambda value: self._iterate(value, env),
             "set": lambda value: over_items(value, lambda items: f"ToSet({items}.v)"),
             "frozenset": lambda value: over_items(value, lambda items: f"ToFrozenSet({items}.v)"),
             "sum": lambda value: over_items(value, lambda items: f"SumSeq({items}.v, PyInt(0))"),
@@ -2088,7 +2147,7 @@ class _Translator(ObjectTranslation, LibraryCalls):
             f"       ELSE {conditions}{step}",
         )
         # Python builds the generator (evaluating its first iterable) before next()'s default.
-        expressions = [self._iterate(self._value_or_iteration(generator.iter, function, env, renames))]
+        expressions = [self._iterate(self._value_or_iteration(generator.iter, function, env, renames), env)]
         if kind == "next":
             expressions.append(default or '[t |-> "nodefault"]')
         return self._strict(
@@ -2128,6 +2187,34 @@ def _root(node: ast.expr) -> ast.expr:
     while isinstance(node, ast.Attribute | ast.Subscript):
         node = node.value
     return node
+
+
+def _texts(tree: ast.Module, library: Iterable[ast.AST], namespace: dict[str, object], model: Model) -> Iterator[str]:
+    """Every str the program spells or starts with: literals in the model's and the grafted code, the values
+    of module names (the library constants grafted in as aliases too), classes' data, and argument values."""
+    for node in [tree, *library]:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str | bytes):
+                yield sub.value if isinstance(sub.value, str) else sub.value.decode("latin-1")
+    stack: list[object] = [*namespace.values(), *_model_values(model)]
+    seen: set[int] = set()
+    while stack:
+        value = stack.pop()
+        if id(value) in seen or isinstance(value, types.ModuleType | types.FunctionType | types.BuiltinFunctionType):
+            continue
+        seen.add(id(value))
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, bytes):
+            yield value.decode("latin-1")
+        elif isinstance(value, dict):
+            stack.extend([*value.keys(), *value.values()])
+        elif isinstance(value, list | tuple | set | frozenset):
+            stack.extend(value)
+        elif isinstance(value, type) and value.__module__ != "builtins":
+            stack.extend(item for item in vars(value).values() if not callable(item))
+        elif is_instance(value):
+            stack.extend(instance_fields(value).values())
 
 
 def _model_values(model: Model) -> list[object]:

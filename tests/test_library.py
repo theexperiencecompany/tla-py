@@ -7,7 +7,14 @@ from pathlib import Path
 import pytest
 
 from tests.conformance import run
-from tests.conformance_cases import BUILT_PATTERN_CASES, BUILT_PATTERN_GAPS, BYTES_CASES, CASES, CONTROL_CASES
+from tests.conformance_cases import (
+    BUILT_PATTERN_CASES,
+    BUILT_PATTERN_GAPS,
+    BYTES_CASES,
+    CASES,
+    CONTROL_CASES,
+    WIDE_CASES,
+)
 from tla_py.library import BindingError, bind, signature
 from tla_py.model import load_model
 from tla_py.translate import explain, runtime_modules, translate
@@ -157,6 +164,12 @@ def test_a_pattern_built_at_run_time_matches_as_cpython_compiles_it(tmp_path: Pa
     assert {outcome.verdict for outcome in run(BUILT_PATTERN_GAPS, tmp_path / "gaps")} == {"gap"}
 
 
+def test_a_character_past_ascii_the_program_holds_behaves_as_cpython_says(tmp_path: Path):
+    """Regression: tinycss2's css.replace("\\0", "\\uFFFD") stopped every tinycss2 model at its first line."""
+    outcomes = run(WIDE_CASES, tmp_path)
+    assert [outcome for outcome in outcomes if outcome.verdict != "agree"] == []
+
+
 def test_conformance_reports_a_planted_runtime_bug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The harness must be able to fail: break str.upper in the runtime and the upper() cases go red."""
     runtime = Path(__file__).parent.parent / "src" / "tla_py" / "runtime" / "PyLib.tla"
@@ -164,7 +177,7 @@ def test_conformance_reports_a_planted_runtime_bug(tmp_path: Path, monkeypatch: 
     assert planted != runtime.read_text()
 
     planted_modules = {**runtime_modules(), "PyLib": planted}
-    monkeypatch.setattr("tests.conformance.runtime_modules", lambda: planted_modules)
+    monkeypatch.setattr("tests.conformance.runtime_modules", lambda _alphabet: planted_modules)
     outcomes = run(["'ab'.upper()", "'ab'.lower()"], tmp_path)
     assert [outcome.verdict for outcome in outcomes] == ["mismatch", "agree"]
 

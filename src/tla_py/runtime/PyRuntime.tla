@@ -20,6 +20,8 @@ Unbound == [t |-> "unbound"]
 PyNotImplemented == [t |-> "notimpl"]
 (* A class as a value, by its name: a built-in type's own, "ref:" or "enum:" and tla-py's name for a model's. *)
 PyType(n) == [t |-> "type", n |-> n]
+(* A generator, run to its end when called: what it yielded, and the exception it raised after, or PyNone. *)
+PyGen(items, exc) == [t |-> "gen", v |-> items, exc |-> exc]
 MethodResult(c, r) == [t |-> "mres", c |-> c, r |-> r]
 
 Exc(cls, msg, user) == [t |-> "exc", cls |-> cls, msg |-> msg, user |-> user]
@@ -35,7 +37,7 @@ Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable refe
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
 TypeName(x) ==
   CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
-    [] x.t = "tz" -> "datetime.timezone" [] x.t = "notimpl" -> "NotImplementedType" [] x.t = "type" -> "type" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] OTHER -> x.t
+    [] x.t = "tz" -> "datetime.timezone" [] x.t = "notimpl" -> "NotImplementedType" [] x.t = "type" -> "type" [] x.t = "gen" -> "generator" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] OTHER -> x.t
 (* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
 IsRef(x) == x.t = "ref"
 (* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
@@ -73,11 +75,14 @@ RoundHalfEven(n, d) ==
 Ch(s, i) == SubSeq(s, i, i)
 Rest(s) == SubSeq(s, 2, Len(s))
 (* ord(c) for each character a str may hold. *)
-OrdTab == [c \in {Ch(Alphabet, i) : i \in 1..Len(Alphabet)} |-> CHOOSE n \in 0..(Len(Alphabet) - 1) : Ch(Alphabet, n + 1) = c]
-CharOf(n) == Ch(Alphabet, n + 1)
+OrdTab == [c \in {Ch(Alphabet, i) : i \in 1..Len(Alphabet)} \cup DOMAIN Wide |->
+             IF c \in DOMAIN Wide THEN Wide[c] ELSE CHOOSE n \in 0..(Len(Alphabet) - 1) : Ch(Alphabet, n + 1) = c]
+(* chr(n) for an n that is some character's ord. *)
+CharOf(n) == IF n < 128 THEN Ch(Alphabet, n + 1) ELSE CHOOSE c \in DOMAIN Wide : Wide[c] = n
 HexDigits == "0123456789abcdef"
-(* n in 0..255 as two lowercase hex digits. *)
+(* n in 0..255 as two lowercase hex digits; n in 0..65535 as four. *)
 Hex2(n) == Ch(HexDigits, (n \div 16) + 1) \o Ch(HexDigits, (n % 16) + 1)
+Hex4(n) == Hex2(n \div 256) \o Hex2(n % 256)
 
 RECURSIVE StrLt(_, _)
 StrLt(a, b) ==
@@ -614,8 +619,16 @@ Iter(x) ==
     [] IsSet(x) -> IF Cardinality(x.v) <= 1 THEN PyTuple(IF x.v = {} THEN <<>> ELSE <<CHOOSE y \in x.v : TRUE>>)
                    ELSE Gap("iterating a set of several items, whose order is hash order")
     [] x.t = "str" -> PyTuple([i \in 1..Len(x.v) |-> PyStr(Ch(x.v, i))])
+    [] x.t = "gen" -> IF x.exc.t = "none" THEN PyTuple(x.v) ELSE IF x.v = <<>> THEN x.exc
+                      ELSE Gap("using up a generator that raised after it yielded, other than in a for loop")
     [] x.t = "bytes" -> PyTuple([i \in 1..Len(x.v) |-> PyInt(OrdTab[Ch(x.v, i)])])
     [] OTHER -> Err("TypeError", "'" \o TypeName(x) \o "' object is not iterable")
+
+(* What a for loop visits: the items, then the exception a generator raised after yielding them. *)
+ForItems(x) ==
+  IF IsExc(x) THEN x
+  ELSE IF x.t = "gen" THEN [t |-> "items", v |-> x.v, tail |-> x.exc]
+  ELSE LET it == Iter(x) IN IF IsExc(it) THEN it ELSE [t |-> "items", v |-> it.v, tail |-> PyNone]
 
 (* The n items of x for a, b = x, or the error Python raises.             *)
 Unpack(x, n) ==

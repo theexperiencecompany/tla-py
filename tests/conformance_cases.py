@@ -151,6 +151,21 @@ CONTROL_CASES = ["chr(0)", "chr(11)", "chr(127)", "'\\x00' < 'a'", "re.escape('\
 CONTROL_CASES += [case for text in CONTROLS for case in _line_cases(text)]
 CASES += [case for text in LINES for case in _line_cases(text)] + CONTROL_CASES
 
+# A character past ASCII the program holds gets a stand-in control: U+FFFD, as tinycss2 writes for NUL.
+WIDE = ["'\\ufffd'", "'a\\ufffdb'", "'\\u2014 x'"]
+WIDE_CASES = [
+    "chr(65533)",
+    "ord('\\ufffd')",
+    "'\\ufffd' < 'a'",
+    "'a' < '\\u2014'",
+    "'\\x00'.replace('\\x00', '\\ufffd')",
+]
+for w in WIDE:
+    WIDE_CASES += [f"len({w})", f"repr({w})", f"json.dumps({w})", f"{w}.upper()", f"{w}.split()", f"{w}.isascii()"]
+    WIDE_CASES += [f"{w}.find('b')", f"re.findall('.', {w})", f"re.sub('[^a]', '-', {w})", f"{w}.strip()", f"{w}[1:]"]
+    WIDE_CASES += [f"re.findall('' + '[^ ]', {w})", f"{w}.isspace()", f"list({w})", f"f'<{{{w}}}>'"]
+CASES += WIDE_CASES
+
 BYTES = ["b''", "b'a/b'", "b' a,b '", "b'%41'"]
 BYTES_CASES = ["'ab'.encode()", "'a b'.encode('utf-8', 'strict')", "'a'.encode('ASCII')", "'a'.encode(1)"]
 for b in BYTES:

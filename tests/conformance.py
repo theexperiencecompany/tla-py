@@ -21,7 +21,7 @@ from pathlib import Path
 
 from tla_py.model import load_model
 from tla_py.tla_values import format_value
-from tla_py.tlc_jar import find_jar
+from tla_py.tlc_run import find_java, tlc_command
 from tla_py.translate import TranslationError, _Translator, runtime_modules, to_tla
 
 CHUNK = 400
@@ -121,8 +121,8 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
         *translator.definitions,
         *(code for function in functions for code in function.code if code.startswith("F_")),
     ]
-    for name, text in runtime_modules().items():
-        (workdir / f"{name}.tla").write_text(text)
+    for name, text in runtime_modules(translator.alphabet).items():
+        (workdir / f"{name}.tla").write_text(text, encoding="utf-8")
     (workdir / "Probes.cfg").write_text("\n")
     while checks:
         output = _tlc(workdir, "\n".join([*header, *checks.values(), "===="]) + "\n")
@@ -147,12 +147,13 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
 
 
 def _tlc(workdir: Path, module: str) -> str:
-    (workdir / "Probes.tla").write_text(module)
+    (workdir / "Probes.tla").write_text(module, encoding="utf-8")
     return subprocess.run(  # noqa: S603 - a fixed command line
-        ["java", "-cp", str(find_jar()), "tlc2.TLC", "-nowarning", "Probes.tla"],  # noqa: S607 - java on PATH
+        tlc_command(find_java(), "-nowarning", "Probes.tla"),
         cwd=workdir,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     ).stdout
 

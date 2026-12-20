@@ -26,3 +26,10 @@ tla-py found these 24 bugs in Python libraries. Each page has the model, tla-py'
 - [cpython](email-utils-subminute-offset.md): email.utils.format_datetime emits a six-digit zone for sub-minute UTC offsets.
 - [email-validator](email-validator-ascii-email-empty-local.md): email-validator leaves ascii_email unset when an empty local part is allowed.
 - [httpdate](httpdate-locale.md): httpdate formats HTTP dates with locale-dependent weekday and month names.
+
+## formats
+
+- [docutils](docutils-math-ampersand-crash.md): docutils crashes publishing a math directive containing `&` instead of reporting a math error.
+- [markupsafe](markupsafe-format-nested-spec.md): Markup.format escapes a nested format specifier's value, so valid format strings raise ValueError.
+- [html5lib](html5lib-plaintext-raw-text-serialization.md): html5lib serializes `<plaintext>` as escaped text with an end tag, so reparsing turns the end tag into text.
+- [html5lib](html5lib-pre-leading-newline.md): html5lib loses a leading newline from `<pre>`, `<textarea>` and `<listing>` on every parse/serialize pass.

@@ -26,3 +26,10 @@ tla-py found these 24 bugs in Python libraries. Each page has the model, tla-py'
 - [cpython](email-utils-subminute-offset.md): email.utils.format_datetime emits a six-digit zone for sub-minute UTC offsets.
 - [email-validator](email-validator-ascii-email-empty-local.md): email-validator leaves ascii_email unset when an empty local part is allowed.
 - [httpdate](httpdate-locale.md): httpdate formats HTTP dates with locale-dependent weekday and month names.
+
+## Round 2 — text
+
+- [bitmath](bitmath-best-prefix-bit.md): bitmath.Mib(1).best_prefix() returns 1024.0 Kib, not 1.0 Mib.
+- [babel](babel-format-decimal-pattern-sections.md): babel.numbers.format_decimal(-1, format='#,##0;(#,##0);0') returns '(1);0', not '(1)'.
+- [parsedatetime](parsedatetime-weekday-comma-date.md): parsedatetime returns 2020-06-01 for "Mon, 15 Jun 2020", not 2020-06-15.
+- [parsedatetime](parsedatetime-twelve-hours.md): parsedatetime's "twelve hours" leaves the time at 08:00 instead of 20:00.

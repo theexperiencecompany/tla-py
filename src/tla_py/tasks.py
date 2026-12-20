@@ -1062,8 +1062,20 @@ def _iterator_parts(iterator: object) -> tuple[object, ...]:
         if len(walked[0]) != size.value:
             # The next step raises RuntimeError, and the keys to come can't be read (reading them raises too).
             return ("dict", walked[0], size.value, "changed size")
-        return ("dict", walked[0], size.value, tuple(_remaining(iterator)))
+        try:
+            return ("dict", walked[0], size.value, tuple(_remaining(iterator)))
+        except RuntimeError:
+            # Keys were deleted and added at one size: a later step raises, after the keys its position reaches.
+            return ("dict", walked[0], size.value, "keys changed", _dict_iterator_position(iterator))
     return ("items", tuple(_remaining(iterator)))
+
+
+def _dict_iterator_position(iterator: object) -> tuple[int, int]:
+    """A dict iterator's di_pos and len: the slot it reads next and how many keys it still expects."""
+    start = id(iterator) + object.__basicsize__ + 2 * ctypes.sizeof(ctypes.c_void_p)
+    position = ctypes.c_ssize_t.from_address(start).value
+    expected = ctypes.c_ssize_t.from_address(start + 2 * ctypes.sizeof(ctypes.c_void_p)).value
+    return position, expected
 
 
 def _remaining(iterator: object) -> list[object]:

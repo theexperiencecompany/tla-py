@@ -309,6 +309,23 @@ def test_a_negative_count_makes_re_sub_replace_nothing(tmp_path: Path):
     assert direct.outcome is tlc.outcome is Outcome.PASSED
 
 
+def test_a_str_replacement_chosen_at_run_time_translates_beside_function_values(tmp_path: Path):
+    """Regression (props fuzz seed 310031): re.sub with a non-literal replacement dispatched over every function
+    value, and one taking no argument stopped the translation; a callee the value may never be stops only if run."""
+    source = tmp_path / "sub.py"
+    source.write_text(
+        "import re\n\nimport tla_py as tla\n\nflag = False\ntext = 'aa'\n\n\n"
+        "def go(v: bool) -> None:\n    global flag, text\n    flag = not flag\n"
+        "    text = re.sub('a+', 'b' if v else '', text)\n\n\n"
+        "def _calm() -> bool:\n    return not flag\n\n\n"
+        "@tla.leads_to(_calm)\ndef stirred() -> bool:\n    return flag\n"
+    )
+    model = load_model(source)
+    direct = check(model, **SETTINGS)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert find_differences(direct, tlc) == []
+
+
 def test_an_invariant_may_call_pattern_sub_with_a_function(tmp_path: Path):
     """Regression: the replacement was bound with EXCEPT on the env, which an invariant's state record lacks."""
     source = tmp_path / "sub.py"

@@ -8,7 +8,7 @@ import pytest
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
-from tla_py.tlc import run_tlc
+from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome, Result
 
@@ -176,6 +176,52 @@ def test_a_loop_over_a_dict_raises_once_another_task_grows_it(tmp_path: Path):
     assert direct.outcome is tlc.outcome is Outcome.EXCEPTION
     assert "dictionary changed size during iteration" in direct.message
     assert "dictionary changed size during iteration" in tlc.message
+
+
+REKEYED = """\
+import asyncio
+
+table = {"a": 1, "b": 2}
+total = 0
+walks = 0
+
+
+async def walk() -> None:
+    global total, walks
+    if walks >= 1:
+        return
+    walks += 1
+    for key in table:
+        await asyncio.sleep(0)
+        total += table[key]
+
+
+def rekey() -> None:
+    if table["a"] == 1:
+        del table["a"]
+        table["a"] = 3
+
+
+def total_small() -> bool:
+    return total < 10
+"""
+
+
+def test_a_loop_over_a_dict_whose_keys_change_at_one_size_stops_tlc(tmp_path: Path):
+    """Regression (heap-async fuzz seed 700022): keying the walk crashed once the keys changed at one size.
+
+    CPython's next step then depends on where the dict keeps its deleted slots, which tla-py's dicts don't
+    hold: the Python run is CPython's, and TLC stops with a gap rather than walk the keys it had.
+    """
+    path = tmp_path / "rekeyed.py"
+    path.write_text(REKEYED)
+    model = load_model(path)
+    settings: dict = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
+    direct = check(model, **settings)
+    assert direct.outcome is Outcome.EXCEPTION
+    assert "dictionary keys changed during iteration" in direct.message
+    with pytest.raises(TranslationGapError, match="keys changed while a loop walked it"):
+        run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc", max_tasks=2)
 
 
 def test_an_awaiting_loop_over_a_dict_view_is_refused(tmp_path: Path):

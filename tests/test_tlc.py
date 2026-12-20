@@ -125,3 +125,46 @@ def test_a_deep_call_graph_starts_checking_at_once(tmp_path: Path):
     tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert time.monotonic() - started < 30
     assert find_differences(check(model, **settings), tlc) == []
+
+
+WRITES_THROUGH_A_CALL = """
+import asyncio
+
+n = 0
+data = 0
+
+
+def _bump() -> None:
+    global data
+    data += 1
+
+
+def poke() -> None:
+    global n
+    if n > 1:
+        return
+    n += 1
+    _bump()
+
+
+def together() -> bool:
+    return data == n
+{extra}"""
+# An async action makes the whole model async; poke stays a plain step in it.
+ASYNC_ACTION = """
+
+async def idle() -> None:
+    await asyncio.sleep(0)
+"""
+
+
+@pytest.mark.parametrize("extra", ["", ASYNC_ACTION], ids=["sync", "async"])
+def test_a_step_keeps_what_a_function_it_calls_writes(extra: str, tmp_path: Path):
+    """Regression: the fields a step writes were read off direct calls only, so a write inside _bump was lost."""
+    path = tmp_path / "model.py"
+    path.write_text(WRITES_THROUGH_A_CALL.format(extra=extra))
+    model = load_model(path)
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
+    tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert tlc.outcome is Outcome.PASSED
+    assert find_differences(check(model, **settings), tlc) == []

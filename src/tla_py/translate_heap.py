@@ -8,6 +8,7 @@ place writes the heap entry the receiver refers to, wherever the receiver came f
 
 import ast
 import builtins
+import re
 from collections.abc import Callable
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 
 # The name a call through a variable binds the bound method's container to, inside each arm.
 BOUND = "__tlapy_bound__"
+# How translated code calls a translated function (_entered); the callees a function's code names, read back.
+CALLEE = re.compile(r"\bCall\(F_(\w+), Env_")
 
 
 class Use(StrEnum):

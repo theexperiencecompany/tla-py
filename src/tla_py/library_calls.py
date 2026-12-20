@@ -53,6 +53,8 @@ FORMAT_SPEC = re.compile(
     r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%]?)"
 )
 IDENTITY = "LAMBDA x: x"
+# Pattern methods that look for one match, from pos to endpos.
+SEARCHES = ("search", "match", "fullmatch")
 # Methods whose result holds the receiver's own items: with containers in the heap, those stay references.
 SHARING_METHODS = frozenset({"get", "copy", "values", "items", "keys"})
 SORTED = signature("iterable, /, *, key=, reverse=", "", functions="key")
@@ -485,7 +487,13 @@ class LibraryCalls:
         or on one built at run time, given as built, its expression and its flags as a TLA+ set of letters."""
         if method not in PATTERN_METHODS:
             raise TranslationError(f"tla-py can't translate the pattern method .{method} (line {node.lineno})")
-        if node.keywords and arguments is node.args:
+        if method in SEARCHES:
+            # pattern.match(string, pos, endpos): every argument by name, so pos is never taken for the string's.
+            named = self._named(signature(PATTERN_METHODS[method], ""), node) if arguments is node.args else {}
+            given = named.get("string") or arguments[0]
+            start, end = named.get("pos"), named.get("endpos")
+            arguments = [given, start or ast.Constant(value=0), end or ast.Constant(value=None)]
+        elif node.keywords and arguments is node.args:
             bound = self._named(signature(PATTERN_METHODS[method], ""), node)
             arguments = [value for value in bound.values() if value is not None]
         record = ""
@@ -519,9 +527,9 @@ class LibraryCalls:
             text = evaluated[0]
             extra = evaluated[1] if len(evaluated) > 1 else "PyInt(0)"
             return {
-                "search": f'ReSearch({record}, {text}, "search")',
-                "match": f'ReSearch({record}, {text}, "match")',
-                "fullmatch": f'ReSearch({record}, {text}, "fullmatch")',
+                "search": f'ReSearch({record}, {text}, "search", {extra}, {evaluated[-1]})',
+                "match": f'ReSearch({record}, {text}, "match", {extra}, {evaluated[-1]})',
+                "fullmatch": f'ReSearch({record}, {text}, "fullmatch", {extra}, {evaluated[-1]})',
                 "sub": f"ReSub({record}, {pieces}, {text}, {extra})",
                 "findall": f"ReFindall({record}, {text})",
                 "finditer": f"ReFinditer({record}, {text})",

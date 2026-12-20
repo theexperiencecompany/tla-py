@@ -9,6 +9,8 @@ fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the call to Headers: httpx.Headers is a class from another module, not translated yet (line 11)"
 found_by: mapping length contract
+issue: none
+issue_reason: skipped
 ---
 # len(httpx.Headers) counts duplicate header lines instead of distinct keys.
 

@@ -9,6 +9,7 @@ fix: "+5 −0"
 engine: python
 blocked: "in rfc3986.api.uri_reference: tla-py can't translate the call to rfc3986.uri.URIReference.from_string (line 36)"
 found_by: case-insensitive component contract
+issue: python-hyper/rfc3986#175
 ---
 # rfc3986 Validator rejects allowed schemes and hosts when the URI writes them in uppercase.
 

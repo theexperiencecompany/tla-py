@@ -9,6 +9,7 @@ fix: "+4 −0"
 engine: python
 blocked: "tla-py can't check model.py with TLC: in html5lib.treebuilders.getTreeBuilder: it reads minidom, which its module doesn't define (an import inside the function?)"
 found_by: roundtrip
+issue: html5lib/html5lib-python#618
 ---
 # html5lib serializes `<pre>\n\nfoo</pre>` as `<pre>\nfoo</pre>`, dropping a line on every round trip.
 

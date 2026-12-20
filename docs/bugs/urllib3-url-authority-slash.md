@@ -9,6 +9,8 @@ fix: "+2 −0"
 engine: python
 blocked: "in urllib3.util.url._encode_invalid_chars: tla-py can't translate the call to map: builtins.map is a class from another module, not translated yet (line 296)"
 found_by: round trip
+issue: none
+issue_reason: skipped
 ---
 # urllib3 Url.url omits the // before an authority when there is no scheme, breaking userinfo round trips.
 

@@ -9,6 +9,8 @@ fix: "+5 −1"
 engine: python
 blocked: "LanguageAccept subclasses list, which tla-py doesn't translate"
 found_by: documented fallback behavior
+issue: none
+issue_reason: skipped
 ---
 # werkzeug LanguageAccept.best_match returns 'eng' instead of the supported 'en-US'.
 

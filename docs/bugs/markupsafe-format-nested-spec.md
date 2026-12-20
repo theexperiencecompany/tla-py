@@ -9,6 +9,8 @@ fix: "+12 −1"
 engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the method .format (line 10)"
 found_by: crash
+issue: none
+issue_reason: skipped
 ---
 # Markup("{0:{1}}").format(1, ">10") raises ValueError instead of returning '         1'.
 

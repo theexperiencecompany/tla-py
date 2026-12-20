@@ -9,6 +9,8 @@ fix: "+3 −0"
 engine: python
 blocked: "tla-py can't translate the call to URL: httpx.URL is a class from another module, not translated yet (line 11)"
 found_by: boundary
+issue: none
+issue_reason: skipped
 ---
 # httpx.URL accepts out-of-range ports such as 65536 and -1.
 

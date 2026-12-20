@@ -9,6 +9,8 @@ fix: "+1 −1"
 engine: python
 blocked: "Authorization defines __getattr__, which tla-py doesn't translate"
 found_by: case-insensitive scheme contract
+issue: none
+issue_reason: skipped
 ---
 # werkzeug Authorization('Basic', ...) emits parameters instead of a Basic token.
 

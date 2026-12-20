@@ -9,6 +9,8 @@ fix: "+1 −1"
 engine: python
 blocked: "tla-py can't translate the call to QueryParams: httpx.QueryParams is a class from another module, not translated yet (line 10)"
 found_by: equality/hash contract
+issue: none
+issue_reason: skipped
 ---
 # Equal httpx.QueryParams objects have different hashes depending on parameter order.
 

@@ -9,6 +9,7 @@ fix: "+3 −0"
 engine: python
 blocked: "tla-py can't check model.py with TLC: in html5lib.treebuilders.getTreeBuilder: it reads minidom, which its module doesn't define (an import inside the function?)"
 found_by: roundtrip
+issue: html5lib/html5lib-python#617
 ---
 # html5lib serializes `<plaintext>plain` as `<plaintext>plain</plaintext>`, so reparsing turns the end tag into text.
 

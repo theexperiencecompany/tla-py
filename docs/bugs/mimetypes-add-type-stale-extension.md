@@ -9,6 +9,7 @@ fix: "+5 −0"
 engine: python
 blocked: "in mimetypes.init: it changes a module global"
 found_by: documented inverse
+issue: python/cpython#164133
 ---
 # mimetypes.guess_extension still returns .txt for text/plain after .txt is remapped to another type.
 

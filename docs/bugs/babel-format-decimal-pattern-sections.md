@@ -9,6 +9,7 @@ fix: "+6 −0"
 engine: python
 blocked: "calling .parse on a type"
 found_by: output contract
+issue: python-babel/babel#1619
 ---
 # babel.numbers.format_decimal(-1, format='#,##0;(#,##0);0') returns '(1);0', not '(1)'.
 

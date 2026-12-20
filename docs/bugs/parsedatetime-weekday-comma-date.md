@@ -9,6 +9,7 @@ fix: "+1 −1"
 engine: python
 blocked: "in __tlapy_parsedatetime_Calendar____init__: Constants defines __getattr__, which tla-py doesn't translate"
 found_by: boundary
+issue: bear/parsedatetime#309
 ---
 # Calendar.parseDT('Mon, 15 Jun 2020') returns 2020-06-01, not 2020-06-15.
 

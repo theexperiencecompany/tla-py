@@ -9,6 +9,7 @@ fix: "+2 −2"
 engine: python
 blocked: "in __tlapy_netaddr_ip_IPNetwork____init__: tla-py translates super() only with no arguments, in a method (line 1003)"
 found_by: documented error contract
+issue: netaddr/netaddr#429
 ---
 # netaddr .ipv4() converts unmappable IPv6 values into negative addresses instead of raising AddrConversionError.
 

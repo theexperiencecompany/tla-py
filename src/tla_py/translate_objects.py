@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING
 from tla_py.binding import Binding, BindingError, bind
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
+from tla_py.library import string_literal
 from tla_py.objects import HEAP_FIELD, OBJECT_EQ, OBJECT_INIT, ClassInfo, Method, MethodKind, case_arms, method_operator
+from tla_py.value_classes import class_key, is_value_class
 
 if TYPE_CHECKING:
     from tla_py.translate import _Function, _Translator
@@ -66,7 +68,8 @@ class ObjectTranslation:
                 f"it stops the check (line {node.lineno})"
             )
         heap = self._heap(env)
-        receiver = self._expr(node.value, function, env, renames)
+        # Read one level: a namedtuple's field that holds a list is that list.
+        receiver = self._shallow(self._expr(node.value, function, env, renames, raw=True), env)
         if not (self.classes.is_used or self.classes.enums):
             # No objects in the model: the value is a built-in one, whose attributes GetField reads.
             return self._strict([receiver], lambda values: f'GetField({values[0]}, "{node.attr}")')
@@ -195,6 +198,11 @@ class ObjectTranslation:
                         tests.append(f'({value}.t = "enum" /\\ {value}.b.t \\in {BUILTIN_TAGS[kind]})')
                 elif issubclass(kind, enum.Enum):
                     tests.append(f'({value}.t = "enum" /\\ {value}.cls = "{kind.__name__}")')
+                elif is_value_class(kind):
+                    named = string_literal(class_key(kind))
+                    tests.append(
+                        f'("cls" \\in DOMAIN {value} /\\ {value}.t \\in {{"tuple", "dict"}} /\\ {value}.cls = {named})'
+                    )
                 else:
                     names = [info.name for info in self.classes.by_name.values() if issubclass(info.cls, kind)]
                     listed = ", ".join(f'"{name}"' for name in names)
@@ -400,7 +408,7 @@ class ObjectTranslation:
                 for argument in [*call.args, *(k.value for k in call.keywords)]
             ]
         binding, _assemble = self._method_arguments(call, translatable[0])
-        return [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
+        return self._argument_values(binding, function, env, renames)
 
     def _method_effect(
         self: "_Translator",
@@ -506,7 +514,7 @@ class ObjectTranslation:
         except BindingError as error:
             raise TranslationError(str(error)) from error
         assemble = self._assembler(binding)
-        arguments = [self._expr(argument, function, env, renames, raw=True) for argument in binding.arguments]
+        arguments = self._argument_values(binding, function, env, renames)
 
         def run(values: list[str]) -> str:
             made = self._fresh("n")

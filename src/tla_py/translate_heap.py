@@ -156,7 +156,10 @@ class HeapTranslation:
         attribute = self._attribute(node, function, env, renames) if self.classes.is_used else bound
         return (
             f"(LET {receiver} == {self._expr(node.value, function, env, renames, raw=True)} IN "
-            f'IF IsExc({receiver}) THEN {receiver} ELSE IF {receiver}.t = "ref" THEN {attribute} ELSE {bound})'
+            f'IF IsExc({receiver}) THEN {receiver} ELSE IF {receiver}.t = "ref" THEN {attribute} '
+            # A namedtuple's field named like a method (items, count) is the field.
+            f'ELSE IF {receiver}.t = "tuple" /\\ "f" \\in DOMAIN {receiver} THEN NtField({receiver}, "{node.attr}") '
+            f"ELSE {bound})"
         )
 
     def is_dynamic_call(self: "_Translator", call: ast.Call, function: "_Function", renames: dict[str, str]) -> bool:
@@ -451,7 +454,8 @@ class HeapTranslation:
             def with_item(values: list[str]) -> str:
                 base, index = values
                 return self._with_value(
-                    f"GetItem({self._shallow(base, env)}, {index})",
+                    # d[k] += 1 reads d[k] as d[k] does: a dict subclass's __missing__ runs.
+                    self._missing_or(base, index, f"GetItem({self._shallow(base, env)}, {index})", function, env),
                     env,
                     lambda current: self._with_value(
                         right,

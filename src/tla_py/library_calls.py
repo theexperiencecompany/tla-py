@@ -47,10 +47,10 @@ if TYPE_CHECKING:
 ITERATORS = {builtins.enumerate, builtins.zip, builtins.reversed}
 # Builtins that consume their iterable argument whole, so an iterator made in place is never seen twice.
 CONSUMERS = {"list", "tuple", "set", "frozenset", "sorted", "sum", "min", "max", "any", "all", "dict"}
-# Python's standard format spec; tla-py translates the parts an int or a str uses, without a precision.
+# Python's standard format spec: the parts an int (in base 10, 16, 8 or 2), a str or a fixed float uses.
 FORMAT_SPEC = re.compile(
     r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[-+ ])?(?P<zero>0)?(?P<width>\d+)?(?P<grouping>[,_])?"
-    r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%]?)"
+    r"(?:\.(?P<precision>\d+))?(?P<type>[dsf%xXob]?)"
 )
 IDENTITY = "LAMBDA x: x"
 # Pattern methods that look for one match, from pos to endpos.
@@ -182,6 +182,14 @@ class LibraryCalls:
         if func.attr == "format" and isinstance(fixed, str):
             # A module-level template nothing reassigns: its fields are known before the model runs.
             return self._str_format(fixed, node, function, env, renames)
+        if func.attr == "_replace" and not node.args and all(keyword.arg for keyword in node.keywords):
+            # A namedtuple's _replace(field=value, ...); its fields keep the lists they hold.
+            names = ", ".join(string_literal(keyword.arg) for keyword in node.keywords)  # type: ignore[arg-type]
+            parts = [self._shallow(self._expr(func.value, function, env, renames, raw=True), env)]
+            parts += [self._expr(keyword.value, function, env, renames, raw=True) for keyword in node.keywords]
+            return self._strict(
+                parts, lambda values: f"NtReplace({values[0]}, <<{names}>>, <<{', '.join(values[1:])}>>)"
+            )
         callee = READ_METHODS.get(func.attr)
         if func.attr == "replace" and node.keywords and not node.args:
             callee = DATETIME_REPLACE

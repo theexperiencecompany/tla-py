@@ -781,7 +781,7 @@ class Run:
     def core_key(self) -> object:
         """Everything that decides what this configuration does next, except how many calls each action has left."""
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
-        walk = StateWalk(self._hook, self.task_name)
+        walk = StateWalk(self._hook, self.task_name, self._frame_contents)
         module = tuple(walk.key(value) for value in self._module_values())
         tasks = tuple(
             None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))

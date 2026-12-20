@@ -108,7 +108,7 @@ GetSlice(c, lo, hi, st) ==
          IF st.t = "none" \/ Num(st) = 1
            THEN [c EXCEPT !.v = IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1)]
          ELSE [c EXCEPT !.v = Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)])]
-  ELSE LET ps == SlicePositions(Len(c.v), lo, hi, st) IN [c EXCEPT !.v = [i \in DOMAIN ps |-> c.v[ps[i] + 1]]]
+  ELSE LET ps == SlicePositions(Len(c.v), lo, hi, st) IN [Plain(c) EXCEPT !.v = [i \in DOMAIN ps |-> c.v[ps[i] + 1]]]
 
 ----------------------------------------------------------------------------
 (* str() and repr()                                                        *)
@@ -130,7 +130,10 @@ Shown(x) ==
     [] x.t = "frozenset" -> IF x.v = {} THEN "frozenset()" ELSE "frozenset({" \o Shown(CHOOSE y \in x.v : TRUE) \o "})"
     [] x.t \in {"dict_keys", "dict_values", "dict_items"} -> x.t \o "([" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o "])"
     [] x.t = "list" -> "[" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o "]"
-    [] x.t = "tuple" -> "(" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
+    [] x.t = "tuple" /\ "f" \in DOMAIN x ->
+         x.n \o "(" \o Join([i \in 1..Len(x.v) |-> x.f[i] \o "=" \o Shown(x.v[i])]) \o ")"
+    [] x.t = "tuple" /\ "f" \notin DOMAIN x ->
+         "(" \o Join([i \in 1..Len(x.v) |-> Shown(x.v[i])]) \o (IF Len(x.v) = 1 THEN ",)" ELSE ")")
     [] x.t = "dict" -> "{" \o Join([i \in 1..Len(x.k) |-> Shown(x.k[i]) \o ": " \o Shown(x.v[i])]) \o "}"
     [] OTHER -> Repr(x)
 
@@ -509,16 +512,25 @@ Align(sign, body, spec, align, fill) ==
          [] align = "=" -> sign \o Pad(fill, marg) \o body
          [] OTHER -> Pad(fill, marg \div 2) \o sign \o body \o Pad(fill, marg - marg \div 2)
 
+RECURSIVE InBase(_, _, _)
+(* The digits of n >= 0 in base b, from the digit characters ds. *)
+InBase(n, b, ds) == IF n < b THEN Ch(ds, n + 1) ELSE InBase(n \div b, b, ds) \o Ch(ds, (n % b) + 1)
+Bases == [x |-> 16, X |-> 16, o |-> 8, b |-> 2]
+
 FormatInt(n, spec, typeName) ==
   IF spec.type = "s" THEN Err("ValueError", "Unknown format code 's' for object of type '" \o typeName \o "'")
+  ELSE IF spec.type \in {"x", "X", "o", "b"} /\ spec.grouping = "_" THEN Gap("grouping digits in base 16, 8 or 2")
   ELSE LET magnitude == IF n < 0 THEN -n ELSE n
+           digits == CASE spec.type \in {"x", "o", "b"} -> InBase(magnitude, Bases[spec.type], HexDigits)
+                       [] spec.type = "X" -> InBase(magnitude, 16, "0123456789ABCDEF")
+                       [] OTHER -> ToString(magnitude)
            sign == IF n < 0 THEN "-" ELSE IF spec.sign \in {"+", " "} THEN spec.sign ELSE ""
            fill == IF spec.fill # "" THEN spec.fill ELSE IF spec.zero THEN "0" ELSE " "
            align == IF spec.align # "" THEN spec.align ELSE IF spec.zero THEN "=" ELSE ">"
            (* CPython pads zeros inside the groups when the fill is 0 after the sign. *)
-           body == IF spec.grouping = "" THEN ToString(magnitude)
-                   ELSE IF fill = "0" /\ align = "=" THEN ZeroGrouped(ToString(magnitude), spec.grouping, spec.width - Len(sign))
-                   ELSE GroupDigits(ToString(magnitude), spec.grouping)
+           body == IF spec.grouping = "" THEN digits
+                   ELSE IF fill = "0" /\ align = "=" THEN ZeroGrouped(digits, spec.grouping, spec.width - Len(sign))
+                   ELSE GroupDigits(digits, spec.grouping)
        IN PyStr(Align(sign, body, spec, align, fill))
 
 (* x rounded half-even to p decimal places, as format's "f" prints it. *)
@@ -548,7 +560,8 @@ FormatFloat(x, spec) ==
              ELSE PyStr(Align(sign, body, spec, align, fill))
 
 FormatText(s, spec) ==
-  CASE spec.type \in {"d", "f", "%"} -> Err("ValueError", "Unknown format code '" \o spec.type \o "' for object of type 'str'")
+  CASE spec.type \in {"d", "f", "%", "x", "X", "o", "b"} ->
+         Err("ValueError", "Unknown format code '" \o spec.type \o "' for object of type 'str'")
     [] spec.precision >= 0 -> PyStr(Align("", SubSeq(s, 1, IF spec.precision < Len(s) THEN spec.precision ELSE Len(s)), spec,
                                          IF spec.align # "" THEN spec.align ELSE "<", IF spec.fill # "" THEN spec.fill ELSE " "))
     [] spec.grouping # "" -> Err("ValueError", "Cannot specify '" \o spec.grouping \o "' with 's'.")
@@ -562,6 +575,9 @@ NoSpec == [fill |-> "", align |-> "", sign |-> "", zero |-> FALSE, width |-> 0, 
 (* format(x, spec), spec parsed into its fields; an empty spec is str(x). *)
 FormatValue(x, spec) ==
   CASE spec = NoSpec -> StrOf(x)
+    (* int, str and float parse the spec alike, and refuse "," in base 16, 8 or 2 before they format. *)
+    [] spec.grouping = "," /\ spec.type \in {"x", "X", "o", "b"} /\ (IsNum(x) \/ x.t \in {"str", "float"}) ->
+         Err("ValueError", "Cannot specify ',' with '" \o spec.type \o "'.")
     [] spec.type \in {"f", "%"} /\ IsReal(x) -> FormatFloat(x, spec)
     [] spec.precision >= 0 /\ IsNum(x) -> Err("ValueError", "Precision not allowed in integer format specifier")
     [] IsNum(x) -> FormatInt(Num(x), spec, x.t)
@@ -718,7 +734,7 @@ DictPairs(d, items, i) ==
        ELSE LET n == SetItem(d, p.v[1], p.v[2]) IN IF IsExc(n) THEN n ELSE DictPairs(n, items, i + 1)
 
 DictFrom(x) ==
-  IF x.t = "dict" THEN x
+  IF x.t = "dict" THEN Plain(x)
   ELSE LET items == Iter(x) IN IF IsExc(items) THEN items ELSE DictPairs(PyDict(<<>>, <<>>), items.v, 1)
 RECURSIVE KeysInto(_, _, _)
 KeysInto(d, items, v) == IF items = <<>> THEN d ELSE LET n == SetItem(d, Head(items), v) IN IF IsExc(n) THEN n ELSE KeysInto(n, Tail(items), v)
@@ -850,6 +866,8 @@ PyTypeName(x) ==
     [] x.t = "none" -> PyStr("NoneType")
     [] x.t = "tz" -> PyStr("timezone")
     [] x.t = "match" -> PyStr("Match")
+    [] x.t \in {"tuple", "dict"} /\ "n" \in DOMAIN x -> PyStr(x.n)
+    [] x.t \in {"tuple", "dict"} /\ "n" \notin DOMAIN x -> PyStr(x.t)
     [] OTHER -> PyStr(x.t)
 
 ----------------------------------------------------------------------------

@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from tla_py.errors import TranslationError
 from tla_py.library import TLC_INT_MAX, float_literal, string_literal, time_literal
+from tla_py.value_classes import class_key, is_dict_subclass, is_named_tuple
 
 DATACLASS_FACTORY = dataclasses._HAS_DEFAULT_FACTORY  # type: ignore[attr-defined]
 UNLOCKED = '[t |-> "lock", locked |-> FALSE, waiters |-> <<>>, woken |-> FALSE]'
@@ -49,10 +50,16 @@ def to_tla(value: object, refer: Callable[[object], str | None] | None = None, *
         return time_literal(value)
     if isinstance(value, list | tuple):
         kind = "PyList" if isinstance(value, list) else "PyTuple"
-        return f"{kind}(<<{', '.join(to_tla(item, refer) for item in value)}>>)"
+        items = f"<<{', '.join(to_tla(item, refer) for item in value)}>>"
+        if is_named_tuple(type(value)):
+            fields = ", ".join(map(string_literal, value._fields))  # type: ignore[attr-defined]
+            return f"PyNamedTuple({_class_fields(type(value))}, <<{fields}>>, {items})"
+        return f"{kind}({items})"
     if isinstance(value, dict):
         keys = ", ".join(to_tla(key, refer) for key in value)
         items = ", ".join(to_tla(item, refer) for item in value.values())
+        if is_dict_subclass(type(value)):
+            return f"TagDict(PyDict(<<{keys}>>, <<{items}>>), {_class_fields(type(value))})"
         return f"PyDict(<<{keys}>>, <<{items}>>)"
     if isinstance(value, set | frozenset):
         kind = "PySet" if isinstance(value, set) else "PyFrozenSet"
@@ -82,3 +89,8 @@ def enum_literal(member: enum.Enum) -> str:
         f'[t |-> "enum", cls |-> {string_literal(type(member).__name__)}, n |-> {string_literal(member.name)}, '
         f"v |-> {value}, b |-> {base}]"
     )
+
+
+def _class_fields(cls: type) -> str:
+    """A value class's name and key, as PyNamedTuple and TagDict take them."""
+    return f"{string_literal(cls.__name__)}, {string_literal(class_key(cls))}"

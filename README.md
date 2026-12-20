@@ -96,7 +96,7 @@ State 5: <increment() resumes [task 2]>     count = 1, finished = 2
 - An exception that escapes a task ends that task; what it wrote before stays written, as in Python. An interpreter error fails the check as it does for sync actions.
 - Labels in a trace name the call and its task: `increment() [task 1]` starts it, `increment() resumes [task 1]` runs its next step.
 
-An `await` in a `finally:` block is a step like any other: the return or error the block is finishing carries on after it. Anything else a task awaits (undeclared I/O, other libraries' futures), `async for`, and a task holding a list, dict or set that module state also holds across an await stop the check with the construct and line. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
+An `await` in a `finally:` block is a step like any other: the return or error the block is finishing carries on after it. Anything else a task awaits (undeclared I/O, other libraries' futures) stops the check with the construct and line. An `async for` over one of the module's own async generators translates: each `await` inside the generator and each item it yields is a step where another task runs. Both engines explore the same interleavings: the direct engine replays each schedule on fresh coroutines (see `src/tla_py/tasks.py`).
 
 ## Real application code: I/O that interleaves and fails
 
@@ -243,7 +243,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Deadlock checking (`--check-deadlock`)
 - [x] Say which functions can't be checked and why (`--explain`)
 - [x] Classes and objects, data models (Pydantic, dataclasses, attrs) and decorated functions as checked code ([#7](https://github.com/theexperiencecompany/tla-py/pull/7))
-- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source, and so do iterators kept between calls (`iter()`, `next()`) and functions and bound methods as values (`write = parts.append`); and so do lambdas kept as values (`f = lambda x: x + n`, a lambda passed to a function, `pattern.sub(function, text)`); subclasses of `dict` and `tuple` (namedtuples) and C code with no pure-Python version don't yet
+- [ ] Separate model files that import the code under test, translated to TLA+ end to end: functions and plain classes from the standard library and site-packages translate from their source, and so do iterators kept between calls (`iter()`, `next()`) and functions and bound methods as values (`write = parts.append`); and so do lambdas kept as values (`f = lambda x: x + n`, a lambda passed to a function, `pattern.sub(function, text)`); and so do namedtuples (`collections.namedtuple`, `typing.NamedTuple`: fields, unpacking, `_replace`, `isinstance`) and `dict` subclasses with `__missing__`; such a class that defines methods of its own, and C code with no pure-Python version, don't yet
 
 **Properties**
 
@@ -270,7 +270,7 @@ What [TLA-ts](https://github.com/aidenybai/tla-ts) supports, and where tla-py st
 - [x] Lists, dicts and sets shared between names, objects and calls, changed in place, in async models too
 - [x] Slices, string indexing and ordering, iterating sets, floats, and `float()` of a string read exactly as CPython reads it
 - [x] `await` inside `finally`, `super()`
-- [ ] `async for` in translated code (real-code models run it today)
+- [x] `async for` over the module's own async generators, in translated code
 
 **Beyond TLA-ts**
 
@@ -319,13 +319,13 @@ Classes, dataclasses, Pydantic models and Enum members work in both engines. An 
 - Attribute reads and writes, `+=` on attributes, `x.items.append(...)` and `x.table[k] = v` through attributes, class attributes, methods (dispatched on the receiver's class at run time, inheritance included), `@property` getters, `@staticmethod`, `isinstance`, `is` between objects, and `==` by identity or, for dataclasses and Pydantic models, by field.
 - Constructing a class in the module runs its `__init__`, or the one `@dataclass` writes (defaults and `default_factory=list/dict/set/tuple` included). Setting a field of a frozen dataclass raises `FrozenInstanceError`. A Pydantic model is passed in as a parameter or held as state; constructing one in the code under check isn't translated, since its validation isn't modelled.
 - A call that changes state (a function that writes module state, a method that sets attributes, a constructor) may sit inside an expression: tla-py moves it into a statement of its own after the operands Python evaluates first, so evaluation order is unchanged. On the right of `and`/`or` or in one arm of an if-expression it becomes the `if` statement Python runs, so it runs only when Python would. Inside a comprehension or a while test it is refused.
-- Keyword arguments in any order, defaults, keyword-only parameters, `*args` and `**kwargs` in a def, in both engines.
+- Keyword arguments in any order, defaults, keyword-only parameters, `*args` and `**kwargs` in a def, in both engines. A call may end its positional arguments with `*x`: x's items fill the parameters left, then `*args`, and the wrong number of them raises `TypeError`, as the call runs.
 
 Lists, dicts and sets are shared the way Python shares them: two names, two objects or a caller and the function it calls can hold one list, and a change through one (`append`, `x[k] = v`, `+=`) is seen through every other. A copy (`list(x)`, `x[:]`, `.copy()`, `dict(x)`) is a new list holding the same items. `iter(x)` makes an iterator that `next()` and `for` loops advance, a `for` loop over a list sees items appended or removed while it runs, and a method such as `parts.append` can be kept in a variable or passed to a function and called later. `[[]] * n`, which repeats one inner list n times, is refused with the line. `super().method(...)` with no arguments runs the next class's method in the receiver's MRO, as Python does, and `super().__init__()` reaching `object` does nothing.
 
 - A class's own `__eq__`, `__ne__`, `__len__`, `__bool__`, `__contains__`, `__getitem__`, `__repr__` and `__str__` run for `==`, `!=`, `len()`, `bool()`, `in`, `x[k]`, `str()`, `repr()` and f-strings, in Python's order (the left operand's `__eq__`, then the right's, then identity). Any other operation that would run a special method (an object's truth in an `if`, hashing it, comparing it inside a list, iterating it) stops the check with a gap. `__slots__` classes, `type(x)` as a value, and a library's own exception classes work too.
 
-A set of objects, a class with its own `__getattr__`, `__setattr__` or `__delattr__`, a subclass of `dict`, `tuple` or another built-in value type, and objects in a model with async actions are not translated yet.
+A set of objects, a class with its own `__getattr__`, `__setattr__` or `__delattr__`, a subclass of a built-in value type other than a namedtuple or a `dict` subclass (whose own methods, past `__missing__`, are refused), and objects in a model with async actions are not translated yet.
 
 ## Library code
 
@@ -336,8 +336,9 @@ A function or class the model imports from the standard library or site-packages
 - A generator runs to its end where it is used up at once (a `for` loop, a comprehension, `list(...)`, `"".join(...)`); a `for` loop sees its items, then the exception it raised after them. A generator that changes state, or one kept to use later, is refused.
 - A library cache filled in only when it is `None` (`global G; if G is None: G = ...`) is computed afresh on each call, since it changes no result.
 - A regular expression is compiled by CPython's own parser when it is fixed in the code; one the code builds at run time (`re.sub("(?m)^" + margin, "", text)`) is compiled when the call runs, for literals, escapes, classes, `.`, `^`, `$`, groups, `|` and repeats under the flags `A`, `I`, `M` and `S`. Any other construct in a built pattern stops the check with the reason.
+- A float is held exactly, as a 32-bit int over a power of two, so `/` gives CPython's float when the quotient is one (`3 / 4`). A quotient that isn't (`2 / 255`) stops the check with a gap where it runs: CPython rounds it to a 53-bit float, which TLC's ints can't hold, and carrying the exact fraction instead would change what `str()`, `==` near the rounded value and every later float operation give.
 - A library line tla-py can't translate (a C call, a lambda, an int past TLC's 32-bit range) stops the check only when it runs, so the rest of the function is still checked. `--explain` names it.
-- A library class that subclasses a built-in value type (`dict`, `tuple`, `str`) is refused, since its objects behave as that type.
+- A namedtuple or `dict` subclass from a library is a tuple or dict that keeps its class, as one in the model is; one with methods of its own, or a subclass of another built-in value type (`str`), stops the check where it is used.
 
 ## Trusting the translation
 
@@ -370,7 +371,7 @@ Exit codes: 0 pass, 1 bad command line, 2 state bound reached, 3 can't translate
 
 ## Not supported yet
 
-Task cancellation and timeouts, slices, string indexing and ordering, iterating sets, `*x` and `**x` in a call, objects in async models, and an awaiting loop over `d.items()`, `d.keys()` or `d.values()`.
+Task cancellation and timeouts, slices, string indexing and ordering, iterating sets, `**x` in a call and `*x` before another positional argument, objects in async models, and an awaiting loop over `d.items()`, `d.keys()` or `d.values()`.
 
 ## Development
 

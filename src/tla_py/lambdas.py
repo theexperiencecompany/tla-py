@@ -172,12 +172,12 @@ def _encloses(outer: ast.AST, inner: ast.AST) -> bool:
     return any(sub is inner for sub in ast.walk(outer))
 
 
-def lambda_signature(lifted: Lifted) -> Callable[..., object]:
-    """A stand-in whose signature is the lifted function's, for binding a call's arguments."""
+def signature_of(node: ast.FunctionDef) -> Callable[..., object]:
+    """A stand-in whose signature is a made function's (a lambda's, a __missing__'s), for binding a call."""
 
     def stand_in(*_arguments: object) -> object:
-        raise AssertionError("a lifted lambda's stand-in is for its signature only")
+        raise AssertionError("a made function's stand-in is for its signature only")
 
     kind = inspect.Parameter.POSITIONAL_OR_KEYWORD
-    stand_in.__signature__ = inspect.Signature([inspect.Parameter(arg.arg, kind) for arg in lifted.node.args.args])  # type: ignore[attr-defined]
+    stand_in.__signature__ = inspect.Signature([inspect.Parameter(arg.arg, kind) for arg in node.args.args])  # type: ignore[attr-defined]
     return stand_in

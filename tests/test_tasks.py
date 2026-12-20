@@ -274,3 +274,17 @@ def test_actions_under_a_module_level_if_are_checked(tmp_path: Path):
     assert [action.name for action in model.actions] == ["bump"]
     result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
     assert result.outcome is Outcome.INVARIANT
+
+
+@pytest.mark.parametrize("name", ["async_for", "async_for_exits"])
+def test_an_async_for_runs_its_generator_between_other_calls(name: str, tmp_path: Path):
+    """An async generator is an object holding a suspended frame: each await in it and each item it yields
+    lets another call run, and a search that passes keys the generator's locals as Python's frame holds them."""
+    direct, tlc = both(TASKS / f"{name}.py", tmp_path / "violated")
+    assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+    source = (TASKS / f"{name}.py").read_text()
+    passing = tmp_path / f"{name}.py"
+    passing.write_text(source.replace("total < 3", "total < 99").replace("seen < 14", "seen < 99"))
+    direct, tlc = both(passing, tmp_path / "passed")
+    assert direct.outcome is tlc.outcome is Outcome.PASSED
+    assert direct.distinct == tlc.distinct

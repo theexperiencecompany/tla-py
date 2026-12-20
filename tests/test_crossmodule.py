@@ -10,6 +10,7 @@ from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
 from tla_py.tlc import run_tlc
 from tla_py.translate import explain, translate
+from tla_py.verdict import Outcome
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
 
@@ -189,11 +190,9 @@ def test_a_class_from_another_module_is_translated_from_its_class_statement(
     _agrees(path, tmp_path / "tlc")
 
 
-def test_a_library_class_that_subclasses_a_builtin_value_type_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """A dict subclass's objects behave as dicts, which tla-py's objects don't: refused, never mistranslated."""
-    (tmp_path / "tables.py").write_text("class Table(dict):\n    def __missing__(self, key):\n        return 0\n")
+def test_a_library_dict_subclass_runs_its_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A dict subclass a library defines is a dict that keeps its class, so d[k] runs its __missing__."""
+    (tmp_path / "tables.py").write_text("class Table(dict):\n    def __missing__(self, key):\n        return 1\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     path = _model(
         tmp_path,
@@ -207,9 +206,36 @@ def test_a_library_class_that_subclasses_a_builtin_value_type_is_refused(
             global total
             table = Table()
             total = table["a"]
+
+
+        def total_is_zero() -> bool:
+            return total == 0
         """,
     )
-    assert "Table subclasses dict, which tla-py doesn't translate" in (explain(load_model(path))["count"] or "")
+    model = load_model(path)
+    tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
+    assert tlc.outcome is Outcome.INVARIANT
+    assert find_differences(check(model, **SETTINGS), tlc) == []
+
+
+def test_a_library_dict_subclass_with_methods_of_its_own_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A dict subclass's own methods aren't translated: refused, naming them, never mistranslated."""
+    (tmp_path / "tables.py").write_text("class Table(dict):\n    def size(self):\n        return len(self)\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = _model(
+        tmp_path,
+        """
+        from tables import Table
+
+        total = 0
+
+
+        def count() -> None:
+            global total
+            total = Table().size()
+        """,
+    )
+    assert "tla-py can't translate the method .size" in (explain(load_model(path))["count"] or "")
 
 
 def test_explain_names_library_code_as_the_library_names_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

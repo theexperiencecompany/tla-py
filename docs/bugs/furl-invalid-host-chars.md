@@ -5,10 +5,61 @@ stars: 2815
 downloads: 5719730
 verified: 2026-12-20
 fix: "+1 −1"
+category: correctness
 engine: python
 blocked: "tla-py can't translate the call to furl (line 9)"
+issue: gruns/furl#230
 ---
 # furl accepts spaces and backslashes in hostnames without raising.
+
+<!-- status:start -->
+<div class="bug-status-block" markdown>
+
+<span class="gh-open">:octicons-issue-opened-16:</span> Issue [gruns/furl#230](https://github.com/gruns/furl/issues/230) <span class="gh-muted">· open</span>
+
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [gruns/furl#232](https://github.com/gruns/furl/pull/232) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+8</span> <span class="fix-del">−1</span>
+
+</div>
+
+??? note pr-diff "Diff of #232"
+
+    ```diff
+    diff --git a/furl/furl.py b/furl/furl.py
+    index cd6d710..608c109 100644
+    --- a/furl/furl.py
+    +++ b/furl/furl.py
+    @@ -202,7 +202,7 @@ def quote_fn(s, dont_quote):
+     #   scheme      = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+     #
+     PERCENT_REGEX = r'\%[a-fA-F\d][a-fA-F\d]'
+    -INVALID_HOST_CHARS = '!@#$%^&\'\"*()+=:;/'
+    +INVALID_HOST_CHARS = '!@#$%^&\'\"*()+=:;/ \\'
+     
+     
+     @static_vars(regex=re.compile(
+    diff --git a/tests/test_furl.py b/tests/test_furl.py
+    index bc268c8..fe94ab3 100644
+    --- a/tests/test_furl.py
+    +++ b/tests/test_furl.py
+    @@ -1676,6 +1676,13 @@ def test_hosts(self):
+                 with self.assertRaises(ValueError):
+                     f = furl.furl('http://google.com/').set(host=host)
+     
+    +    def test_invalid_host_characters(self):
+    +        for host in ['exa mple.com', 'exa\\mple.com']:
+    +            with self.assertRaises(ValueError):
+    +                furl.furl('http://%s/' % host)
+    +            with self.assertRaises(ValueError):
+    +                furl.furl('http://example.com/').set(host=host)
+    +
+         def test_netloc(self):
+             f = furl.furl('http://pumps.com/')
+             netloc = '1.2.3.4.5.6:999'
+    ```
+
+    [Full diff on GitHub](https://github.com/gruns/furl/pull/232.diff)
+
+<!-- status:end -->
 
 `furl("http://exa mple.com/")` and `furl("http://exa\\mple.com/")` produce URL objects whose host contains a space or backslash. Those characters are not valid in an RFC 3986 host, and the `host` property is documented to raise `ValueError` on an invalid host.
 

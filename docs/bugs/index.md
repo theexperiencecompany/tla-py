@@ -34,3 +34,8 @@ tla-py found these 24 bugs in Python libraries. Each page has the model, tla-py'
 - [httpx](httpx-headers-len.md): len(httpx.Headers) counts duplicate header lines instead of distinct keys.
 - [httpx](httpx-queryparams-hash.md): Equal httpx.QueryParams objects have different hashes depending on parameter order.
 - [httpx](httpx-url-port-range.md): httpx.URL accepts out-of-range ports such as 65536 and -1.
+- [werkzeug](werkzeug-languageaccept-prefix.md): werkzeug LanguageAccept.best_match returns 'eng' instead of the supported 'en-US'.
+- [werkzeug](werkzeug-headers-equality-duplicates.md): werkzeug Headers equality ignores duplicate header occurrences.
+- [werkzeug](werkzeug-options-header-empty.md): parse_options_header discards parameters when the primary header value is empty.
+- [werkzeug](werkzeug-authorization-scheme-case.md): werkzeug Authorization('Basic', ...) emits parameters instead of a Basic token.
+- [werkzeug](werkzeug-authorization-missing-password.md): werkzeug Authorization for Basic auth encodes the literal password 'None' when no password is given.

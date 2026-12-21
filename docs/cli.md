@@ -117,7 +117,7 @@ It takes these tlapm options, as TLA-ts does: `--threads N`, `--method M`, `--so
 | `TLA2TOOLS_JAR` | Use this TLC jar instead of downloading the pinned release |
 | `TLA_PY_TLAPM` | Use this tlapm binary instead of downloading the pinned release |
 | `TLA_PY_CACHE_DIR` | Where the downloaded TLC jar and TLAPM, and TLC's kept output, are stored (default `~/.cache/tla-py`) |
-| `TLA_PY_TLC_CACHE` | `0` runs TLC on every check. By default TLC's output is kept, keyed by a hash of the generated modules, the TLC and JVM options, the TLC jar and the Java runtime, and an unchanged model reads it back instead of starting TLC; its trace is still replayed on the real Python |
+| `TLA_PY_TLC_CACHE` | `0` runs TLC on every check. By default TLC's output is kept, keyed by a hash of the generated modules, the TLC and JVM options, the TLC jar and the Java runtime, and an unchanged model reads it back instead of starting TLC; its trace is still replayed on the real Python. Nothing is evicted: delete `tlc-results` in the cache folder to clear it |
 | `TLA_PY_WORKERS` | Worker threads of the second, parallel TLC that a run longer than two seconds also starts (default: the idle cores, up to 8; `1` turns it off). Its pass ends the run sooner; any other verdict is left to the one-worker run, so results never change. `-workers` sets the same for one run |
 
 ## Exit codes of a check

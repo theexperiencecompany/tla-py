@@ -22,6 +22,8 @@ nav = [
   { "Finding bugs" = "finding-bugs.md" },
   { "Bugs found" = "bugs/index.md" },
   { "How it works" = "how-it-works.md" },
+  { "Python support" = "python-support.md" },
+  { "Parity with TLA-ts" = "parity.md" },
   { "CLI reference" = "cli.md" },
   { "Python API" = "api.md" },
 ]

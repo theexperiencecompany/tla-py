@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.1](https://github.com/theexperiencecompany/tla-py/compare/v0.4.0...v0.4.1) (2026-12-21)
+
+
+### Performance Improvements
+
+* an unchanged model skips TLC, and library code translates 40% faster ([9ce1422](https://github.com/theexperiencecompany/tla-py/commit/9ce1422ed9589196d8f4a3b24832b36b68ef467f))
+
+
+### Documentation
+
+* a short README; Python support, parity and contributing notes move to their own pages ([#44](https://github.com/theexperiencecompany/tla-py/issues/44)) ([4f0e407](https://github.com/theexperiencecompany/tla-py/commit/4f0e407307fd1b255ff597abeb6681282795041f))
+* how to clear TLC's kept output ([8d06154](https://github.com/theexperiencecompany/tla-py/commit/8d06154dc61d3bd5db9a5d696c1f2f72a7da394e))
+
 ## [0.4.0](https://github.com/theexperiencecompany/tla-py/compare/v0.3.0...v0.4.0) (2026-12-20)
 
 

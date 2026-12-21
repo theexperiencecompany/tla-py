@@ -10,6 +10,7 @@ from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
 from tla_py.tlc import run_tlc
+from tla_py.tlc_cache import CACHE_ENVIRONMENT_VARIABLE
 from tla_py.translate import translate
 from tla_py.verdict import Outcome
 
@@ -92,6 +93,7 @@ def test_tlc_runs_from_the_callers_directory(tmp_path: Path, monkeypatch: pytest
         return real_popen(*args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", recording_popen)
+    monkeypatch.setenv(CACHE_ENVIRONMENT_VARIABLE, "0")
     model = load_model(ROOT.parent / "examples" / "counter.py")
     settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
     run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path)

@@ -1,6 +1,10 @@
 # Quickstart
 
+In five minutes you will install tla-py, check a small Python file, read the bug it finds, fix it, and check it again.
+
 ## Install
+
+tla-py needs Java 11 or later, because the checker it runs, TLC, is a Java program.
 
 === "pip"
 
@@ -20,39 +24,88 @@
     docker run --rm -v "$PWD:/work" ghcr.io/theexperiencecompany/tla-py model.py
     ```
 
-tla-py needs Java 11 or later to run TLC. On first use it downloads the pinned TLC release (v1.8.0) into `~/.cache/tla-py` and refuses it if its checksum differs. Set `TLA2TOOLS_JAR` to use your own copy.
+The first run downloads TLC v1.8.0 into `~/.cache/tla-py` and refuses the file if its checksum is wrong. To use your own copy of TLC, set `TLA2TOOLS_JAR` to its path.
 
-## Check your first file
+## Write a file to check
 
-Save the deposit example from the [home page](index.md) as `deposit.py` and run:
+Two clients each read a bank balance and write it back plus one. Save this as `deposit.py`:
 
-```shell
-tla-py deposit.py
+```python
+from typing import Literal
+
+Client = Literal["alice", "bob"]
+
+balance = 0
+seen: dict[str, int | None] = {"alice": None, "bob": None}
+done = {"alice": False, "bob": False}
+
+
+def read(client: Client) -> None:
+    if done[client] or seen[client] is not None:
+        return
+    seen[client] = balance
+
+
+def write(client: Client) -> None:
+    global balance
+    value = seen[client]
+    if value is None:
+        return
+    balance = value + 1
+    seen[client] = None
+    done[client] = True
+
+
+def counts_every_deposit() -> bool:
+    return not (done["alice"] and done["bob"]) or balance == 2
 ```
 
-tla-py reads the module, finds its state, actions and rules, translates it to TLA+, runs TLC, and checks TLC's answer against running the real Python.
+tla-py reads three kinds of thing from it:
 
-## Read a failure
+- **State:** the variables at the top, `balance`, `seen` and `done`.
+- **Actions:** `read` and `write`, the functions that change the state. tla-py calls them with every argument their type allows (`"alice"` and `"bob"`), in every order.
+- **A rule:** `counts_every_deposit`, a function with no arguments that returns `True` or `False`. It says that once both clients are done, the balance is 2. tla-py checks it after every step.
+
+## Run it and read the failure
 
 ```text
+$ tla-py deposit.py
+…
 Error: Invariant counts_every_deposit is violated.
-State 1: <Initial predicate>
+…
 State 2: <read('alice')>
+  balance = 0
+  seen = {'alice': 0, 'bob': None}
+  done = {'alice': False, 'bob': False}
+
 State 3: <read('bob')>
+  balance = 0
+  seen = {'alice': 0, 'bob': 0}
+  done = {'alice': False, 'bob': False}
+
 State 4: <write('alice')>
-State 5: <write('bob')>     balance = 1
+  balance = 1
+  seen = {'alice': None, 'bob': 0}
+  done = {'alice': True, 'bob': False}
+
+State 5: <write('bob')>
+  balance = 1
+  seen = {'alice': None, 'bob': None}
+  done = {'alice': True, 'bob': True}
+…
 ```
 
-- The first line names the rule that broke.
-- Each state names the call that produced it, with its arguments, and the state after it.
-- The search is breadth first, so this is the **shortest** sequence of calls that breaks the rule.
+- The first line names the rule that broke. "Invariant" is TLA+'s word for a rule that must hold in every state.
+- Each state names the call that led to it, with its arguments, then the variables after it.
+- Both clients read 0, so both wrote 1, and one deposit was lost.
+- tla-py tries one step at a time, so this is the **shortest** list of calls that breaks the rule.
 
 ## Fix it and run again
 
-Make `write` drop a stale read instead of overwriting:
+Make `write` drop its value if someone else wrote since it read:
 
 ```python
-def write(client: Literal["alice", "bob"]) -> None:
+def write(client: Client) -> None:
     global balance
     value = seen[client]
     if value is None:
@@ -65,7 +118,16 @@ def write(client: Literal["alice", "bob"]) -> None:
 ```
 
 ```text
+$ tla-py deposit.py
+…
 Model checking completed. No error has been found.
+…
 ```
 
-A pass means no rule broke for any order of calls within the values tla-py tried. [Writing models](models.md) explains which values those are and how to choose them.
+A pass means the rule held for every order of calls, with the argument values tla-py tried. [Writing models](models.md) explains which values those are and how to choose them.
+
+## Next
+
+- [Writing models](models.md): the rules for state, actions and rules in detail.
+- [Async and real code](async-and-real-code.md): requests that overlap, and code that talks to Redis or a database.
+- [Finding bugs](finding-bugs.md): a method for scanning a whole codebase.

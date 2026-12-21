@@ -1,20 +1,8 @@
 # Properties
 
-An invariant says a bad state is never reached. Decorators state rules about steps and about the future, the ones TLA+ and [TLA-ts](https://github.com/aidenybai/tla-ts) check. This page runs one model for each.
+A rule from [Writing models](models.md) says a bad state is never reached: "the balance is never negative". Some promises are about the future instead: "every job eventually finishes", "a message is eventually delivered". Tests can't check these, because a test always stops. tla-py can, with the decorators on this page.
 
-| Decorator | Meaning |
-| --- | --- |
-| `@tla.always` | The function returns `True` for every step. It takes the state before the step |
-| `@tla.eventually` | The function returns `True` at some point |
-| `@tla.always_eventually` | The function returns `True` again and again, forever |
-| `@tla.eventually_always` | From some point on, the function returns `True` forever |
-| `@tla.leads_to(other)` | After the function returns `True`, `other` returns `True` too |
-| `@tla.fair`, `@tla.strong_fair` | tla-py ignores runs that could call the action forever but never do |
-| `@tla.constraint` | tla-py doesn't search past states where the function doesn't return `True` |
-
-Properties and constraints are functions without parameters that read state and return a bool (`@tla.always` takes one parameter). They are not invariants, checks or actions. An interpreter error inside one fails the check, as it does in an invariant.
-
-## A liveness property fails when the model can stall
+## The shortest example: a job that must finish
 
 ```python
 from typing import Literal
@@ -46,6 +34,8 @@ def finishes() -> bool:
 Every path through `start` and `finish` ends in `"done"`. The run still fails:
 
 ```text
+$ tla-py job.py
+…
 Error: Temporal property finishes was violated.
 Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
@@ -55,21 +45,37 @@ State 2: <start()>
 State 3: Stuttering
 ```
 
-`Stuttering` means the state stays the same forever. Nothing in the file says that `finish` is ever called, so a job that starts and never finishes is a legal run of this model.
+`Stuttering` means nothing happens ever again. Nothing in the file says that `finish` is ever called, so a job that starts and then sits forever is a legal run.
 
-## Fairness rules out the stalled runs
+## Fairness: say which actions are sure to happen
 
-Fairness is the requirement that an action that can run does run. Mark both actions `@tla.fair` and the run passes with 3 distinct states. Mark only `finish` and it fails with `State 2: Stuttering` after the initial state, because `start` may never be called.
+An action is *fair* when the system promises to run it whenever it can. Mark both actions `@tla.fair` and the run passes, with 3 distinct states. Mark only `finish` and it fails at `State 2: Stuttering`, right after the start, because nothing promises that `start` is ever called.
 
-Mark an action fair only where the real system gives that guarantee. A scheduler that retries gives it. A user who may never click doesn't.
+Mark an action fair only where the real system makes that promise. A scheduler that retries makes it. A user who may never click doesn't.
 
-Fairness holds per argument list: `@tla.fair` on `send(to: Literal["a", "b"])` makes `send("a")` and `send("b")` each fair. Each fair argument list is one fairness condition for TLC, and its liveness check slows down quickly as conditions add up, most of all strongly fair ones: 18 strongly fair conditions (three actions with six argument lists each) took TLC 236 s on a 495-state model. Narrow parameter types to the values that matter, and prefer `@tla.fair` where it is enough. On an `async def` it covers starting the call with each argument list and resuming each of its tasks in flight, and, for real application code, answering the I/O its tasks wait on. Logical time passing is never fair.
+## All the decorators
 
-## Strong fairness for an action that can't always run
+| Decorator | The function must… |
+| --- | --- |
+| `@tla.eventually` | return `True` at some point |
+| `@tla.always_eventually` | return `True` again and again, forever |
+| `@tla.eventually_always` | return `True` from some point on, forever |
+| `@tla.leads_to(other)` | be followed by `other` returning `True`, every time it returns `True` |
+| `@tla.always` | return `True` for every step; it takes the state before the step |
+| `@tla.fair`, `@tla.strong_fair` | (on an action) be run when it can be; see below |
+| `@tla.constraint` | return `True` for every state the search goes on from |
 
-`@tla.fair` covers an action that can run from some point on without a break. It doesn't cover one that other steps keep switching off:
+A decorated function takes no parameters, except `@tla.always`, which takes one. It reads the state and returns a bool. If it raises an error from Python itself, the check fails, as it does for a rule.
+
+## Strong fairness: an action that keeps being switched off
+
+`@tla.fair` covers an action that, from some point on, can run without a break. It doesn't cover one that other steps keep switching off:
 
 ```python
+from typing import Literal
+
+import tla_py as tla
+
 server: Literal["up", "down"] = "up"
 is_sent = False
 
@@ -94,6 +100,8 @@ def delivers() -> bool:
 ```
 
 ```text
+$ tla-py flap.py
+…
 Error: Temporal property delivers was violated.
 Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
@@ -105,11 +113,21 @@ State 2: <flap()>
 Back to state 1: <flap()>
 ```
 
-`Back to state 1` means the run loops: the server flaps forever and `send` is never called. Mark `send` `@tla.strong_fair` and the run passes. Strong fairness requires the call when the action can run again and again, even with breaks.
+`Back to state 1` means the run loops forever: the server flaps up and down, and `send` is never called. Mark `send` `@tla.strong_fair` and the run passes. Strong fairness promises the call when the action can run again and again, even with breaks in between.
+
+### Fairness can get slow
+
+Fairness applies to each list of arguments separately: `@tla.fair` on `send(to: Literal["a", "b"])` makes `send("a")` and `send("b")` each fair. Each one is a separate condition for TLC to track, and the check slows down quickly as they add up, strong ones most of all. 18 strongly fair conditions (three actions with six argument lists each) took TLC 236 s on a 495-state model. So narrow parameter types to the values that matter, and use `@tla.fair` where it is enough.
+
+On an `async def`, `@tla.fair` covers starting the call with each argument list, resuming each of its tasks, and, for real application code, answering the I/O its tasks wait on. Time passing is never fair.
 
 ## Repeating and settling
 
 ```python
+from typing import Literal
+
+import tla_py as tla
+
 light: Literal["red", "green"] = "red"
 
 
@@ -133,7 +151,7 @@ def stays_green() -> bool:
 
 ## One state leads to another
 
-`@tla.leads_to` takes a second function, which can be a private helper. Add this to the job model with both actions fair:
+`@tla.leads_to` takes a second function, which can be a private helper. Add this to the job model, with both actions fair:
 
 ```python
 def _is_done() -> bool:
@@ -145,13 +163,17 @@ def is_running() -> bool:
     return status == "running"
 ```
 
-The run passes: every state where the job is running is followed by a state where it is done. Without fairness it fails, stuttering in the running state.
+The run passes: every state where the job is running is followed by one where it is done. Without fairness it fails, stuck in the running state.
 
 ## A rule about each step
 
-An `@tla.always` function takes one parameter, the state before the step, and reads the state after the step from the module:
+An `@tla.always` function takes one parameter, the state before the step. It reads the state after the step from the module as usual:
 
 ```python
+from typing import Literal
+
+import tla_py as tla
+
 count = 0
 
 
@@ -173,6 +195,8 @@ def never_decreases(before: tla.Before) -> bool:
 ```
 
 ```text
+$ tla-py step_rule.py
+…
 Error: Action property never_decreases is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -187,13 +211,15 @@ State 5: <reset()>
   count = 0
 ```
 
-The last step is the one that broke the rule. It is checked on every step during the search, so the trace is a shortest one. In an async model a step is one stretch of a task, so a stale write landing after an `await` breaks the rule too.
+The last step is the one that broke the rule. This rule is checked on every step as the search goes, so the trace is a shortest one. In an async model a step is one stretch of a task between `await`s, so a stale write landing after an `await` breaks the rule too.
 
-## Cut the search with a constraint
+## Limit the search with a constraint
 
-`@tla.constraint` limits the search instead of checking a rule. This counter has no upper bound:
+`@tla.constraint` doesn't check anything. It tells tla-py where to stop searching. This counter has no upper bound:
 
 ```python
+import tla_py as tla
+
 count = 0
 
 
@@ -211,16 +237,18 @@ def not_negative() -> bool:
     return count >= 0
 ```
 
-The run passes with 3 distinct states, where `count` is 0, 1 or 2. As in TLC, the state the constraint cuts at (`count = 3`) is still checked against the invariants, but it isn't counted or explored; a bug that needs `count = 4` is outside the search.
+The run passes with 3 distinct states, where `count` is 0, 1 or 2. As in TLC, the state where the constraint cuts (`count = 3`) is still checked against the rules, but the search doesn't go on from it. A bug that needs `count = 4` is outside the search.
 
-## How it is checked
+## How tla-py checks these
 
-TLC checks the translation: each property is a `PROPERTY` (`<>P`, `[]<>P`, `<>[]P`, `P ~> Q`, and `[][A]_vars` for `@tla.always`), fairness is `WF_vars` or `SF_vars` of each action in `Spec`, and each constraint is a `CONSTRAINT`. TLC checks liveness once, on the whole state graph (`-lncheck final`).
+You don't need this section to use properties.
 
-The Python search builds the same state graph and, for each property, looks for a fair loop that breaks it:
+TLC checks the translation. Each property becomes a TLA+ `PROPERTY` (`<>P`, `[]<>P`, `<>[]P`, `P ~> Q`, and `[][A]_vars` for `@tla.always`). Fairness becomes `WF_vars` or `SF_vars` of each action in `Spec`. Each constraint becomes a `CONSTRAINT`. TLC checks these once, on the whole state graph (`-lncheck final`).
 
-1. It keeps the states a counterexample may stay in (for `eventually P`, those where `P` doesn't hold, reached from initial states through such states).
-2. It splits them into strongly connected components. One loop through all of a component is the fairest loop inside it: a weakly fair action is honoured if some edge of the component takes it or some state disables it, and a strongly fair one if some edge takes it or no state enables it. A weakly fair action enabled everywhere and taken nowhere rules the component out. A strongly fair action enabled somewhere and taken nowhere is avoided by dropping the states that enable it and splitting the rest again (Emerson and Lei's fair-cycle algorithm).
-3. It takes the first fair component in the order TLC's depth-first search finds one, enters it at its root by a shortest path, and loops through it visiting what fairness needs, or stutters when nothing is needed.
+tla-py's own Python search builds the same state graph. For each property it looks for a fair loop that breaks it:
 
-Which lasso a search reports depends on the order it walks the graph, so the cross-check doesn't require the two lassos to be equal. It replays TLC's lasso on the real Python, and checks that each engine's lasso is a real, fair counterexample to the property it names in the Python state graph.
+1. It keeps the states a counterexample may stay in. For `eventually P`, those are the states where `P` doesn't hold, reached from the start through such states.
+2. It splits them into strongly connected components. One loop through all of a component is the fairest loop inside it. A weakly fair action is honoured if some edge of the component takes it or some state disables it. A strongly fair one is honoured if some edge takes it or no state enables it. A weakly fair action enabled everywhere and taken nowhere rules the component out. A strongly fair action enabled somewhere and taken nowhere is handled by dropping the states that enable it and splitting the rest again (Emerson and Lei's fair-cycle algorithm).
+3. It takes the first fair component in the order TLC's depth-first search finds one, enters it by a shortest path, and loops through it visiting what fairness needs, or stutters when nothing is needed.
+
+The two searches may report different loops, depending on the order each walks the graph, so the double-check doesn't require them to match. Instead it replays TLC's loop on the real Python, and checks that each search's loop really is a fair counterexample to the property it names.

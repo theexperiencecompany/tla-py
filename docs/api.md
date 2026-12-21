@@ -1,10 +1,26 @@
 # Python API
 
-Everything the command line does is also a function you can call. `tla_py` exports six: `compile`, `check`, `prove`, `parse_module`, `parse_config` and `format_value`. They follow [TLA-ts's API](https://github.com/aidenybai/tla-ts), in Python's style.
+Use the API to run tla-py from your own scripts and tools: compile a model, check it, and read the result as Python objects instead of text. The six main functions are `compile`, `check`, `prove`, `parse_module`, `parse_config` and `format_value`. They follow [TLA-ts's API](https://github.com/aidenybai/tla-ts), in Python's style.
 
 ## A script that compiles and checks
 
-This compiles the counter from the [quickstart](quickstart.md), checks it, and prints the steps that break `small`:
+Here is a counter that has no upper limit, and a rule that it stays below 3:
+
+```python
+# counter.py
+count = 0
+
+
+def increment() -> None:
+    global count
+    count += 1
+
+
+def small() -> bool:
+    return count < 3
+```
+
+This script compiles it, checks it, and prints the steps that break `small`:
 
 ```python
 from tla_py import check, compile, format_value
@@ -31,7 +47,7 @@ increment 3
 
 The first step of a trace is the initial state, so its `action` is `None`.
 
-`check` runs TLC on the translation only. The command line `tla-py counter.py` does more: it replays TLC's trace on your real Python and cross-checks the verdict against running the Python. Use the command line when you want that guarantee.
+`check` runs TLC on the translation only. The command line `tla-py counter.py` does more: it replays TLC's trace on your real Python and double-checks TLC's answer by running the Python. Use the command line when you want that guarantee.
 
 ## `compile`
 
@@ -93,9 +109,40 @@ A `ProveResult` has `obligations`, `missing_proof_count`, `omitted_proof_count`,
 
 ## `parse_module` and `parse_config`
 
+Use these to read a TLA+ spec and its configuration, change the configuration, and check it again.
+
 `parse_module(source, *, search_path=())` parses a module with SANY, the official TLA+ parser, into a `Module`. `search_path` lists folders that hold the modules it `EXTENDS` beyond TLC's standard ones (for `TLAPS`, TLAPM's library folder). It returns its `name`, `extends`, `constants`, `variables`, `definitions` (each with a `name`, an `arity` and a `line`), `theorem_count`, `assumption_count` and `source`. It raises `TlaParseError` with SANY's message when the module doesn't parse.
 
 `parse_config(source)` reads a TLC configuration into a `ModelConfig`: `init`, `next`, `specification`, `invariants`, `properties`, `constraints`, `action_constraints`, `postconditions`, `constants`, `substitutions`, `symmetry`, `view`, `alias` and `check_deadlock`. Change it and pass it to `check`; `to_text()` writes it back in TLC's syntax.
+
+With this spec and configuration next to the script:
+
+```text title="Counter.tla"
+---- MODULE Counter ----
+EXTENDS Naturals
+
+CONSTANT Limit
+
+VARIABLE count
+
+Init == count = 0
+
+Increment == count' = (count + 1) % Limit
+
+Next == Increment
+
+Small == count < 3
+====
+```
+
+```text title="Counter.cfg"
+INIT Init
+NEXT Next
+CONSTANT Limit = 3
+INVARIANT Small
+```
+
+this script reads both, raises `Limit` to 4, and checks again:
 
 ```python
 from pathlib import Path

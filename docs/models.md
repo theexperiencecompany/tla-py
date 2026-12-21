@@ -1,49 +1,78 @@
 # Writing models
 
-A model is a normal Python file. tla-py looks for three things in it.
+A model is the Python file you give tla-py. It is plain Python, with no special syntax. This page shows how tla-py reads one, so you can write your own and trust what a pass means.
 
-## 1. State: your module's variables
+## A complete model
 
 ```python
-balance = 0
+# account.py
+from typing import Literal
+
+balance = 3
+
+
+def withdraw(amount: Literal[1, 2]) -> None:
+    global balance
+    if balance < amount:
+        return            # not enough money: nothing happens
+    balance -= amount
+
+
+def deposit(amount: Literal[1, 2]) -> None:
+    global balance
+    if balance + amount > 3:
+        return            # cap the balance so the search ends
+    balance += amount
+
+
+def never_overdrawn() -> bool:
+    return balance >= 0
 ```
 
-Every variable at the top of the file is part of the state. If you give one a type but no value, tla-py tries every value of that type as a starting point:
+```text
+$ tla-py account.py
+Checking account.py: 1 state variables, 2 actions, 1 invariants and checks, 1 initial states.
+Model checking completed. No error has been found.
+11 states generated, 4 distinct states found, 0 states left on queue.
+…
+```
+
+Change the guard in `withdraw` to `if balance < 1:` and the run fails after two calls of `withdraw(2)`, with `balance = -1`.
+
+tla-py looks for three things in the file: state, actions and rules.
+
+## State: the variables at the top of the file
+
+Every variable at the top of the file is part of the state. A state is one set of values for all of them.
+
+If you give a variable a type but no value, tla-py starts once from each value of that type:
 
 ```python
 holder: Literal["alice", "bob"] | None   # starts as "alice", "bob" and None
 ```
 
-## 2. Actions: functions that change state
+## Actions: functions that change the state
 
-```python
-def withdraw(amount: Literal[1, 2]) -> None:
-    global balance
-    if balance < amount:
-        return            # nothing happens: not a step
-    balance -= amount
-```
+tla-py calls every public function that changes the state, with every value its arguments can take, in every order. These functions are the actions.
 
-tla-py calls every public function that changes state, with every value its arguments can take, in every order.
+- A call that changes nothing, like the early `return` in `withdraw`, doesn't count as a step. That's how you say *when* an action is allowed.
+- If your code raises its own exception, the call is refused, as if it never happened. `--strict-throws` reports these too.
+- If Python itself raises one (`KeyError`, `TypeError`, …), that's a bug and the check fails.
 
-- If a call changes nothing (like the early `return` above), it doesn't count as a step. That's how you say *when* something is allowed.
-- If your code raises its own exception, the call is simply refused. If Python itself raises one (`KeyError`, `TypeError`, …), that's a bug and the check fails.
+## Rules: what must always be true
 
-## 3. Rules: what must always be true
+A public function with no arguments that only reads the state is a rule. tla-py checks it after every step. If it ever returns `False`, you get the steps that led there. TLA+ calls such a rule an invariant.
 
-```python
-def never_overdrawn() -> bool:
-    return balance >= 0
-```
-
-A public function with no arguments that only reads state is a rule. tla-py checks it after every single step. If it ever returns `False`, you get the steps that led there.
-
-A rule that returns something other than `True`/`False` is checked differently: it just must not crash.
+A rule that returns something other than `True` or `False` is a check: it only has to run without crashing.
 
 !!! tip "The rule is the part only you can write"
     Your code says *how* things change. It never says what *correct* means. Write the rule as one plain sentence first ("the balance never goes negative"), then as code.
 
+For rules about the future, such as "every job eventually finishes", see [Properties](properties.md).
+
 ## Which values tla-py tries
+
+tla-py can't try every possible `int` or `str`, so it tries a few values of each type:
 
 | Type | Values tried |
 | --- | --- |
@@ -57,11 +86,21 @@ A rule that returns something other than `True`/`False` is checked differently: 
 | dataclass, Pydantic model, attrs class, `TypedDict`, `NamedTuple` | every combination of field values the class accepts |
 | `*args: T`, `**kwargs: T` | every tuple of `T` up to 3 long; every dict of `T` under keys `a`, `b` |
 
-A record is built through its own class, so a validator that rejects a combination removes it. Limits on a field (`Field(ge=0, le=10)`, `min_length`, `pattern`, `Annotated[int, Ge(0)]`) narrow its values and add the values at each edge: `Field(ge=0, le=10)` tries 0, 1, 2, 3, 9 and 10. A field with a default is also tried left out.
+[Python support](python-support.md) lists the rest (`float`, `datetime`, `UUID` and more).
 
-A pass means nothing broke **for these values**. If your code has an important boundary (a limit of 100, a cap of 3), put it in a `Literal`: `Literal[99, 100, 101]`.
+A pass means nothing broke **for these values**. If your code has an important boundary, such as a limit of 100, put it in a `Literal`: `Literal[99, 100, 101]`.
 
-## Built-in and library calls
+A record (a dataclass, Pydantic model and so on) is built through its own class, so a validator that rejects a combination removes it. Limits on a field (`Field(ge=0, le=10)`, `min_length`, `pattern`, `Annotated[int, Ge(0)]`) narrow its values and add the values at each edge: `Field(ge=0, le=10)` tries 0, 1, 2, 3, 9 and 10. A field with a default is also tried left out.
+
+## Tips
+
+- **Use realistic inputs.** If a failure needs an input no real caller sends, it isn't a real bug. `Literal` keeps inputs realistic.
+- **Include failures and retries.** Most real bugs happen when something fails halfway and is retried.
+- **Make sure your rule can fail.** Break your code on purpose and check that tla-py catches it.
+- **Keep it small.** Every extra value multiplies the work. Two users and three amounts usually find the bug.
+- **Keep the state finite.** A counter that only grows never runs out of new states. Cap it, as `deposit` does above. Otherwise the search stops at `--max-states` (1,000,000 states by default) and reports that it didn't finish.
+
+## Calling built-ins and libraries
 
 Your functions can call Python's built-ins and common library functions. tla-py translates each one to TLA+ that does exactly what CPython does, including the exception it raises for a bad argument.
 
@@ -69,13 +108,15 @@ Your functions can call Python's built-ins and common library functions. tla-py 
 - **Lists, dicts and sets:** their methods, slices, `sort` and `sorted` with `key=` and `reverse=`, `min` and `max` with `key=` and `default=`, `dict(...)`, starred unpacking (`first, *rest = items`), and `enumerate`, `zip` and `reversed` where a loop or a call uses them up at once.
 - **Numbers:** `divmod`, `pow`, `round`, bitwise operators, `math.floor`, `math.ceil`, `math.gcd`; `isinstance` against built-in types.
 - **`json.dumps`** of plain data, with `sort_keys` and `separators`.
-- **Logging and metrics:** `logger.info(...)` on a `logging` or `loguru` logger, and Prometheus `Counter`, `Gauge` and `Histogram` calls. They run their arguments and change nothing your checks read, so they are not state.
+- **Logging and metrics:** `logger.info(...)` on a `logging` or `loguru` logger, and Prometheus `Counter`, `Gauge` and `Histogram` calls. They run their arguments but change nothing your rules read, so they are not state.
 
-Functions and classes your model imports from the standard library or an installed package are translated from their own source, and so is what they call: `posixpath.normpath`, `textwrap.dedent` or a package's parser class is checked by TLC like your own code. A library function written in C is translated from the pure-Python version its module keeps as a fallback, when it has one. Strings may hold any ASCII character, control characters included, and characters past ASCII that work like punctuation (U+FFFD); `bytes` hold bytes below 128. A generator works where it is used up at once: a `for` loop, a comprehension, `list(...)`, `''.join(...)`. A regular expression your code builds while it runs (`re.sub("^" + prefix, "", text)`) works for the common constructs; any other stops the check with the reason.
+Functions and classes you import from the standard library or an installed package are translated from their own source, along with what they call. So `posixpath.normpath`, `textwrap.dedent` or a package's parser class is checked like your own code. [Python support](python-support.md) has the details and the limits.
 
-A call tla-py can't match exactly stops the translation and names the line; one whose result depends on something Python doesn't fix, such as a set's iteration order, stops the check with the reason when it happens.
+When tla-py meets a call it can't match exactly, it stops and names the line. It never guesses. If a result depends on something Python leaves open, such as the order of a set with several items, the check stops with the reason when it happens. `--engine python` checks such code by running it directly instead.
 
-If your project has its own logging helper, declare which of its methods change nothing a check reads, in `pyproject.toml`:
+### Your own logging helpers
+
+If your project has its own logging helper, declare which of its methods change nothing a rule reads, in `pyproject.toml`:
 
 ```toml
 [tool.tla-py.no-effect]
@@ -84,16 +125,15 @@ If your project has its own logging helper, declare which of its methods change 
 
 Each listed method must return `None`, never raise, and write nothing your functions read. tla-py trusts this declaration; it can't prove it.
 
-## Tips
-
-- **Use realistic inputs.** If a failure needs an input no real caller sends, it isn't a real bug. `Literal` keeps inputs realistic.
-- **Include failures and retries.** Most real bugs happen when something fails halfway and is retried.
-- **Make sure your rule can fail.** Break your code on purpose and check that tla-py catches it.
-- **Keep it small.** Every extra value multiplies the work. Two users and three amounts usually find the bug.
-
 ## Decorated functions and objects
 
-A decorated function is called through what its decorator leaves: a pass-through wrapper or the function itself is checked fully; a cache's function is called directly (a stale cached result isn't modelled); a wrapper with its own code is checked by running it; a tool object that holds a function (`.func`) has that function checked. `--explain` says which applies.
+A decorated function is called through what its decorator leaves:
 
-Objects are state, as in Python: two names for one object see each other's changes. Classes, dataclasses, Pydantic models, Enums, methods, properties, `isinstance` and `is` work in both engines. A Pydantic model is a parameter or state; creating one inside the checked code isn't translated yet, nor are objects in async models.
+- a pass-through wrapper, or the function itself, is checked fully;
+- a cached function is called directly, so a stale cached result isn't modelled;
+- a wrapper with code of its own is checked by running it;
+- a tool object that holds a function (`.func`) has that function checked.
 
+`tla-py --explain file.py` says which applies to each function.
+
+Objects are state, as in Python: two names for one object see each other's changes. Classes, dataclasses, Pydantic models, Enums, methods, properties, `isinstance` and `is` all work. Two things don't translate yet: creating a Pydantic model inside the checked code, and objects in a model with `async def` actions. Check those with `--engine python`.

@@ -20,6 +20,10 @@ A file whose name ends in `.py` is a Python model. Any other name is a TLA+ spec
 
 With more than one file, tla-py prints `Checking <file>` before each one (`Checking Counter.tla with Counter.cfg` for a spec) and exits with the first code that isn't 0.
 
+If tla-py finds neither actions nor rules in a Python model, it exits with code 3 unless you requested a deadlock check. Define actions and rules at module level. A rule alone can check the initial states, and an action alone can expose a runtime error.
+
+After a successful cross-check, tla-py also names actions that never changed state in the Python search. This warning does not change the exit code. Simulations and `--no-cross-check` runs have no Python search to report on.
+
 ## Options for a Python model
 
 | Option | Meaning |
@@ -137,7 +141,7 @@ A Python model and a TLA+ spec share TLC's codes where they mean the same thing.
 | 0 | No rule broke |
 | 1 | The command line is wrong, or a TLC option doesn't apply to a Python model |
 | 2 | Python model: stopped at `--max-states`; the search is incomplete |
-| 3 | Python model: it uses Python tla-py can't translate |
+| 3 | Python model: nothing to check, or code tla-py can't translate or run |
 | 4 | Python model: TLC's verdict disagrees with running the Python, a tla-py bug |
 | 5 | TLC couldn't run (no Java) |
 | 10 | Spec: an assumption is violated |

@@ -4,13 +4,45 @@
 
 [GitHub](https://github.com/theexperiencecompany/tla-py){ .md-button }
 
+## Install
+
+```shell
+pip install tla-python     # needs Java 11 or later
+tla-py your_file.py
+```
+
+Or run it without installing:
+
+```shell
+uvx --from tla-python tla-py your_file.py
+```
+
+Or paste this prompt into your coding agent:
+
+<div class="tp-prompt" markdown>
+
+```text
+Read https://theexperiencecompany.github.io/tla-py/llms.txt, then use tla-py to formally verify the Python code in this project. Show me each violation with the steps that cause it, and ask before you change any code.
+```
+
+</div>
+
 ## How it works
 
-1. You write a rule: a function that must always return `True`.
-2. You run `tla-py file.py`. It turns your Python into TLA+ and has TLC, the official TLA+ checker, try every order of calls.
-3. If the rule can break, you get the shortest list of steps that breaks it.
+1. **Write a rule.** A plain Python function that returns `True` when things are right.
+2. **Run tla-py.** It turns your Python into TLA+ and has TLC, the official TLA+ checker, try every input and every order of calls. You never need to read TLA+.
+3. **Get the steps.** If anything can make your rule return `False`, you get the shortest sequence of calls that does it.
 
-Here two people buy the last ticket at the same time. `never_oversold` is the rule:
+## What you can check
+
+- **Plain functions:** round trips, parsers, formatters, edge cases.
+- **Async code:** two requests at once, retries, races.
+- **Real apps:** your code with Redis or a database, with failures and timeouts injected.
+- **Rules about time:** "every job eventually finishes".
+
+## Example
+
+Two people buy the last ticket at the same time. `never_oversold` is the rule:
 
 ```python title="tickets.py"
 import asyncio
@@ -54,30 +86,6 @@ State 5: <buy() resumes [task 2]>
 ```
 
 Both buyers see one ticket left before either pays, so it is sold twice. A test that calls `buy()` twice in a row passes. ("Invariant" is TLA+'s word for a rule that must hold in every state.)
-
-## Install
-
-Paste this prompt into your coding agent:
-
-<div class="tp-prompt" markdown>
-
-```text
-Read https://theexperiencecompany.github.io/tla-py/llms.txt, then use tla-py to formally verify the Python code in this project. Show me each violation with the steps that cause it, and ask before you change any code.
-```
-
-</div>
-
-Or install it yourself. It needs Java 11 or later:
-
-```shell
-pip install tla-python
-```
-
-Or run it without installing:
-
-```shell
-uvx --from tla-python tla-py file.py
-```
 
 <!-- bugs:start -->
 ## Bugs found <span class="tp-count">77</span> { #bugs-found }

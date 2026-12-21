@@ -43,14 +43,12 @@ import asyncio
 tickets = 1
 sold = 0
 
-
 async def buy() -> None:
     global tickets, sold
     if tickets > 0:
         await asyncio.sleep(0)  # say, waiting for the payment
         tickets -= 1
         sold += 1
-
 
 def never_oversold() -> bool:   # the rule: must always be True
     return sold <= 1
@@ -79,10 +77,6 @@ State 5: <buy() resumes [task 2]>
 ```
 
 Both buyers saw one ticket left, so it was sold twice. A test that calls `buy()` twice in a row never shows this.
-
-Read more: [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/) · [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/) · [Python support](https://theexperiencecompany.github.io/tla-py/python-support/) · [Parity with TLA-ts](https://theexperiencecompany.github.io/tla-py/parity/)
-
-tla-py is the Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts). It also checks TLA+ specs and proofs if you already write them. MIT licence. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Read more: [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/) · [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/) · [Python support](https://theexperiencecompany.github.io/tla-py/python-support/) · [Parity with TLA-ts](https://theexperiencecompany.github.io/tla-py/parity/)
 

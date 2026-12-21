@@ -6,6 +6,14 @@
 
 A test checks one situation you thought of. tla-py checks all of them: every input, every order of calls, every moment two things run at once. When a rule breaks, it shows you the shortest list of steps that breaks it.
 
+<p align="center">
+  <a href="https://youtu.be/rVXncnRxSqE">
+    <img src="docs/assets/demo-video.png" alt="Watch the 48-second tla-py demo on YouTube" width="720">
+  </a>
+  <br>
+  <sub><a href="https://youtu.be/rVXncnRxSqE">Watch the 48-second demo on YouTube</a></sub>
+</p>
+
 ## Example
 
 Two people buy the last ticket at the same time:

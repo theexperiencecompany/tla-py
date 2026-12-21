@@ -34,9 +34,12 @@ def never_oversold() -> bool:   # the rule: must always be True
 
 ```text
 $ tla-py tickets.py
-…
 Error: Invariant never_oversold is violated.
 …
+State 2: <buy() [task 1]>
+  tickets = 1
+  sold = 0
+
 State 3: <buy() [task 2]>
   tickets = 1
   sold = 0
@@ -48,6 +51,7 @@ State 4: <buy() resumes [task 1]>
 State 5: <buy() resumes [task 2]>
   tickets = -1
   sold = 2
+…
 ```
 
 Both buyers saw one ticket left, so it was sold twice. A test that calls `buy()` twice in a row never shows this.

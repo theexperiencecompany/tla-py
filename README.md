@@ -4,7 +4,7 @@
 
 [Website](https://theexperiencecompany.github.io/tla-py/) · [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/) · [Bugs found](https://theexperiencecompany.github.io/tla-py/bugs/)
 
-A test checks one situation you thought of. tla-py checks all of them: every input, every order of calls, every moment two things run at once. When a rule breaks, it shows you the shortest list of steps that breaks it.
+A test checks one situation you thought of. tla-py checks all of them: every input, every order of calls, every moment two things run at once. When a rule you wrote breaks, it shows you the shortest list of steps that breaks it.
 
 https://github.com/user-attachments/assets/d60d6c3a-5ae3-462a-bff2-66d42147c9c9
 
@@ -34,20 +34,28 @@ def never_oversold() -> bool:   # the rule: must always be True
 
 ```text
 $ tla-py tickets.py
+…
 Error: Invariant never_oversold is violated.
-State 2: <buy() [task 1]>            tickets = 1, sold = 0
-State 3: <buy() [task 2]>            tickets = 1, sold = 0
-State 4: <buy() resumes [task 1]>    tickets = 0, sold = 1
-State 5: <buy() resumes [task 2]>    tickets = -1, sold = 2
+…
+State 3: <buy() [task 2]>
+  tickets = 1
+  sold = 0
+
+State 4: <buy() resumes [task 1]>
+  tickets = 0
+  sold = 1
+
+State 5: <buy() resumes [task 2]>
+  tickets = -1
+  sold = 2
 ```
 
-Both buyers saw one ticket left, so it was sold twice. Calling `buy()` twice in a row, as a test would, never shows this.
+Both buyers saw one ticket left, so it was sold twice. A test that calls `buy()` twice in a row never shows this.
 
 ## Install
 
 ```shell
-pip install tla-python     # needs Java 11+
-tla-py tickets.py
+pip install tla-python     # needs Java 11 or later
 ```
 
 Or give your coding agent this:
@@ -58,23 +66,15 @@ Or give your coding agent this:
 
 1. Variables at the top of your file are the **state**. Functions that change them are **actions**. Functions with no arguments that return `True` or `False` are **rules**.
 2. tla-py turns the file into [TLA+](https://lamport.azurewebsites.net/tla/tla.html), a language for describing systems exactly, and runs TLC, the official TLA+ checker. You never need to read TLA+.
-3. It also runs your real Python the same way and checks that both agree.
+3. It also runs your real Python the same way and checks that both give the same answer.
 
 ## What you can check
 
 - **Plain functions:** round trips, parsers, formatters, edge cases.
 - **Async code:** two requests at once, retries, races.
-- **Real apps:** your code with Redis or a database, with crashes and timeouts injected.
+- **Real apps:** your code with Redis or a database, with failures and timeouts injected.
 - **Rules about time:** "every job eventually finishes".
-- **TLA+ specs and proofs**, if you already write them.
 
-## Learn more
+Read more: [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/) · [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/) · [Python support](https://theexperiencecompany.github.io/tla-py/python-support/) · [Parity with TLA-ts](https://theexperiencecompany.github.io/tla-py/parity/)
 
-| Page | |
-|---|---|
-| [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/) | Your first model, step by step |
-| [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/) | Scanning a library or an app |
-| [Python support](https://theexperiencecompany.github.io/tla-py/python-support/) | Exactly what Python tla-py understands |
-| [Parity with TLA-ts](https://theexperiencecompany.github.io/tla-py/parity/) | How it compares to the TypeScript version |
-
-tla-py is the Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts). MIT licence. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
+tla-py is the Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts). It also checks TLA+ specs and proofs if you already write them. MIT licence. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).

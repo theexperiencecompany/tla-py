@@ -1,5 +1,7 @@
 # CLI reference
 
+Every way to run `tla-py`, every option, and what each exit code means.
+
 ```shell
 tla-py [options] model.py
 tla-py [TLC options] Spec.tla
@@ -24,7 +26,7 @@ With more than one file, tla-py prints `Checking <file>` before each one (`Check
 | --- | --- |
 | `--strict-throws` | Fail on errors the model raises itself too, not only interpreter errors |
 | `--check-deadlock` | Fail on a state where no action changes state |
-| `--max-states N` | Stop after N distinct states (exit 2: the search is incomplete) |
+| `--max-states N` | Stop after N distinct states (default 1,000,000; exit 2: the search is incomplete) |
 | `--max-tasks N` | Async calls in flight at once (default 2) |
 | `--max-faults N` | Injected I/O failures per behaviour (default 1; 0 turns faults off) |
 | `--max-clock-steps N` | Times logical time may jump forward, to a key's expiry or a timeout (default 1) |
@@ -58,7 +60,8 @@ SPECIFICATION Spec
 INVARIANTS
   no_overdraft
 CHECK_DEADLOCK FALSE
-Checking bank.py: ...
+Checking bank.py: 1 state variables, 1 actions, 1 invariants and checks, 1 initial states.
+…
 ```
 
 It is an outline to read, not the module TLC checks: `--emit-tla DIR` writes that one.
@@ -91,11 +94,16 @@ TLC's own options pass through. A TLA+ spec takes every one of them, just as TLC
 
 ## Proofs: `tla-py tlapm`
 
-`tla-py tlapm Module.tla` runs the official [TLAPM](https://proofs.tlapl.us), the TLA+ proof manager. The first run downloads a pinned TLAPM build for your platform (about 50 MB, checksum-verified) into tla-py's cache. Upstream publishes TLAPM 1.6 only as a pre-release it rebuilds in place, so tla-py downloads its own byte-for-byte copy of one build, from its [`tlapm-1.6.0-20261218`](https://github.com/theexperiencecompany/tla-py/releases/tag/tlapm-1.6.0-20261218) release; TLAPM brings its own provers (Z3, Zenon, Isabelle, LS4). Releases exist for macOS on Apple silicon and Linux on x86-64 and ARM; elsewhere, install TLAPM yourself and point `TLA_PY_TLAPM` at it.
+If you write TLA+ proofs, `tla-py tlapm Module.tla` checks them with the official [TLAPM](https://proofs.tlapl.us), the TLA+ proof manager.
+
+The first run downloads a pinned TLAPM build for your platform (about 50 MB, checksum-verified) into tla-py's cache. TLAPM brings its own provers (Z3, Zenon, Isabelle, LS4). Builds exist for macOS on Apple silicon and for Linux on x86-64 and ARM. Elsewhere, install TLAPM yourself and point `TLA_PY_TLAPM` at it.
+
+Upstream publishes TLAPM 1.6 only as a pre-release that it rebuilds in place. So tla-py downloads its own byte-for-byte copy of one build, from its [`tlapm-1.6.0-20261218`](https://github.com/theexperiencecompany/tla-py/releases/tag/tlapm-1.6.0-20261218) release.
 
 ```text
-$ tla-py tlapm --threads 1 Counter.tla
-File "./Counter.tla", line 1, character 1 to line 21, character 4:
+$ tla-py tlapm --threads 1 Proved.tla
+…
+File "./Proved.tla", line 1, character 1 to line 21, character 4:
 [INFO]: All 6 obligations proved.
 ```
 
@@ -134,8 +142,8 @@ A Python model and a TLA+ spec share TLC's codes where they mean the same thing.
 | 5 | TLC couldn't run (no Java) |
 | 10 | Spec: an assumption is violated |
 | 11 | A deadlock was reached |
-| 12 | An invariant or check failed (a spec: an invariant or action property) |
-| 13 | Spec: a liveness property is violated |
+| 12 | Python model: a rule, a check or an `@tla.always` rule failed, or, with `--crashes`, an action raised an exception it doesn't expect. Spec: an invariant or action property is violated |
+| 13 | A property about the future (`@tla.eventually` and the rest; in a spec, a liveness property) is violated |
 | 14 | Spec: an `Assert` failed |
 | 75, 76, 77 | Spec: evaluating the spec, a safety property or a liveness property failed |
 | 150 | Spec: it doesn't parse |

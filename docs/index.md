@@ -1,14 +1,14 @@
 # tla-py
 
-<p class="tp-lede">Formally verify Python with <a href="https://lamport.azurewebsites.net/tla/tla.html">TLA+</a>: every input, every order of calls, every interleaving.</p>
+<p class="tp-lede">Find the bugs your Python tests miss. tla-py checks every input, every order of calls and every moment two things run at once, using <a href="https://lamport.azurewebsites.net/tla/tla.html">TLA+</a>.</p>
 
 [GitHub](https://github.com/theexperiencecompany/tla-py){ .md-button }
 
 ## How it works
 
-1. Run `tla-py file.py`.
-2. tla-py turns your Python into TLA+, and TLC, the official TLA+ checker, tries every state.
-3. You get each rule that breaks, with the shortest list of steps that breaks it.
+1. You write a rule: a function that must always return `True`.
+2. You run `tla-py file.py`. It turns your Python into TLA+ and has TLC, the official TLA+ checker, try every order of calls.
+3. If the rule can break, you get the shortest list of steps that breaks it.
 
 Here two people buy the last ticket at the same time. `never_oversold` is the rule:
 
@@ -33,14 +33,27 @@ def never_oversold() -> bool:
 
 ```text
 $ tla-py tickets.py
+…
 Error: Invariant never_oversold is violated.
-State 2: <buy() [task 1]>            tickets = 1, sold = 0
-State 3: <buy() [task 2]>            tickets = 1, sold = 0
-State 4: <buy() resumes [task 1]>    tickets = 0, sold = 1
-State 5: <buy() resumes [task 2]>    tickets = -1, sold = 2
+…
+State 2: <buy() [task 1]>
+  tickets = 1
+  sold = 0
+
+State 3: <buy() [task 2]>
+  tickets = 1
+  sold = 0
+
+State 4: <buy() resumes [task 1]>
+  tickets = 0
+  sold = 1
+
+State 5: <buy() resumes [task 2]>
+  tickets = -1
+  sold = 2
 ```
 
-Both buyers see one ticket left before either pays, so it is sold twice. A test that calls `buy()` twice in a row passes.
+Both buyers see one ticket left before either pays, so it is sold twice. A test that calls `buy()` twice in a row passes. ("Invariant" is TLA+'s word for a rule that must hold in every state.)
 
 ## Install
 
@@ -54,7 +67,7 @@ Read https://theexperiencecompany.github.io/tla-py/llms.txt, then use tla-py to 
 
 </div>
 
-Or install it yourself (it needs Java 11 or later):
+Or install it yourself. It needs Java 11 or later:
 
 ```shell
 pip install tla-python
@@ -78,10 +91,10 @@ tla-py found these bugs in Python libraries.
 
 ## CLI
 
-Pass a Python model, a TLA+ spec, or a TLA+ module with proofs:
+Pass a Python file, a TLA+ spec, or a TLA+ module with proofs:
 
 ```shell
-# translate a Python model to TLA+ and check it
+# check a Python file
 tla-py counter.py
 
 # check a TLA+ spec with the Counter.cfg next to it
@@ -91,19 +104,19 @@ tla-py Counter.tla
 tla-py tlapm Module.tla
 ```
 
-TLC's own options pass through. See the [CLI reference](cli.md) for every option and exit code.
+TLC's own options work too. The [CLI reference](cli.md) lists every option and exit code.
 
 ## Docs
 
 | Page | Covers |
 | --- | --- |
 | [Quickstart](quickstart.md) | Your first model, its failure and the fix |
-| [Writing models](models.md) | State, actions and rules in a Python file |
-| [Properties](properties.md) | Invariants, `@always`, `@eventually`, fairness |
+| [Writing models](models.md) | How tla-py reads a Python file: state, actions and rules |
+| [Properties](properties.md) | Rules about the future: "every job eventually finishes" |
 | [Async and real code](async-and-real-code.md) | Overlapping requests, I/O faults, real libraries |
 | [Finding bugs](finding-bugs.md) | Scanning a codebase, by hand or with agents |
 | [Bugs found](bugs/index.md) | Every bug tla-py found, with its model and fix |
-| [How it works](how-it-works.md) | Python to TLA+ to TLC, and the cross-check |
+| [How it works](how-it-works.md) | Python to TLA+ to TLC, and how tla-py double-checks the answer |
 | [CLI reference](cli.md) | Every option and exit code |
 | [Python API](api.md) | `compile`, `check`, `prove` and friends |
 
@@ -111,7 +124,7 @@ TLC's own options pass through. See the [CLI reference](cli.md) for every option
 
 tla-py is built by [The Experience Company](https://github.com/theexperiencecompany), the team behind GAIA, as the Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts).
 
-Under the hood it translates your Python into a TLA+ spec and checks it with [TLC](https://lamport.azurewebsites.net/tla/tools.html). Then it runs the same search on your real Python and compares the two. If they disagree, tla-py reports its own bug instead of an answer.
+It translates your Python into a TLA+ spec and checks it with [TLC](https://lamport.azurewebsites.net/tla/tools.html). Then it runs the same search on your real Python and compares the two answers. If they disagree, tla-py reports a bug in itself instead of giving you an answer. The numbers below measure how often the two agree.
 
 <div class="tp-stats">
   <div class="tp-stat"><span class="tp-stat-value">11,569</span><span class="tp-stat-label">of 11,732 expressions agree between CPython and TLC, 0 disagree</span></div>

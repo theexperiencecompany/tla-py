@@ -1,8 +1,8 @@
 # tla-py
 
-> Formal verification for Python. tla-py translates a Python file into TLA+ and checks it with TLC, the TLA+ model checker. It tries every ordering of every action with every argument value and proves the file's rules hold in all of them, or prints the shortest sequence of steps that breaks one. Every TLC verdict is cross-checked by running the same steps on the Python itself. Real application code (async, Redis, I/O that fails) is checked by running it under a scheduler that controls every interleaving.
+> Formal verification for Python. tla-py translates a Python file into TLA+ and checks it with TLC, the TLA+ model checker. It tries every ordering of every action with every argument value (from a small set per type) and checks that the file's rules hold in all of them, or prints the shortest sequence of steps that breaks one. Every TLC verdict is cross-checked by running the same steps on the Python itself. Real application code (async, Redis, I/O that fails) is checked by running it under a scheduler that controls every interleaving.
 
-Install: `pip install tla-python` (or `uv add --dev tla-python`). Needs Java 17+ on PATH; the pinned TLC jar is downloaded and cached on first use. Command: `tla-py model.py`. Python package: `tla_py`.
+Install: `pip install tla-python` (or `uv add --dev tla-python`). Needs Java 11+ on PATH; the pinned TLC jar is downloaded and cached on first use. Command: `tla-py model.py`. Python package: `tla_py`.
 
 ## Writing a model
 
@@ -11,6 +11,8 @@ A model is a normal Python file:
 - **State**: module-level variables. A variable with a type but no value starts as every value of that type.
 - **Actions**: public functions that change state. tla-py calls each with every argument value, in every order. A call that changes nothing (an early `return`) is not a step; that is how you say when an action is allowed. An exception the model raises itself refuses the call. An exception Python raises (`KeyError`, `TypeError`) fails the check as a bug.
 - **Rules (invariants)**: public functions with no arguments that return `bool`. They are checked after every step.
+- **Properties**: `@tla.eventually`, `@tla.always_eventually`, `@tla.eventually_always`, `@tla.leads_to(other)` state rules about the future; `@tla.always` (one parameter, `tla.Before`) is a rule over each step; `@tla.fair` / `@tla.strong_fair` on an action say it is sure to run; `@tla.constraint` limits the search.
+- **Model must be importable**: the code a model imports is found as for tests (installed, or on `PYTHONPATH`).
 
 Library code is checked too: a function or class the model imports from the standard library or site-packages is translated from its source, with what it calls (`posixpath.normpath`, `textwrap.dedent`, a package's plain classes). C code is translated through the pure-Python fallback its module keeps, when there is one. Strings hold any ASCII character and the punctuation-like characters past ASCII a program holds (U+FFFD); `bytes` hold bytes below 128. Lists, dicts and sets are shared as in Python: two names, two objects or a caller and its callee can hold one list, and a change in place through one is seen through all, in async models too: a task that holds a list across an `await` sees another task's change to it, and a `for` loop that awaits reads the list as it is at each step. An awaiting loop over `d.items()`, `d.keys()` or `d.values()` isn't translated yet (loop over the dict, or over `list(d.items())`). `iter()` and `next()`, a `for` loop over a list changed while it runs, bound methods kept in a variable (`write = parts.append`), and lambdas kept as values (`shift = lambda x: x + n`, a lambda passed to a function, `pattern.sub(function, text)`) work too; a lambda that reads a name bound again after it is made is refused, since a closure reads the name when it is called. `[[]] * n` holds one list n times, as in Python. Namedtuples (`collections.namedtuple`, `typing.NamedTuple`) are tuples that keep their class: indexing, unpacking, `x.field`, `_replace`, `_asdict`, `isinstance` and `repr` work, and slicing or `+` gives a plain tuple. A `dict` subclass is a dict that keeps its class, so `d[k]` runs its `__missing__`. Generators work where they are used up at once (for loops, comprehensions, `list()`, `join`). Regular expressions built at run time work for the common constructs. A call may end its positional arguments with `*x`. Format specs take the int types `d`, `x`, `X`, `o` and `b` (`f'{n:02X}'`). A float is an exact 32-bit int over a power of two, so a quotient that isn't one (`2 / 255`) stops the check with a gap. `float()` of a string reads it as CPython does, errors included; a string a float only rounds to (`0.1`), `inf`, `nan` and `-0.0` stop the check with a gap. Classes may define `__eq__`, `__len__`, `__contains__`, `__getitem__`, `__repr__`, `__str__` and the rest: `==`, `len()`, `in`, `x[k]`, `str()` run them; other uses of a special method stop the check with a gap. Library code tla-py can't translate (a generator, a namedtuple or dict subclass with methods of its own, a C call) stops the check where it runs, not before; `tla-py --explain` names it.
 
@@ -55,15 +57,27 @@ def never_overdrawn() -> bool:
 ```python
 import fakeredis
 import tla_py as tla
-from app import dispatch as app
+
+import app  # the real code: app.redis is its client, app.jobs its work list
 
 redis = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
 tla.bind(app, redis=redis)
 tla.environment(redis)
+tla.state(app.jobs, name="jobs")
+in_flight = 0
 
 @tla.max_calls(2)
 async def deliver() -> None:
-    await app.dispatch("c1", "t1")
+    global in_flight
+    in_flight += 1
+    try:
+        await app.dispatch("c1", "t1")  # claims a Redis key, then appends to app.jobs
+    finally:
+        in_flight -= 1
+
+def claim_is_never_stranded() -> bool:
+    claimed = tla.peek(redis.exists("dispatch:c1:t1"))
+    return in_flight > 0 or not claimed or "t1" in app.jobs
 ```
 
 ## Reading a result
@@ -86,12 +100,14 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | pass |
+| 1 | bad command line, or a TLC option that doesn't apply to a Python model |
 | 2 | search incomplete (`--max-states` reached) |
 | 3 | Python tla-py can't translate |
 | 4 | TLC and Python disagree (a tla-py bug; please report it) |
 | 5 | no Java |
 | 11 | deadlock |
-| 12 | invariant violated, or an exception (a crash, with `--crashes`) |
+| 12 | invariant, check or `@tla.always` rule violated, or an exception (a crash, with `--crashes`) |
+| 13 | a property about the future (`@tla.eventually`, `leads_to`, ...) violated |
 
 ## Python API
 
@@ -101,9 +117,11 @@ Exit codes:
 
 - [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/)
 - [Writing models](https://theexperiencecompany.github.io/tla-py/models/)
+- [Properties](https://theexperiencecompany.github.io/tla-py/properties/): `@tla.eventually`, `leads_to`, fairness, constraints
 - [Async and real code](https://theexperiencecompany.github.io/tla-py/async-and-real-code/)
 - [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/): the method for scanning a codebase, alone or with agents
 - [Command line](https://theexperiencecompany.github.io/tla-py/cli/)
 - [Python API](https://theexperiencecompany.github.io/tla-py/api/)
 - [How it works](https://theexperiencecompany.github.io/tla-py/how-it-works/)
+- [Python support](https://theexperiencecompany.github.io/tla-py/python-support/)
 - [Source](https://github.com/theexperiencecompany/tla-py)

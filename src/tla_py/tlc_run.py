@@ -1,5 +1,6 @@
 """Launch TLC: one worker for an exact breadth-first search, raced against several for a fast pass."""
 
+import functools
 import math
 import os
 import queue
@@ -22,6 +23,13 @@ RACE_AFTER_SECONDS = 2.0
 # JVM's default 1 MB, a chain of 16 library calls overflowed once the JIT had compiled the evaluator. The stack
 # is reserved, not committed, so 64 MB costs nothing until a deep chain uses it (about 23 KB per call, interpreted).
 TLC_THREAD_STACK = "-Xss64m"
+# Modules are UTF-8 and so is what TLC prints, whatever the locale: a string past ASCII stays intact.
+ENCODINGS = ("-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
+JVM_OPTIONS = ("-XX:+UseParallelGC", TLC_THREAD_STACK, *ENCODINGS)
+# Every search of a translation passes these, ahead of its workers, metadir and module.
+SEARCH_OPTIONS = ("-nowarning", "-noGenerateSpecTE")
+# The Java properties that name a runtime: another JDK, or another build of one, prints others.
+JAVA_IDENTITY = ("java.home", "java.vm.vendor", "java.vm.version", "java.runtime.version")
 PASSED_LINE = "Model checking completed. No error has been found."
 # Lines TLC prints as it moves from one phase to the next, in order.
 PHASE_MARKERS = (
@@ -43,11 +51,26 @@ def find_java() -> str:
     return java
 
 
+@functools.cache
+def java_identity(java: str) -> tuple[str, ...]:
+    """The runtime java starts, read from its own properties: a launcher shim on PATH can switch JDKs."""
+    shown = subprocess.run([java, "-XshowSettings:properties", "-version"], capture_output=True, text=True, check=False)
+    if shown.returncode != 0:
+        # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
+        raise TlcLaunchError(
+            f"{java} did not start; install Java 11 or later or set JAVA_HOME. It printed:\n{shown.stderr}"
+        )
+    properties = {}
+    for line in shown.stderr.splitlines():
+        name, separator, value = line.partition(" = ")
+        if separator:
+            properties[name.strip()] = value.strip()
+    return tuple(f"{name}={properties.get(name, '')}" for name in JAVA_IDENTITY)
+
+
 def tlc_command(java: str, *arguments: str) -> list[str]:
     """Run TLC from the pinned jar with these arguments."""
-    # Modules are UTF-8 and so is what TLC prints, whatever the locale: a string past ASCII stays intact.
-    encodings = ["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"]
-    return [java, "-XX:+UseParallelGC", TLC_THREAD_STACK, *encodings, "-cp", str(find_jar()), "tlc2.TLC", *arguments]
+    return [java, *JVM_OPTIONS, "-cp", str(find_jar()), "tlc2.TLC", *arguments]
 
 
 def search_workers() -> int:
@@ -107,10 +130,9 @@ def _exits_within(finished: "queue.Queue[_Run]", seconds: float) -> bool:
 def _command(java: str, directory: Path, workers: int) -> list[str]:
     return tlc_command(
         java,
-        "-nowarning",
+        *SEARCH_OPTIONS,
         "-workers",
         str(workers),
-        "-noGenerateSpecTE",
         "-metadir",
         str(directory / f"states-{workers}"),
         str(directory / f"{MODULE_NAME}.tla"),

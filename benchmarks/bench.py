@@ -26,6 +26,7 @@ from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
 from tla_py.tlc import TranslationGapError, run_tlc
+from tla_py.tlc_cache import CACHE_ENVIRONMENT_VARIABLE
 from tla_py.translate import translate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +70,8 @@ def main() -> None:
     if options.compare:
         _print_comparison(_load(options.compare), _load(options.output))
         return
+    # Every repeat times a real TLC run; a cached output would time nothing.
+    os.environ[CACHE_ENVIRONMENT_VARIABLE] = "0"
     models = _model_files(options.models or DEFAULT_MODELS)
     models += _fuzz_corpus(options.fuzz, Path(tempfile.mkdtemp(prefix="tla-py-bench-")) / "fuzz")
     print(f"load: {os.getloadavg()[0]:.2f}  models: {len(models)}  repeat: {options.repeat}", flush=True)

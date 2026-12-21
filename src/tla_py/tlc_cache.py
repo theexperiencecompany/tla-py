@@ -1,0 +1,71 @@
+"""Keep TLC's output for a translation it already checked, so an unchanged model doesn't start TLC again.
+
+The key is a hash of everything TLC's verdict depends on: every module and config file tla-py wrote,
+the TLC options, the JVM options, the TLC jar's bytes and the Java runtime. Only TLC's output is kept:
+a cached run is still parsed and its trace replayed on the real Python, as a fresh one is.
+"""
+
+import functools
+import hashlib
+import json
+import os
+import tempfile
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+from tla_py.release_cache import cache_dir
+from tla_py.tlc_jar import find_jar
+from tla_py.tlc_run import java_identity
+
+CACHE_ENVIRONMENT_VARIABLE = "TLA_PY_TLC_CACHE"
+# Part of the key: bump it when how tla-py runs TLC changes in a way the key's other parts don't show.
+FORMAT = "1"
+
+
+def is_enabled() -> bool:
+    """On unless TLA_PY_TLC_CACHE is 0."""
+    return os.environ.get(CACHE_ENVIRONMENT_VARIABLE, "1") != "0"
+
+
+def key(java: str, files: Mapping[str, str], options: Iterable[str]) -> str:
+    """The cache key of a TLC run on these files (name to text) with these JVM and TLC options."""
+    digest = hashlib.sha256()
+    parts = [FORMAT, *java_identity(java), _jar_digest(find_jar()), *options]
+    for name in sorted(files):
+        parts += [name, files[name]]
+    for part in parts:
+        encoded = part.encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big") + encoded)
+    return digest.hexdigest()
+
+
+def load(run_key: str) -> str | None:
+    """TLC's output for this key, or None when no run with it was kept."""
+    path = _path(run_key)
+    if not path.is_file():
+        return None
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    return str(entry["output"])
+
+
+def store(run_key: str, output: str) -> None:
+    """Keep TLC's output under this key, atomically: a reader sees the whole entry or none."""
+    path = _path(run_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as partial:
+        json.dump({"output": output}, partial)
+    Path(partial.name).replace(path)
+
+
+def _path(run_key: str) -> Path:
+    return cache_dir() / "tlc-results" / run_key[:2] / f"{run_key}.json"
+
+
+@functools.cache
+def _jar_digest_of(jar: Path, size: int, modified: int) -> str:
+    return hashlib.sha256(jar.read_bytes()).hexdigest()
+
+
+def _jar_digest(jar: Path) -> str:
+    status = jar.stat()
+    return _jar_digest_of(jar, status.st_size, status.st_mtime_ns)

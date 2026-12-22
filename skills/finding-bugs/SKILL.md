@@ -4,7 +4,7 @@ description: >
   Scan a Python codebase for bugs with tla-py: list every function, apply the generic properties
   (no crash, round trip, idempotent, output contract, agreement, ordering, every case handled,
   state machine, permission, escaping, time, money, purity) over exhaustive adversarial inputs,
-  and report only violations that meet the six-point bar. Use for "find bugs in X", "scan this
+  and report only violations that meet the eight-point bar. Use for "find bugs in X", "scan this
   repo", "formally verify these functions", or when splitting a scan across several agents.
 ---
 
@@ -21,13 +21,15 @@ Follow `docs/finding-bugs.md` in the tla-py repo
 3. `tla-py model.py`, or `tla-py --engine python model.py` when TLC can't translate the
    function. `--explain` says why it can't.
 4. Every 10 functions, make an invariant `return False` and confirm tla-py fails it.
-5. A violation counts as a bug only when all six hold:
+5. A violation counts as a bug only when all eight hold:
    - tla-py shows it;
    - a direct call reproduces it;
-   - a written promise says otherwise;
+   - a written promise says otherwise: open it and copy the exact words and the link;
    - a real caller can send the input;
    - nobody has reported it;
-   - a small fix makes the same model pass.
+   - a small fix makes the same model pass, and the library's test suite too;
+   - at least 20 nearby inputs or orderings give the same result before and after the fix, or you can explain why not;
+   - you wrote the maintainer's best case that it is intended, and the evidence answers it.
 6. Write each bug as: the bug, the model, what tla-py found, the fix.
 
 Never change the code under check, except to test a fix in your own checkout. Never report

@@ -9,6 +9,7 @@ fix: "+6 −0"
 engine: python
 blocked: "calling .parse on a type"
 found_by: output contract
+withdrawn: "The specification defines two pattern sections, positive and negative. The third, zero section was our assumption, not a promise Babel makes."
 issue: python-babel/babel#1619
 ---
 # babel.numbers.format_decimal(-1, format='#,##0;(#,##0);0') returns '(1);0', not '(1)'.
@@ -16,53 +17,19 @@ issue: python-babel/babel#1619
 <!-- status:start -->
 <div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-issue-opened-16:</span> Issue [python-babel/babel#1619](https://github.com/python-babel/babel/issues/1619) <span class="gh-muted">· open</span>
-
-<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python-babel/babel#1620](https://github.com/python-babel/babel/pull/1620) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+11</span> <span class="fix-del">−0</span>
+<span class="gh-muted">:octicons-skip-16:</span> Issue [python-babel/babel#1619](https://github.com/python-babel/babel/issues/1619) <span class="gh-muted">· closed as not planned</span>
 
 </div>
 
-??? note pr-diff "Diff of #1620"
-
-    ```diff
-    diff --git a/babel/numbers.py b/babel/numbers.py
-    index f884b921d..639d7c7c0 100644
-    --- a/babel/numbers.py
-    +++ b/babel/numbers.py
-    @@ -595,6 +595,12 @@ def format_decimal(
-         locale = Locale.parse(locale or LC_NUMERIC)
-         if format is None:
-             format = locale.decimal_formats[format]
-    +    if isinstance(format, str) and format.count(';') >= 2:
-    +        positive, negative, zero = format.split(';', 2)
-    +        if decimal.Decimal(str(number)) == 0:
-    +            format = zero
-    +        else:
-    +            format = f"{positive};{negative}"
-         pattern = parse_pattern(format)
-         return pattern.apply(
-             number,
-    diff --git a/tests/test_numbers_format_decimal.py b/tests/test_numbers_format_decimal.py
-    index a615d88fd..06e235127 100644
-    --- a/tests/test_numbers_format_decimal.py
-    +++ b/tests/test_numbers_format_decimal.py
-    @@ -31,6 +31,11 @@ def test_subpatterns():
-         assert numbers.format_decimal(-12345, '#,##0.##;(#)', locale='en_US') == '(12,345)'
-     
-     
-    +def test_subpatterns_zero_section():
-    +    assert numbers.format_decimal(-1, '#,##0;(#,##0);0', locale='en_US') == '(1)'
-    +    assert numbers.format_decimal(0, '#,##0;(#,##0);zero', locale='en_US') == 'zero'
-    +
-    +
-     def test_default_rounding():
-         """
-         Testing Round-Half-Even (Banker's rounding)
-    ```
-
-    [Full diff on GitHub](https://github.com/python-babel/babel/pull/1620.diff)
-
 <!-- status:end -->
+
+!!! failure "Withdrawn on 2026-12-23: this is not a bug"
+
+    We reported that number patterns have a third section for zero. They don't: the
+    [Unicode specification](https://unicode.org/reports/tr35/tr35-numbers.html#Number_Format_Patterns) says
+    "A pattern contains a positive subpattern and may contain a negative subpattern", and no locale in the
+    Unicode data uses three sections. A Babel maintainer asked whether such patterns exist, and we closed the
+    issue and the pull request. The page below is what we published, kept so the mistake is on record.
 
 A three-section ICU number pattern (`positive;negative;zero`) leaves the second semicolon and the zero subpattern in negative output: `format_decimal(-1, format='#,##0;(#,##0);0', locale='en_US')` returns `'(1);0'`. The zero section is never used either: `format_decimal(0, format='#,##0;(#,##0);zero', locale='en_US')` returns `'0'` instead of `'zero'`.
 

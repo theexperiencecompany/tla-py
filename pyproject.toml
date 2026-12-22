@@ -29,11 +29,11 @@ fakeredis = [
     "fakeredis>=2.34",
 ]
 manyan = [
-    "manyan>=0.33.1",
+    "manyan>=0.33.2",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "fakeredis>=2.34", "attrs>=26.1.0", "pydantic>=2.14.4", "prometheus-client>=0.20", "lupa>=2.0", "manyan>=0.33.1"]
+dev = ["pytest>=8", "fakeredis>=2.34", "attrs>=26.1.0", "pydantic>=2.14.4", "prometheus-client>=0.20", "lupa>=2.0", "manyan>=0.33.2"]
 
 [build-system]
 requires = ["hatchling"]

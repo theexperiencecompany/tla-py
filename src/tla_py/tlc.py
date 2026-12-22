@@ -114,12 +114,6 @@ def _run_manyan(
     files: dict[str, str], directory: Path, settings: ModelTlcSettings
 ) -> tuple[str, dict[str, float], str | None]:
     """Manyan's output for the module, from tlc_cache when this Manyan already checked these files."""
-    if any(manyan_run.NUL in text for name, text in files.items() if name != "PyChars.tla"):
-        raise TlcError("Manyan can't read a string with a NUL character; check this model with TLC")
-    # PyChars spells every ASCII character raw, NUL first, and Manyan's lexer ends a string at a NUL: its first
-    # slot holds a stand-in instead (no program string can hold NUL, as just checked).
-    chars = files["PyChars.tla"].replace(manyan_run.ALPHABET_START, manyan_run.ALPHABET_START_STAND_IN, 1)
-    files = {**files, "PyChars.tla": chars}
     for name, text in files.items():
         (directory / name).write_text(text, encoding="utf-8")
     run_key = None

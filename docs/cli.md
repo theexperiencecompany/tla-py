@@ -45,9 +45,7 @@ With more than one file, tla-py prints `Checking <file>` before each one (`Check
 Manyan is a TLA+ model checker written in C. It reads the module tla-py writes for TLC, so a model gets the same verdict, the same shortest trace and the same cross-check against the Python. The differences:
 
 - Only `-workers` and `-deadlock` of TLC's options apply; any other stops the run with exit 1. A model with `-simulate` or a TLC-only option stays on `--engine tlc`.
-- A string holding a NUL character (`"\x00"`) can't be checked; the run stops with exit 5 and says so.
 - tla-py finds `manyan` beside its own Python (where `pip` puts it), else on `PATH`; `TLA_PY_MANYAN` names the binary instead.
-- Manyan 0.33.1 stalls before it searches on a few models, though they have only a handful of states: some that use many string methods (`sorted`, `split`, f-strings) or dunder methods. If a run prints nothing for more than a few seconds, stop it and use `--engine tlc`.
 - With more than one worker (`-workers N`), `--max-states` is approximate: a run can pass the bound, with Manyan by a level or more (its workers read the count as it stood when their level began) and with TLC's own workers by a few states. The verdict is still "Stopped at the state bound".
 - Like TLC's, Manyan's output is kept in the cache folder and an unchanged model reads it back.
 

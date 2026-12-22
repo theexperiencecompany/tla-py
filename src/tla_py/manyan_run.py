@@ -2,7 +2,6 @@
 
 import functools
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -17,11 +16,6 @@ MANYAN_ENVIRONMENT_VARIABLE = "TLA_PY_MANYAN"
 VERSION_LINE = "manyan version"
 # TLC options a run on Manyan takes: -workers is its own, -deadlock is already the default.
 SUPPORTED_OPTIONS = frozenset({"-workers", "-deadlock"})
-# Manyan reads a string literal as C text, so a NUL inside one ends it.
-NUL = "\x00"
-# Where PyChars' alphabet literal begins, and the same with a character in NUL's place: U+2400, SYMBOL FOR NULL.
-ALPHABET_START = 'Alphabet == "\x00'
-ALPHABET_START_STAND_IN = 'Alphabet == "\u2400'
 
 
 class ManyanLaunchError(Exception):
@@ -75,33 +69,4 @@ def search(
         )
     except OSError as error:
         raise ManyanLaunchError(f"{manyan} did not start: {error}") from error
-    return one_line_states(process.stdout + process.stderr), {"search": time.monotonic() - started}
-
-
-HEADER_START = re.compile(r"^State \d+: <")
-HEADER_END = re.compile(r"(<Initial predicate>|of module \w+>)$")
-VARIABLE_LINE = re.compile(r"^\w+ = ")
-
-
-def one_line_states(output: str) -> str:
-    """Manyan's output with each state on the lines TLC prints it on.
-
-    Manyan wraps a long action label or variable value over several indented lines; TLC prints each on one
-    line, and tla-py reads TLC's. This joins a wrapped label or value back into one line.
-    """
-    lines: list[str] = []
-    joining: str | None = None
-    for line in output.split("\n"):
-        if joining == "header":
-            lines[-1] += " " + line.strip()
-            joining = None if HEADER_END.search(lines[-1]) else "header"
-        elif joining == "value" and line.strip() and not (HEADER_START.match(line) or VARIABLE_LINE.match(line)):
-            lines[-1] += " " + line.strip()
-        else:
-            lines.append(line)
-            joining = None
-            if HEADER_START.match(line):
-                joining = None if HEADER_END.search(line) else "header"
-            elif VARIABLE_LINE.match(line):
-                joining = "value"
-    return "\n".join(lines)
+    return process.stdout + process.stderr, {"search": time.monotonic() - started}

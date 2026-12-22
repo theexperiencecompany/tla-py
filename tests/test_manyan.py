@@ -41,7 +41,7 @@ def no_java(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def run_cli(model: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     environment = {**os.environ}
     return subprocess.run(
-        [TLA_PY, str(model), *arguments], capture_output=True, text=True, check=False, env=environment
+        [TLA_PY, str(model), *arguments], capture_output=True, text=True, check=False, env=environment, timeout=300
     )
 
 
@@ -49,6 +49,23 @@ def counts(output: str) -> tuple[str, str]:
     match = COUNTS.search(output)
     assert match, output
     return match.group(1), match.group(2)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        MODELS / "objects" / "dunders.py",
+        MODELS / "semantics" / "conditional_effects.py",
+        MODELS / "semantics" / "generators.py",
+        MODELS / "semantics" / "strings.py",
+        MODELS / "semantics" / "unpacking.py",
+    ],
+)
+def test_manyan_finishes_models_that_use_string_methods_generators_and_dunders(model: Path):
+    manyan = run_cli(model, "--engine", "manyan")
+    python = run_cli(model, "--engine", "python")
+    assert manyan.returncode == python.returncode, manyan.stdout
+    assert "disagrees" not in manyan.stdout
 
 
 @pytest.mark.parametrize(
@@ -96,21 +113,10 @@ def test_the_default_engine_still_names_tlc_when_java_is_missing():
     assert "couldn't run TLC" in run.stdout
 
 
-def test_a_string_with_a_nul_character_is_refused_with_a_reason(tmp_path: Path):
-    model = tmp_path / "nul.py"
-    model.write_text(
-        'text = ""\n\n\ndef grow() -> None:\n    global text\n    text = "\\x00"\n\n\n'
-        "def ok() -> bool:\n    return True\n"
-    )
-    run = run_cli(model, "--engine", "manyan")
-    assert run.returncode == 5, run.stdout
-    assert "Manyan can't read a string with a NUL character" in run.stdout
-
-
-def test_a_model_without_nul_keeps_ordinals_of_the_first_characters_right(tmp_path: Path):
+def test_ordinals_of_the_first_characters_are_right_including_nul(tmp_path: Path):
     model = tmp_path / "ords.py"
     model.write_text(
-        'code = 0\n\n\ndef step() -> None:\n    global code\n    code = ord("\\x01") + ord("\\t")\n\n\n'
+        'code = 0\n\n\ndef step() -> None:\n    global code\n    code = ord("\\x00") + ord("\\x01") + ord("\\t")\n\n\n'
         "def right() -> bool:\n    return code in (0, 10)\n"
     )
     run = run_cli(model, "--engine", "manyan")

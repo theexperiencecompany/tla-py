@@ -48,7 +48,7 @@ Manyan is a TLA+ model checker written in C. It reads the module tla-py writes f
 - A string holding a NUL character (`"\x00"`) can't be checked; the run stops with exit 5 and says so.
 - tla-py finds `manyan` beside its own Python (where `pip` puts it), else on `PATH`; `TLA_PY_MANYAN` names the binary instead.
 - Manyan 0.33.1 stalls before it searches on a few models, though they have only a handful of states: some that use many string methods (`sorted`, `split`, f-strings) or dunder methods. If a run prints nothing for more than a few seconds, stop it and use `--engine tlc`.
-- With more than one worker (`-workers N`), `--max-states` is approximate: a run can pass the bound by up to one level of the search with Manyan (a few states with TLC's own workers). The verdict is still "Stopped at the state bound".
+- With more than one worker (`-workers N`), `--max-states` is approximate: a run can pass the bound, with Manyan by a level or more (its workers read the count as it stood when their level began) and with TLC's own workers by a few states. The verdict is still "Stopped at the state bound".
 - Like TLC's, Manyan's output is kept in the cache folder and an unchanged model reads it back.
 
 ### `--frame`

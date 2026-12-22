@@ -103,8 +103,8 @@ Exit codes:
 | 1 | bad command line, or a TLC option that doesn't apply to a Python model |
 | 2 | search incomplete (`--max-states` reached) |
 | 3 | Python tla-py can't translate |
-| 4 | TLC and Python disagree (a tla-py bug; please report it) |
-| 5 | no Java |
+| 4 | the checker (TLC or Manyan) and Python disagree (a tla-py bug; please report it) |
+| 5 | the checker couldn't run (no Java for TLC, or Manyan isn't installed or didn't start) |
 | 11 | deadlock |
 | 12 | invariant, check or `@tla.always` rule violated, or an exception (a crash, with `--crashes`) |
 | 13 | a property about the future (`@tla.eventually`, `leads_to`, ...) violated |

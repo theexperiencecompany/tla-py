@@ -150,3 +150,20 @@ def test_a_missing_manyan_says_how_to_install_it(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("PATH", "/nonexistent")
     with pytest.raises(ManyanLaunchError, match="pip install"):
         find_manyan()
+
+
+def test_a_relative_manyan_path_is_made_absolute_for_the_run_in_the_model_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "manyan").write_text("")
+    monkeypatch.setenv(manyan_run.MANYAN_ENVIRONMENT_VARIABLE, "bin/manyan")
+    assert find_manyan() == str((tmp_path / "bin" / "manyan").resolve())
+
+
+def test_a_manyan_that_cannot_be_executed_is_a_launch_error_not_a_crash(tmp_path: Path):
+    plain = tmp_path / "manyan"
+    plain.write_text("not a program")
+    with pytest.raises(ManyanLaunchError, match="did not start"):
+        manyan_run.manyan_version(str(plain))

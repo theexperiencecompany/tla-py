@@ -1,7 +1,8 @@
-"""Time TLC on tla-py's translation of each model, and check every verdict against the Python engine.
+"""Time TLC (or Manyan) on tla-py's translation of each model, and check every verdict against the Python engine.
 
 Usage:
-  python -m benchmarks.bench OUT.json [MODEL_OR_DIR ...] [--repeat 3] [--fuzz sync:0-20] [--fuzz async:0-20]
+  python -m benchmarks.bench OUT.json [MODEL_OR_DIR ...] [--checker tlc|manyan] [--repeat 3]
+      [--fuzz sync:0-20] [--fuzz async:0-20]
   python -m benchmarks.bench --compare BEFORE.json AFTER.json
 
 Each model runs --repeat times; the table shows medians. The wall time splits into TLC's phases
@@ -23,9 +24,11 @@ from pathlib import Path
 
 from tests.fuzz.generate import generate, generate_async
 from tla_py.checker import check
+from tla_py.cli_model import UNCHECKABLE
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
-from tla_py.tlc import TranslationGapError, run_tlc
+from tla_py.tla_values import TlaValueError
+from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.tlc_cache import CACHE_ENVIRONMENT_VARIABLE
 from tla_py.translate import translate
 
@@ -63,6 +66,7 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument("models", type=Path, nargs="*")
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--checker", choices=("tlc", "manyan"), default="tlc", help="the model checker to time")
     parser.add_argument("--pause", type=float, default=0.0, help="idle seconds before each TLC run, for a cool CPU")
     parser.add_argument("--fuzz", action="append", default=[], help="sync:START-END or async:START-END")
     parser.add_argument("--compare", type=Path, help="print BEFORE (this) against OUTPUT, run nothing")
@@ -77,7 +81,7 @@ def main() -> None:
     print(f"load: {os.getloadavg()[0]:.2f}  models: {len(models)}  repeat: {options.repeat}", flush=True)
     results: list[Measurement] = []
     for path in models:
-        measurement = _measure(path, options.repeat, options.pause)
+        measurement = _measure(path, options.repeat, options.pause, options.checker)
         if measurement is None:
             continue
         results.append(measurement)
@@ -113,13 +117,13 @@ def _fuzz_corpus(specs: list[str], directory: Path) -> list[Path]:
     return files
 
 
-def _measure(path: Path, repeat: int, pause: float) -> Measurement | None:
-    """Run TLC repeat times and Python once; None when either engine refuses the model."""
+def _measure(path: Path, repeat: int, pause: float, checker: str) -> Measurement | None:
+    """Run the checker repeat times and Python once; None when either engine refuses the model."""
     try:
         model = load_model(path)
         direct = check(model, **SETTINGS)
         spec = translate(model, **SETTINGS)
-    except Exception as error:
+    except (Exception, *UNCHECKABLE) as error:
         # The test models include ones built to be refused; the corpus measures what both engines check.
         print(f"skip {path.name}: {type(error).__name__}", flush=True)
         return None
@@ -129,9 +133,15 @@ def _measure(path: Path, repeat: int, pause: float) -> Measurement | None:
         started = time.monotonic()
         cpu_before = _children_cpu()
         try:
-            run = run_tlc(model, spec, is_strict_throws=False, workdir=Path(tempfile.mkdtemp(prefix="tla-py-bench-")))
-        except TranslationGapError:
-            print(f"skip {path.name}: TranslationGapError", flush=True)
+            run = run_tlc(
+                model,
+                spec,
+                is_strict_throws=False,
+                workdir=Path(tempfile.mkdtemp(prefix="tla-py-bench-")),
+                checker=checker,
+            )
+        except (TranslationGapError, TlcError, TlaValueError) as error:
+            print(f"skip {path.name}: {type(error).__name__}", flush=True)
             return None
         runs.append((time.monotonic() - started, _children_cpu() - cpu_before, run))
     walls = [wall for wall, _cpu, _run in runs]

@@ -91,7 +91,7 @@ Prove every check can fail before trusting a pass: break the code once (drop a g
 `tla-py FILE...`. Each file is a Python model (`.py`) or a TLA+ spec (`Spec.tla`, with `Spec.cfg`). Main options:
 
 - **Search:** `--max-states N`, `--max-tasks N`, `--max-faults N` (default 1; 0 turns faults off), `--max-clock-steps N`, `--check-deadlock`, `--strict-throws`, `--crashes` (with `--expect EXCEPTION`).
-- **Engine:** `--engine tlc|python` (python runs the model directly, without TLC). `--no-cross-check`.
+- **Engine:** `--engine tlc|manyan|python` (manyan checks the same TLA+ with Manyan, no Java: `pip install "tla-python[manyan]"`; python runs the model directly, without TLC). `--no-cross-check`.
 - **Output:** `--emit-tla DIR` writes the TLA+ module, its config and TLC's output. `--frame` prints the model's TLA+ outline. `--explain` prints, as JSON, which functions can be checked and why not.
 - **Other:** `--replay SCHEDULE`; TLC's own options pass through. `tla-py tlapm Module.tla` runs the TLA+ proof system.
 

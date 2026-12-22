@@ -15,6 +15,8 @@ pip install tla-python     # needs Java 11 or later
 tla-py your_file.py
 ```
 
+No Java? `pip install 'tla-python[manyan]'`, then `tla-py --engine manyan your_file.py` checks with [Manyan](https://github.com/soasme/manyan), a TLA+ checker written in C.
+
 Or give your coding agent this:
 
 > Read https://theexperiencecompany.github.io/tla-py/llms.txt, then use tla-py to formally verify the Python code in this project. Show me each violation with the steps that cause it, and ask before you change any code.

@@ -34,11 +34,21 @@ With more than one file, tla-py prints `Checking <file>` before each one (`Check
 | `--every-order` | Let a framework's own tasks run in any order too, not only in asyncio's first-in, first-out order (a much larger search) |
 | `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
 | `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |
-| `--engine tlc\|python` | `tlc` translates to TLA+ and checks with TLC (default); `python` runs the Python directly |
-| `--no-cross-check` | With `--engine tlc`, skip checking TLC's verdict against Python |
+| `--engine tlc\|manyan\|python` | `tlc` translates to TLA+ and checks with TLC (default); `manyan` checks the same TLA+ with [Manyan](https://github.com/soasme/manyan), which needs no Java (`pip install 'tla-python[manyan]'`); `python` runs the Python directly |
+| `--no-cross-check` | With `--engine tlc` or `manyan`, skip checking the checker's verdict against Python |
 | `--emit-tla DIR` | Write the TLA+ module, its config and TLC's output to DIR |
 | `--frame` | Print the outline of the model's TLA+ before the check (see below) |
 | `--explain` | Print, as JSON, which functions can be checked and why not; no check |
+
+### `--engine manyan`
+
+Manyan is a TLA+ model checker written in C. It reads the module tla-py writes for TLC, so a model gets the same verdict, the same shortest trace and the same cross-check against the Python. The differences:
+
+- Only `-workers` and `-deadlock` of TLC's options apply; any other stops the run with exit 1. A model with `-simulate` or a TLC-only option stays on `--engine tlc`.
+- A string holding a NUL character (`"\x00"`) can't be checked; the run stops with exit 5 and says so.
+- tla-py finds `manyan` beside its own Python (where `pip` puts it), else on `PATH`; `TLA_PY_MANYAN` names the binary instead.
+- Manyan 0.33.1 stalls before it searches on a few models, though they have only a handful of states: some that use many string methods (`sorted`, `split`, f-strings) or dunder methods. If a run prints nothing for more than a few seconds, stop it and use `--engine tlc`.
+- Like TLC's, Manyan's output is kept in the cache folder and an unchanged model reads it back.
 
 ### `--frame`
 
@@ -123,6 +133,7 @@ It takes these tlapm options, as TLA-ts does: `--threads N`, `--method M`, `--so
 | Variable | Meaning |
 | --- | --- |
 | `TLA2TOOLS_JAR` | Use this TLC jar instead of downloading the pinned release |
+| `TLA_PY_MANYAN` | Use this `manyan` binary with `--engine manyan` instead of the one installed with tla-py |
 | `TLA_PY_TLAPM` | Use this tlapm binary instead of downloading the pinned release |
 | `TLA_PY_CACHE_DIR` | Where the downloaded TLC jar and TLAPM, and TLC's kept output, are stored (default `~/.cache/tla-py`) |
 | `TLA_PY_TLC_CACHE` | `0` runs TLC on every check. By default TLC's output is kept, keyed by a hash of the generated modules, the TLC and JVM options, the TLC jar and the Java runtime, and an unchanged model reads it back instead of starting TLC; its trace is still replayed on the real Python. Nothing is evicted: delete `tlc-results` in the cache folder to clear it |
@@ -139,7 +150,7 @@ A Python model and a TLA+ spec share TLC's codes where they mean the same thing.
 | 2 | Python model: stopped at `--max-states`; the search is incomplete |
 | 3 | Python model: it uses Python tla-py can't translate |
 | 4 | Python model: TLC's verdict disagrees with running the Python, a tla-py bug |
-| 5 | TLC couldn't run (no Java) |
+| 5 | TLC couldn't run (no Java), or with `--engine manyan`, Manyan couldn't |
 | 10 | Spec: an assumption is violated |
 | 11 | A deadlock was reached |
 | 12 | Python model: a rule, a check or an `@tla.always` rule failed, or, with `--crashes`, an action raised an exception it doesn't expect. Spec: an invariant or action property is violated |

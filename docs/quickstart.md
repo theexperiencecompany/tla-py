@@ -26,6 +26,17 @@ tla-py needs Java 11 or later, because the checker it runs, TLC, is a Java progr
 
 The first run downloads TLC v1.8.0 into `~/.cache/tla-py` and refuses the file if its checksum is wrong. To use your own copy of TLC, set `TLA2TOOLS_JAR` to its path.
 
+### Without Java: Manyan
+
+No Java? Install [Manyan](https://github.com/soasme/manyan), a TLA+ model checker written in C, and tell tla-py to use it. Nothing is downloaded and no JVM starts:
+
+```shell
+pip install 'tla-python[manyan]'
+tla-py --engine manyan deposit.py
+```
+
+It checks the same translation and gives the same verdicts, traces and cross-check as TLC. TLC stays the default. See [`--engine`](cli.md#options-for-a-python-model) for what Manyan doesn't take.
+
 ## Write a file to check
 
 Two clients each read a bank balance and write it back plus one. Save this as `deposit.py`:

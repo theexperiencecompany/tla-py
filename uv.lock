@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 
 [[package]]
@@ -114,6 +114,21 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/af/bd/eecb2fdd1d8e03c4f932a42d86724935eb0b51426e1b15e32c45d4725a8e/lupa-2.9-pp312-pypy312_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:eac743bf56aaf3a999d175cd2d2ca9ead03acedab1277340252b1d838852c23a", size = 3598189, upload-time = "2026-12-17T09:45:45.039Z" },
     { url = "https://files.pythonhosted.org/packages/41/fe/55e3863ca02718e284364e8d049facc83824f9a3498b98235968548f7233/lupa-2.9-pp312-pypy312_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b97304a5e3d4b65d8b3ff0867746adb9cbf0d7e817707fb54e29fbb6a8592ec0", size = 4438392, upload-time = "2026-12-17T09:45:47.323Z" },
     { url = "https://files.pythonhosted.org/packages/92/fe/33132765c599c2fc15ed5795ac4c9bdc6b1773bf6028bb6b227c00082b58/lupa-2.9-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:fb4718cfe3e36f6d61a440bea969618886c83b249544ce5bb36556cdca8db7d3", size = 4219244, upload-time = "2026-12-17T09:45:49.163Z" },
+]
+
+[[package]]
+name = "manyan"
+version = "0.33.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f0/be/720a6c3af18b2b03e3d62563e4be91d4def2e6bb5aa2ec042e418d80aec6/manyan-0.33.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:712392ea34df6265dbc7bf47540ae1029e77a7ed9df7a6b3a4fde17988e42cb5", size = 1555106, upload-time = "2026-12-21T23:11:50.612Z" },
+    { url = "https://files.pythonhosted.org/packages/96/19/f3943b5e1a3136c28eb749002b413dc141881b8fa8e56dc966d1e61fbb5c/manyan-0.33.1-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:ee63eb117f7fbb44f8bd39b67966b62d1d2e1cddfc5fa1538972412fbb63b6e9", size = 1636276, upload-time = "2026-12-21T23:11:52.206Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/75/ce4092b788cad3e992302fa87695da1fba2cd904b4f2a36e755437571add/manyan-0.33.1-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:e61a00b3414f49c0e5e5391f68c985addff5314af5db593ea471ee16c64cf496", size = 2231959, upload-time = "2026-12-21T23:11:53.834Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/58/2c4834e5df8fce359d45f4f0aaaca1e81942807ed7a34689d07c578244e9/manyan-0.33.1-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:6f561890aa449b4c4494412a4def4733fdfdea82270b0323424dfc36e87851b8", size = 2215708, upload-time = "2026-12-21T23:11:55.448Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/63/5b8754ff37c03afb690e2a3deb34376acdaaa3d567196978e98b6247308c/manyan-0.33.1-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:333dbe6a0a6235011ced84fa16d5134baebb09e9ca67a2afd704663ad842fb5f", size = 2257790, upload-time = "2026-12-21T23:11:57.103Z" },
+    { url = "https://files.pythonhosted.org/packages/71/84/6adb22d209ce9421cc390a776ec6e1a75d8b4033a5b9f50f4b7e96511908/manyan-0.33.1-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:68dc9242aeaeaeb7050fd7bb0368a9475df73438eba1451a0f94050175acce6e", size = 2237240, upload-time = "2026-12-21T23:11:58.829Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/df/060c3caad3336a40f35d62bee15dea7630183f96e64360495cdbac1a7582/manyan-0.33.1-py3-none-win_amd64.whl", hash = "sha256:3c4200c45d5075d2c68e0b419e331aa72db0b42ef04b15c23965902558efddfd", size = 2015404, upload-time = "2026-12-21T23:12:00.606Z" },
+    { url = "https://files.pythonhosted.org/packages/83/a0/496daa8403b702468cf704cd43e43adf58a7bf8ac2fec704b663f9a9a207/manyan-0.33.1-py3-none-win_arm64.whl", hash = "sha256:ec5856568a7a1b388f87e04ee09c636d6013900e2589b0e68543dd3cbcef9f58", size = 2015406, upload-time = "2026-12-21T23:12:02.138Z" },
 ]
 
 [[package]]
@@ -312,12 +327,15 @@ wheels = [
 
 [[package]]
 name = "tla-python"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
 fakeredis = [
     { name = "fakeredis" },
+]
+manyan = [
+    { name = "manyan" },
 ]
 
 [package.dev-dependencies]
@@ -325,20 +343,25 @@ dev = [
     { name = "attrs" },
     { name = "fakeredis" },
     { name = "lupa" },
+    { name = "manyan" },
     { name = "prometheus-client" },
     { name = "pydantic" },
     { name = "pytest" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "fakeredis", marker = "extra == 'fakeredis'", specifier = ">=2.34" }]
-provides-extras = ["fakeredis"]
+requires-dist = [
+    { name = "fakeredis", marker = "extra == 'fakeredis'", specifier = ">=2.34" },
+    { name = "manyan", marker = "extra == 'manyan'", specifier = ">=0.33.1" },
+]
+provides-extras = ["fakeredis", "manyan"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "attrs", specifier = ">=26.1.0" },
     { name = "fakeredis", specifier = ">=2.34" },
     { name = "lupa", specifier = ">=2.0" },
+    { name = "manyan", specifier = ">=0.33.1" },
     { name = "prometheus-client", specifier = ">=0.20" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pytest", specifier = ">=8" },

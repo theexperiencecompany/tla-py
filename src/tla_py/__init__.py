@@ -3,12 +3,14 @@
 from tla_py.compiler import compile
 from tla_py.properties import (
     Before,
+    action,
     always,
     always_eventually,
     constraint,
     eventually,
     eventually_always,
     fair,
+    invariant,
     leads_to,
     strong_fair,
 )
@@ -39,6 +41,7 @@ __all__ = [
     "TlaParseError",
     "TraceStep",
     "Violation",
+    "action",
     "always",
     "always_eventually",
     "bind",
@@ -52,6 +55,7 @@ __all__ = [
     "expected",
     "fair",
     "format_value",
+    "invariant",
     "leads_to",
     "max_calls",
     "opaque",

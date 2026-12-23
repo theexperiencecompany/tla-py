@@ -82,8 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--engine",
         choices=("tlc", "python"),
-        default="tlc",
-        help="tlc: translate to TLA+ and check with TLC (default); python: run the Python directly",
+        help="tlc: check with TLC, and stop if it can't check this model; python: run the Python directly; "
+        "by default TLC checks what it can and the Python is run directly for the rest",
     )
     parser.add_argument(
         "--no-cross-check", action="store_true", help="with --engine tlc, skip checking TLC's verdict against Python"

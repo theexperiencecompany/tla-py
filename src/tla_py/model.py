@@ -2,6 +2,7 @@
 
 import ast
 import copy
+import functools
 import importlib.util
 import inspect
 import itertools
@@ -14,12 +15,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tla_py.callables import NotAFunctionError, Target, resolve
+from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
 from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.outside import Outside, caches_of
 from tla_py.properties import DeclarationError, Declarations, read_declarations
-from tla_py.realcode import environment_of
+from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE, METHOD_ATTRIBUTE, environment_of
 from tla_py.toplevel import live_definitions
 from tla_py.writes import state_writes
 
@@ -97,6 +99,10 @@ class Model:
     raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
     declarations: Declarations = field(default_factory=Declarations)
+    # Empties the functools caches the code under check fills: a cached value must not outlive the path that made it.
+    clear_caches: tuple[Callable[[], None], ...] = ()
+    # The project's values the search doesn't track, which a check must leave as they were.
+    untouched: Outside = field(default_factory=Outside)
 
     @property
     def is_async(self) -> bool:
@@ -105,6 +111,8 @@ class Model:
 
     def restore(self, state: State) -> None:
         """Bind the module's globals to a fresh copy of the state."""
+        for clear in self.clear_caches:
+            clear()
         for name, value in copy.deepcopy(state).items():
             setattr(self.module, name, value)
 
@@ -142,7 +150,14 @@ def load_model(path: Path) -> Model:
         declarations = read_declarations(module, function_nodes, writes)
     except DeclarationError as error:
         raise ModelError(str(error)) from error
-    exported = getattr(module, "__all__", None) or [name for name in function_nodes if not name.startswith("_")]
+    methods = {
+        name: value
+        for name in _assigned_names(statements)
+        if isinstance(value := getattr(module, name, None), types.MethodType) or hasattr(value, METHOD_ATTRIBUTE)
+    }
+    exported = getattr(module, "__all__", None) or [
+        name for name in (*function_nodes, *methods) if not name.startswith("_")
+    ]
     actions: list[Action] = []
     properties: list[Property] = []
     skipped: list[tuple[str, str]] = []
@@ -153,13 +168,19 @@ def load_model(path: Path) -> Model:
         if name in declarations.names:
             continue
         try:
-            target = resolve(name, getattr(module, name), module)
+            if name in methods:
+                target = _method_target(name, methods[name], module, state_names)
+            else:
+                target = resolve(name, getattr(module, name), module)
         except NotAFunctionError as error:
             not_functions.append((name, str(error)))
             continue
         targets[name] = target
         parameters = inspect.signature(target.call).parameters
-        if not parameters and not writes.get(name) and not target.is_async:
+        is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
+        if is_rule is None:
+            continue
+        if is_rule:
             properties.append(Property(name, target.call))
             if target.note:
                 notes[name] = (target.note,)
@@ -210,7 +231,48 @@ def load_model(path: Path) -> Model:
         raise_lines=raise_lines,
         writes=writes,
         declarations=declarations,
+        clear_caches=tuple(caches_of(module)),
     )
+
+
+def _is_rule(name: str, target: Target, declarations: Declarations, *, is_method: bool, writes: bool) -> bool | None:
+    """True for an invariant or check, False for an action, None for a helper that is neither.
+
+    @tla.invariant and @tla.action decide. A file that marks one of a kind leaves the unmarked functions of
+    that shape alone; in a file that marks none, a function's shape decides.
+    """
+    if name in declarations.invariants or name in declarations.actions:
+        return name in declarations.invariants
+    returns_bool = target.definition.__annotations__.get("return") in (bool, "bool")
+    has_rule_shape = not inspect.signature(target.call).parameters and not writes and not target.is_async
+    if is_method:
+        has_rule_shape = has_rule_shape and returns_bool
+    marked = declarations.invariants if has_rule_shape else declarations.actions
+    return None if marked else has_rule_shape
+
+
+def _method_target(name: str, value: object, module: types.ModuleType, state_names: tuple[str, ...]) -> Target:
+    """A method of an object the module holds, exported by name: buy = service.buy.
+
+    Every state holds its own copy of the object, so the call looks the method up on the one bound now.
+    """
+    method = getattr(value, METHOD_ATTRIBUTE, value)
+    owner = next((held for held in state_names if getattr(module, held) is method.__self__), None)
+    if owner is None:
+        raise NotAFunctionError(
+            f"{name} is a method of an object no variable of the module holds, so tla-py can't track what it "
+            "changes; bind the object to a name first"
+        )
+
+    @functools.wraps(method)
+    def call(*arguments: object, **keywords: object) -> object:
+        return getattr(getattr(module, owner), method.__name__)(*arguments, **keywords)
+
+    call.__signature__ = inspect.signature(method)  # type: ignore[attr-defined]
+    for attribute in (MAX_CALLS_ATTRIBUTE, EXPECTED_ATTRIBUTE):
+        if hasattr(value, attribute):
+            setattr(call, attribute, getattr(value, attribute))
+    return Target(call, method.__func__, "", runs_definition_only=False, kind=CallKind.METHOD)
 
 
 def _import(path: Path) -> types.ModuleType:
@@ -221,6 +283,9 @@ def _import(path: Path) -> types.ModuleType:
             sys.path.insert(0, str(package_root))
         dotted = ".".join(path.relative_to(package_root).with_suffix("").parts)
         return importlib.import_module(dotted)
+    # As python model.py does: the files next to the model can be imported.
+    if str(path.parent) not in sys.path:
+        sys.path.insert(0, str(path.parent))
     name = f"tla_py_model_{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:

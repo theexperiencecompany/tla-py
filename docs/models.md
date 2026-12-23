@@ -51,6 +51,44 @@ If you give a variable a type but no value, tla-py starts once from each value o
 holder: Literal["alice", "bob"] | None   # starts as "alice", "bob" and None
 ```
 
+### State in objects and other files
+
+State can live in an object, and an object's method can be an action:
+
+```python
+# tickets.py
+import asyncio
+
+
+class TicketService:
+    def __init__(self) -> None:
+        self.tickets = 1
+        self.sold = 0
+
+    async def buy(self) -> None:
+        if self.tickets > 0:
+            await asyncio.sleep(0)
+            self.tickets -= 1
+            self.sold += 1
+
+
+service = TicketService()
+buy = service.buy                  # the action
+
+
+def never_oversold() -> bool:      # the rule
+    return service.sold <= 1
+```
+
+```text
+$ tla-py tickets.py
+…
+State 5: <buy() resumes [task 2]>
+  service = TicketService(tickets=-1, sold=2)
+```
+
+State can also live in another file of your project. When your model's calls change a global or an object there, tla-py tracks it and prints what it found, such as `tla-py tracks app.counter as state`. Installed libraries are left out; declare theirs with [`tla.state(...)`](async-and-real-code.md#what-you-can-tell-tla-py).
+
 ## Actions: functions that change the state
 
 tla-py calls every public function that changes the state, with every value its arguments can take, in every order. These functions are the actions.
@@ -69,6 +107,25 @@ A rule that returns something other than `True` or `False` is a check: it only h
     Your code says *how* things change. It never says what *correct* means. Write the rule as one plain sentence first ("the balance never goes negative"), then as code.
 
 For rules about the future, such as "every job eventually finishes", see [Properties](properties.md).
+
+### Saying which is which
+
+tla-py goes by a function's shape, and most files need nothing more. When a helper looks like a rule, mark the real ones:
+
+```python
+import tla_py as tla
+
+
+def sold_out() -> bool:            # a helper: not checked, because the file marks its rules
+    return tickets == 0
+
+
+@tla.invariant
+def never_oversold() -> bool:
+    return sold <= 1
+```
+
+A file that marks one function `@tla.invariant` has only the invariants it marks. `@tla.action` does the same for actions.
 
 ## Which values tla-py tries
 

@@ -29,6 +29,8 @@ from tla_py.fingerprint import UnsupportedValueError, fingerprint
 ENVIRONMENT_ATTRIBUTE = "__tla_environment__"
 MAX_CALLS_ATTRIBUTE = "__tla_max_calls__"
 EXPECTED_ATTRIBUTE = "__tla_expected__"
+# On the function max_calls or expected returns for a bound method: the method.
+METHOD_ATTRIBUTE = "__tla_method__"
 # How long, on the stand-ins' virtual clock, one call may take; a stand-in still waiting then is stuck.
 ENVIRONMENT_CALL_TIMEOUT_SECONDS = 10.0
 SHOWN_RESULT_LENGTH = 40
@@ -580,10 +582,24 @@ def max_calls(count: int) -> Callable[[Function], Function]:
         raise ValueError("max_calls needs a positive count")
 
     def mark(function: Function) -> Function:
+        function = _markable(function)  # type: ignore[assignment]
         setattr(function, MAX_CALLS_ATTRIBUTE, count)
         return function
 
     return mark
+
+
+def _markable(function: Callable[..., object]) -> Callable[..., object]:
+    """The function itself, or for a bound method, which holds no attributes, a function that calls it."""
+    if not isinstance(function, types.MethodType):
+        return function
+
+    @functools.wraps(function)
+    def call(*arguments: object, **keywords: object) -> object:
+        return function(*arguments, **keywords)
+
+    setattr(call, METHOD_ATTRIBUTE, function)
+    return call
 
 
 def expected(*errors: type[BaseException]) -> Callable[[Function], Function]:
@@ -592,6 +608,7 @@ def expected(*errors: type[BaseException]) -> Callable[[Function], Function]:
         raise ValueError("expected takes exception classes, such as expected(ValueError, KeyError)")
 
     def mark(function: Function) -> Function:
+        function = _markable(function)  # type: ignore[assignment]
         setattr(function, EXPECTED_ATTRIBUTE, (*getattr(function, EXPECTED_ATTRIBUTE, ()), *errors))
         return function
 

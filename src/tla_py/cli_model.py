@@ -11,15 +11,18 @@ from pathlib import Path
 from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
+from tla_py.display import show
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.model import Model, load_model
+from tla_py.outside import UntrackedStateError
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.release_cache import ReleaseError
 from tla_py.replay import ScheduleError, replay
 from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.tlc_options import TlcOption, TlcOptionError, for_python_model
+from tla_py.tracking import track
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result
 
@@ -45,6 +48,7 @@ UNCHECKABLE = (
     EnvironmentDeclarationError,
     UnsupportedValueError,
     ThreadStartError,
+    UntrackedStateError,
 )
 
 
@@ -70,7 +74,9 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     except TlcOptionError as error:
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
-    model = load_model(path)
+    model, tracked = track(load_model(path))
+    for name in tracked:
+        print(f"tla-py tracks {name} as state: this model's calls change it")
     for name, reason in model.skipped:
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:
@@ -107,23 +113,25 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         return EXIT_COMMAND_LINE
     if options.replay is not None:
         return _replay(model, options, real_code, started)
-    engine = options.engine
+    engine = options.engine or "tlc"
     if engine == "tlc" and options.crashes:
         print("Crash mode runs the Python directly: TLC's translation can't tell one exception from another.")
         engine = "python"
     if engine == "tlc" and uses_real_code_features(model):
-        print(
-            "This model declares an environment or max_calls, which TLC's translation doesn't cover: "
-            "checking it by running the Python directly."
-        )
+        why = "keeps state in other files" if tracked else "declares an environment or max_calls"
+        print(f"This model {why}, which TLC's translation doesn't cover: checking it by running the Python directly.")
         engine = "python"
     if engine == "python" and tlc_options:
         print("tla-py: TLC's options apply only when TLC checks the model; this one runs on the Python engine")
         return EXIT_COMMAND_LINE
-    if engine == "python":
+
+    def run_the_python() -> int:
         result = _check_directly(model, {**settings, **real_code})
         _report(model, result, time.monotonic() - started)
         return EXIT_CODES[result.outcome]
+
+    if engine == "python":
+        return run_the_python()
     try:
         # A simulation counts no distinct states, so TLC can't stop it at --max-states; -depth bounds it instead.
         spec = translate(
@@ -139,6 +147,9 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         )
     except (TranslationError, TranslationGapError) as error:
         print(f"tla-py can't check {path.name} with TLC: {error}")
+        if options.engine is None and not tlc_options:
+            print("Checking it by running the Python directly instead.")
+            return run_the_python()
         print("Run it with --engine python to check it by running the Python directly.")
         return EXIT_UNTRANSLATABLE
     except (TlcError, ReleaseError) as error:
@@ -182,7 +193,9 @@ def _check_directly(model: Model, settings: dict[str, object]) -> Result:
     # Discarded replays leave coroutines the code made to await later; the collector would warn about each.
     warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
     try:
-        return check(model, **settings)
+        result = check(model, **settings)
+        model.untouched.verify()
+        return result
     except UNCHECKABLE as error:
         print(f"tla-py can't check {model.path.name}: {error}")
         raise _Stop(EXIT_UNTRANSLATABLE) from error
@@ -234,10 +247,10 @@ def _report(model: Model, result: Result, seconds: float, *, is_simulation: bool
         for index, step in enumerate(result.trace, start=1):
             print(f"State {index}: <{step.label.strip('<>') if step.label == INITIAL_LABEL else step.label}>")
             for name in model.shown_names if step.state else ():
-                print(f"  {name} = {step.state[name]!r}")
+                print(f"  {name} = {show(step.state[name])}")
             for name, value in step.state.items():
                 if name not in model.state_names:
-                    print(f"  {name} = {value!r}")
+                    print(f"  {name} = {show(value)}")
             print("  (raised)" if not step.state else "")
         if result.lasso is not None and result.lasso.back_to is None:
             print(f"State {len(result.trace) + 1}: Stuttering")

@@ -136,10 +136,10 @@ def claim_is_never_stranded() -> bool:
     return in_flight > 0 or not claimed or "t1" in app.jobs
 ```
 
-Your code must be importable from the model, as it is for your tests: installed in the environment, or on `PYTHONPATH`.
+Your code must be importable from the model: next to it, installed in the environment, or on `PYTHONPATH`.
 
 ```text
-$ PYTHONPATH=. tla-py model.py
+$ tla-py model.py
 …
 State 2: <deliver() [task 1]: waits on redis SET dispatch:c1:t1 1 NX EX 600>
   in_flight = 1

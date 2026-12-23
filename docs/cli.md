@@ -34,7 +34,7 @@ With more than one file, tla-py prints `Checking <file>` before each one (`Check
 | `--every-order` | Let a framework's own tasks run in any order too, not only in asyncio's first-in, first-out order (a much larger search) |
 | `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
 | `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |
-| `--engine tlc\|python` | `tlc` translates to TLA+ and checks with TLC (default); `python` runs the Python directly |
+| `--engine tlc\|python` | By default TLC checks a translation to TLA+, and a model TLC can't check is checked by running the Python directly; the run says which. `tlc` stops with exit code 3 instead; `python` always runs the Python directly |
 | `--no-cross-check` | With `--engine tlc`, skip checking TLC's verdict against Python |
 | `--emit-tla DIR` | Write the TLA+ module, its config and TLC's output to DIR |
 | `--frame` | Print the outline of the model's TLA+ before the check (see below) |

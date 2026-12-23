@@ -32,6 +32,7 @@ class CallKind(StrEnum):
     WRAPPER = "wrapper"
     HOLDER = "holder"
     PARTIAL = "partial"
+    METHOD = "method"
 
 
 @dataclass(frozen=True)

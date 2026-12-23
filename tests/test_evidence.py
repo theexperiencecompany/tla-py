@@ -310,3 +310,20 @@ def test_an_odd_value_type_or_function_costs_only_itself(tmp_path: Path):
     assert {action.name for action in model.actions} == {"fine"}
     assert dict(model.untracked) == {"schema": "copying it raised RuntimeError: not this one"}
     assert dict(model.skipped).keys() == {"takes_odd", "pings"}
+
+
+def test_a_class_built_on_type_is_looked_at_like_any_other(tmp_path: Path):
+    source = "class Meta(type):\n    pass\n\nclass Reply(metaclass=Meta):\n    def __init__(self) -> None:\n"
+    source += "        self.status = 200\n\ndef read(reply):\n    return reply.status\n"
+    assert types_tried(tried(tmp_path, source), "read") == [{"Reply"}]
+
+
+def test_a_package_s_own_file_is_the_package(tmp_path: Path):
+    package = tmp_path / "shop"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from shop.till import VAT\n\ndef price(net: bool) -> int:\n    return net + VAT\n"
+    )
+    (package / "till.py").write_text("VAT = 1\n")
+    model = load_model(package / "__init__.py")
+    assert (model.module.__name__, [action.name for action in model.actions]) == ("shop", ["price"])

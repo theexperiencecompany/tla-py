@@ -353,7 +353,8 @@ def _import(path: Path) -> types.ModuleType:
         # Inside a package: import it by its dotted name so relative imports resolve.
         if str(package_root) not in sys.path:
             sys.path.insert(0, str(package_root))
-        dotted = ".".join(path.relative_to(package_root).with_suffix("").parts)
+        place = path.parent if path.name == "__init__.py" else path.with_suffix("")
+        dotted = ".".join(place.relative_to(package_root).parts)
         return importlib.import_module(dotted)
     # As python model.py does: the files next to the model can be imported.
     if str(path.parent) not in sys.path:

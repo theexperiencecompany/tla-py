@@ -12,6 +12,7 @@ import ast
 import asyncio
 import collections
 import contextlib
+import copy
 import fcntl
 import hashlib
 import importlib.metadata
@@ -30,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tla_py.classes import class_models
+from tla_py.fingerprint import fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import Action, Model, load_model
 from tla_py.raising import is_raised_by_statement
@@ -37,6 +39,8 @@ from tla_py.trials import GuessRefusedError
 
 CALLS = 24
 STATES = 4
+# How many states are called from in all, each found by an earlier call.
+REACHED = 16
 LOAD_SECONDS = 40.0
 CALL_SECONDS = 0.5
 SOURCES = ("how the code uses it", "the checks and hints of the code it reaches", "its default", "its documentation")
@@ -118,20 +122,52 @@ def spread(items: Sequence[object], count: int) -> list[object]:
 
 
 def call_all(model: Model, lines: Lines, score: Score) -> None:
-    for action in model.actions:
-        score.counts["called"] += 1
-        # The weakest thing said about any of its parameters is what the call goes by.
-        said = " ".join(model.notes.get(action.name, ()))
-        source = next((source for source in SOURCES if f"going by {source}" in said), "its hints")
-        for state in spread(model.initial_states, STATES):
-            for arguments in spread(action.argument_lists, CALLS // STATES if len(model.initial_states) > 1 else CALLS):
+    """Call every action from the first states and from the ones those calls lead to, as a check does."""
+    states = list(spread(model.initial_states, STATES))
+    known = {_key(state) for state in states}
+    done = 0
+    # The weakest thing said about any of its parameters is what an action's calls go by.
+    sources = {
+        action.name: next(
+            (source for source in SOURCES if f"going by {source}" in " ".join(model.notes.get(action.name, ()))),
+            "its hints",
+        )
+        for action in model.actions
+    }
+    refused: set[str] = set()
+    score.counts["called"] += len(model.actions)
+    while done < len(states):
+        state = states[done]
+        for action in model.actions:
+            if action.name in refused:
+                continue
+            # The first states get most of the calls: later ones are there for what depends on them.
+            for arguments in spread(action.argument_lists, CALLS // STATES if done else CALLS):
                 ending = _call(model, state, action, arguments, lines)  # type: ignore[arg-type]
                 score.counts[f"calls {ending}"] += 1
-                score.counts[f"  {ending}, going by {source}"] += 1
-                if ending in ("returned", "raised"):
-                    lines.keep()
-                elif ending == "refused":
+                score.counts[f"  {ending}, going by {sources[action.name]}"] += 1
+                if ending == "refused":
+                    refused.add(action.name)
                     break
+                if ending == "crashed":
+                    continue
+                lines.keep()
+                if len(states) < REACHED:
+                    with contextlib.suppress(Exception):
+                        after = copy.deepcopy(model.snapshot())
+                        key = _key(after)
+                        if key is not None and key not in known:
+                            known.add(key)
+                            states.append(after)
+        done += 1
+
+
+def _key(state: object) -> object:
+    """The state's key, or None for one tla-py can't tell from others."""
+    try:
+        return fingerprint(state)
+    except Exception:  # noqa: BLE001 - a stranger's __getattr__ may raise anything
+        return None
 
 
 def _call(

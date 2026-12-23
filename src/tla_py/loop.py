@@ -16,6 +16,7 @@ import types
 from collections.abc import Callable, Iterator
 
 from tla_py.determinism import clock, streams
+from tla_py.guard import time_limit
 from tla_py.realcode import EnvironmentDeclarationError
 
 # A callback that keeps scheduling callbacks would hang a step; real code settles in far fewer.
@@ -94,8 +95,13 @@ class CheckedLoop(asyncio.BaseEventLoop):
         """Run one ready handle now, then every callback it scheduled that is not a task's step."""
         self._ready.remove(handle)  # type: ignore[attr-defined]
         with self.running():
-            with streams.of(self.stream_name(task_of(handle))):
-                handle._run()  # type: ignore[attr-defined]
+            with streams.of(self.stream_name(task_of(handle))), time_limit():
+                try:
+                    handle._run()  # type: ignore[attr-defined]
+                except SystemExit:
+                    # asyncio stores it on the task, which the engine reads, and raises it to stop the program too.
+                    if task_of(handle) is None:
+                        raise
             self.run_callbacks()
 
     def fire(self, timer: asyncio.TimerHandle) -> None:

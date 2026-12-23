@@ -52,7 +52,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("files", nargs="+", help="Python models (.py) and TLA+ specs (Spec, Spec.tla or Spec.cfg)")
     parser.add_argument("--strict-throws", action="store_true", help="fail on errors the model raises itself too")
     parser.add_argument("--check-deadlock", action="store_true", help="fail on a state where no action changes state")
-    parser.add_argument("--max-states", type=int, default=1_000_000, help="stop after this many distinct states")
+    parser.add_argument(
+        "--max-states", type=int, help="stop after this many distinct states (default 1,000,000; 20,000 for a class)"
+    )
+    parser.add_argument("--class", dest="only_class", metavar="NAME", help="check only this class of the file")
     parser.add_argument("--max-tasks", type=int, default=2, help="async calls in flight at once (default 2)")
     parser.add_argument(
         "--max-faults", type=int, default=1, help="injected I/O failures per behaviour (default 1; 0 turns faults off)"

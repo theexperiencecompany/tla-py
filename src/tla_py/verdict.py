@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from tla_py.guard import CALL_ERRORS
 from tla_py.model import Model, State
 from tla_py.realcode import ENVIRONMENT_ATTRIBUTE
 
@@ -78,7 +79,7 @@ def evaluate_properties(
         prepare()
         try:
             result = prop.function()
-        except Exception as error:
+        except CALL_ERRORS as error:
             if is_strict_throws or not is_user_throw(error, model):
                 return Outcome.EXCEPTION, f"Check {prop.name} raised {describe_error(error, model)}"
             continue
@@ -93,7 +94,7 @@ def evaluate_properties(
         prepare()
         try:
             predicate.function()
-        except Exception as error:
+        except CALL_ERRORS as error:
             if is_strict_throws or not is_user_throw(error, model):
                 return Outcome.EXCEPTION, f"Check {predicate.name} raised {describe_error(error, model)}"
     return None
@@ -109,6 +110,8 @@ def is_user_throw(error: BaseException, model: Model) -> bool:
     A model that declares an environment checks real application code, so there a raise statement in
     any file counts, and so does a fault tla-py injected at an I/O call.
     """
+    if isinstance(error, SystemExit):
+        return True
     frame = _innermost_frame(error)
     if frame.filename == str(model.path):
         return frame.lineno in model.raise_lines

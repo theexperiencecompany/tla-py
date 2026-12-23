@@ -102,6 +102,8 @@ class Model:
     declarations: Declarations = field(default_factory=Declarations)
     # Functions with an invariant's signature that aren't checked as one, and why; nothing in the file marks them.
     unmarked_rules: tuple[tuple[str, str], ...] = ()
+    # The class this model is one object of; empty for a file's functions.
+    checked_class: str = ""
     # The project's values the search doesn't track, which a check must leave as they were, and its caches.
     untouched: Outside = field(default_factory=Outside)
 
@@ -204,7 +206,7 @@ def load_model(path: Path) -> Model:
             continue
         found: list[str] = [target.note] if target.note else []
         try:
-            domains = _parameter_domains(target, parameters, found)
+            domains = parameter_domains(target.definition, parameters, found)
         except UnlistableTypeError as error:
             skipped.append((name, str(error)))
             continue
@@ -437,11 +439,11 @@ def _object_mutators(statements: list[ast.stmt]) -> frozenset[str]:
     return find_effects({}, methods, (), ()).methods
 
 
-def _parameter_domains(
-    target: Target, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
+def parameter_domains(
+    definition: object, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
 ) -> list[tuple[object, ...]]:
     """List each parameter's values; *args and **kwargs get tuples and dicts of their annotated type."""
-    hints = type_hints(target.definition)
+    hints = type_hints(definition)
     domains: list[tuple[object, ...]] = []
     for name, parameter in parameters.items():
         has_default = parameter.default is not inspect.Parameter.empty

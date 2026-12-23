@@ -18,11 +18,25 @@ def run_model(tmp_path: Path, source: str, *options: str) -> int:
 
 
 @pytest.mark.parametrize("engine", ["tlc", "python"])
-def test_class_only_model_is_not_a_success(tmp_path, capsys, engine):
-    source = "class Counter:\n    def increment(self):\n        self.count += 1\n"
-    assert run_model(tmp_path, source, "--engine", engine) == 3
+def test_a_file_with_nothing_to_check_is_not_a_success(tmp_path, capsys, engine):
+    assert run_model(tmp_path, "count = 0\n", "--engine", engine) == 3
     output = capsys.readouterr().out
     assert "no actions or rules" in output
+    assert "No error has been found" not in output
+
+
+@pytest.mark.parametrize(
+    ("engine", "code", "message"),
+    [
+        ("tlc", 3, "tla-py checks classes by running the Python directly"),
+        ("python", 12, "AttributeError: 'Counter' object has no attribute 'count'"),
+    ],
+)
+def test_class_only_model_is_not_a_success(tmp_path, capsys, engine, code, message):
+    source = "class Counter:\n    def increment(self):\n        self.count += 1\n"
+    assert run_model(tmp_path, source, "--engine", engine) == code
+    output = capsys.readouterr().out
+    assert message in output
     assert "No error has been found" not in output
 
 

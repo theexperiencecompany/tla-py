@@ -1,5 +1,6 @@
 """Framework async code: every task it creates is scheduled, every wakeup is a choice, and replays stay exact."""
 
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -174,7 +175,11 @@ def test_crash_mode_from_the_command_line():
     found = subprocess.run([TLA_PY, path, "--crashes"], capture_output=True, text=True, check=False)
     assert found.returncode == 12, found.stdout + found.stderr
     assert "Error: Crash: RuntimeError: closed twice" in found.stdout
-    assert "Replay it: tla-py crash_close_twice.py --replay" in found.stdout
+    printed = next(
+        line for line in found.stdout.splitlines() if line.startswith("Replay it: tla-py crash_close_twice.py ")
+    )
+    again = subprocess.run([TLA_PY, path, *shlex.split(printed)[4:]], capture_output=True, text=True, check=False)
+    assert again.returncode == 12, again.stdout + again.stderr
     expected = subprocess.run(
         [TLA_PY, path, "--crashes", "--expect", "RuntimeError"], capture_output=True, text=True, check=False
     )

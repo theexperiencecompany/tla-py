@@ -12,10 +12,12 @@ import copy
 import dataclasses
 import datetime
 import enum
+import inspect
 import itertools
 import math
 import pathlib
 import re
+import sys
 import types
 import typing
 import uuid
@@ -24,7 +26,8 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
-from tla_py.hints import type_hints
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
+from tla_py.hints import UnresolvedHint, type_hints
 from tla_py.patterns import examples
 
 NUMBERS = tuple(range(-3, 4))
@@ -156,14 +159,23 @@ class _Field:
     has_default: bool
 
 
-def list_values(hint: object, notes: list[str] | None = None) -> list[object]:
+@dataclass(frozen=True)
+class Making:
+    """What to do right before and after each object of one class is made, but not each part it is made of."""
+
+    before: Callable[[], None]
+    after: Callable[[object], None]
+
+
+def list_values(hint: object, notes: list[str] | None = None, making: Making | None = None) -> list[object]:
     """Return every value tla-py tries for a type hint; notes collects how a value list was narrowed."""
-    return _Lister(notes if notes is not None else []).values(hint, Constraints(), ())
+    return _Lister(notes if notes is not None else [], making).values(hint, Constraints(), ())
 
 
 class _Lister:
-    def __init__(self, notes: list[str]) -> None:
+    def __init__(self, notes: list[str], making: Making | None = None) -> None:
         self.notes = notes
+        self.making = making
 
     def values(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
         if get_origin(hint) is Annotated:
@@ -285,7 +297,11 @@ class _Lister:
                 self.notes.append(f"{_name(hint)}.{field.name} takes only its default: {error}")
                 domain = []
             domains.append([*domain, OMITTED] if field.has_default else domain)
+        combinations: Iterable[tuple[object, ...]] = itertools.product(*domains)
         count = math.prod(len(domain) for domain in domains)
+        if count > MAX_VALUES and any(field.has_default for field in fields):
+            count, combinations = _one_default_at_a_time(fields, domains)
+            self.notes.append(f"{_name(hint)}'s defaults are varied one at a time: together they have too many values")
         if count > MAX_VALUES:
             widest = max(range(len(fields)), key=lambda index: len(domains[index]))
             raise UnlistableTypeError(
@@ -293,20 +309,50 @@ class _Lister:
                 f"its widest field is {fields[widest].name} with {len(domains[widest]):,} values"
             )
         built: list[object] = []
-        rejected: Exception | None = None
-        for combination in itertools.product(*domains):
+        rejected: BaseException | None = None
+        for combination in combinations:
             arguments = {
                 field.name: value for field, value in zip(fields, combination, strict=True) if value is not OMITTED
             }
+            is_watched = self.making is not None and len(expanding) == 1
+            if is_watched:
+                self.making.before()  # type: ignore[union-attr]
             try:
-                # A validator may change an argument in place; the next combination must see the original.
-                built.append(build(copy.deepcopy(arguments)))
-            except (ValueError, TypeError) as error:
+                with guarded({}), time_limit():
+                    # A validator may change an argument in place; the next combination must see the original.
+                    made = build(copy.deepcopy(arguments))
+            except RefusedCallError as error:
+                raise UnlistableTypeError(f"{_name(hint)}, whose constructor tla-py stopped: {error}") from error
+            except CALL_ERRORS as error:
                 # The class's own validation rejects this combination, so no caller can pass it.
                 rejected = error
+                continue
+            built.append(made)
+            if is_watched:
+                self.making.after(made)  # type: ignore[union-attr]
         if not built:
-            raise UnlistableTypeError(f"{_name(hint)}, which rejects every combination tla-py tried: {rejected}")
+            raise UnlistableTypeError(
+                f"{_name(hint)}, which rejects every combination tla-py tried: {type(rejected).__name__}: {rejected}"
+            )
         return _dedupe(built) if any(field.has_default for field in fields) else built
+
+
+def _one_default_at_a_time(
+    fields: list[_Field], domains: list[list[object]]
+) -> tuple[int, Iterator[tuple[object, ...]]]:
+    """Every combination of the required fields, each with at most one other field away from its default."""
+    required = [[OMITTED] if field.has_default else domain for field, domain in zip(fields, domains, strict=True)]
+    varied = [index for index, field in enumerate(fields) if field.has_default]
+    count = math.prod(map(len, required)) * (1 + sum(len(domains[index]) - 1 for index in varied))
+
+    def combinations() -> Iterator[tuple[object, ...]]:
+        for base in itertools.product(*required):
+            yield base
+            for index in varied:
+                for value in domains[index][:-1]:
+                    yield (*base[:index], value, *base[index + 1 :])
+
+    return count, combinations()
 
 
 def _scalar(hint: object) -> list[object] | None:
@@ -404,7 +450,43 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
         defaults = getattr(hint, "_field_defaults", {})
         fields = [_Field(name, hints[name], Constraints(), name in defaults) for name in hint._fields]
         return fields, lambda arguments: hint(**arguments)
-    return None
+    return _constructor_fields(hint)
+
+
+def _constructor_fields(cls: type) -> tuple[list[_Field], Callable[[dict[str, object]], object]] | None:
+    """A class written in Python, read as a record of its constructor's parameters; None for any other class."""
+    if (
+        cls.__module__.partition(".")[0] in sys.stdlib_module_names
+        or issubclass(cls, BaseException)
+        or inspect.isabstract(cls)
+        or getattr(cls, "_is_protocol", False)
+    ):
+        return None
+    constructors = [made for made in (cls.__init__, cls.__new__) if made not in (object.__init__, object.__new__)]
+    if not all(isinstance(made, types.FunctionType) for made in constructors):
+        return None
+
+    if not constructors:
+        return [], lambda _: cls()
+    if len(constructors) > 1:
+        return None
+    constructor = constructors[0]
+    hints = type_hints(inspect.unwrap(constructor))
+    _, *parameters = inspect.signature(constructor).parameters.values()
+    fields = [
+        _Field(
+            parameter.name,
+            hints.get(parameter.name, UnresolvedHint("a parameter with no type hint")),
+            Constraints(),
+            parameter.default is not inspect.Parameter.empty,
+        )
+        for parameter in parameters
+        if parameter.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    ]
+    if any(parameter.kind is inspect.Parameter.POSITIONAL_ONLY for parameter in parameters):
+        return None
+
+    return fields, lambda arguments: cls(**arguments)
 
 
 def _pydantic_fields(model: type) -> tuple[list[_Field], Callable[[dict[str, object]], object]]:

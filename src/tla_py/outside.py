@@ -224,6 +224,18 @@ def forgetting_imports() -> Iterator[None]:
         sys.path[:] = path
 
 
+@contextlib.contextmanager
+def tracking_only_here(module: types.ModuleType, outside: Outside) -> Iterator[None]:
+    """Undo what track() declared and what a stopped check left behind: the file's next model starts afresh."""
+    declared = environment_of(module)
+    try:
+        yield
+    finally:
+        outside.restore()
+        if declared is None and environment_of(module) is not None:
+            delattr(module, ENVIRONMENT_ATTRIBUTE)
+
+
 def project_modules(module: types.ModuleType) -> list[types.ModuleType]:
     """The modules the model imports, directly or through one another, that are the project's own files."""
     found: dict[str, types.ModuleType] = {}

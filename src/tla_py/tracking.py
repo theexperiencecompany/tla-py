@@ -106,7 +106,7 @@ def _attempt(model: Model, call: object) -> None:
     model.restore(model.initial_states[0])
     try:
         call()  # type: ignore[operator]
-    except (KeyboardInterrupt, SystemExit):
+    except KeyboardInterrupt:
         raise
     except BaseException:  # noqa: BLE001 - tla-py's own refusals are BaseExceptions, and the check repeats them
         return

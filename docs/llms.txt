@@ -91,7 +91,7 @@ Prove every check can fail before trusting a pass: break the code once (drop a g
 `tla-py FILE...`. Each file is a Python model (`.py`) or a TLA+ spec (`Spec.tla`, with `Spec.cfg`). Main options:
 
 - **Search:** `--max-states N`, `--max-tasks N`, `--max-faults N` (default 1; 0 turns faults off), `--max-clock-steps N`, `--check-deadlock`, `--strict-throws`, `--crashes` (with `--expect EXCEPTION`).
-- **Engine:** `--engine tlc|python` (python runs the model directly, without TLC). `--no-cross-check`.
+- **Engine:** `--engine tlc|manyan|python` (manyan checks the same TLA+ with Manyan, no Java: `pip install "tla-python[manyan]"`; python runs the model directly, without TLC). `--no-cross-check`.
 - **Output:** `--emit-tla DIR` writes the TLA+ module, its config and TLC's output. `--frame` prints the model's TLA+ outline. `--explain` prints, as JSON, which functions can be checked and why not.
 - **Other:** `--replay SCHEDULE`; TLC's own options pass through. `tla-py tlapm Module.tla` runs the TLA+ proof system.
 
@@ -103,8 +103,8 @@ Exit codes:
 | 1 | bad command line, or a TLC option that doesn't apply to a Python model |
 | 2 | search incomplete (`--max-states` reached) |
 | 3 | Python tla-py can't translate |
-| 4 | TLC and Python disagree (a tla-py bug; please report it) |
-| 5 | no Java |
+| 4 | the checker (TLC or Manyan) and Python disagree (a tla-py bug; please report it) |
+| 5 | the checker couldn't run (no Java for TLC, or Manyan isn't installed or didn't start) |
 | 11 | deadlock |
 | 12 | invariant, check or `@tla.always` rule violated, or an exception (a crash, with `--crashes`) |
 | 13 | a property about the future (`@tla.eventually`, `leads_to`, ...) violated |

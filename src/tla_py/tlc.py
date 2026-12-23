@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tla_py import tlc_cache
+from tla_py import manyan_run, tlc_cache
 from tla_py.fingerprint import fingerprint
 from tla_py.liveness import Tracker
 from tla_py.loop import CheckedLoop
@@ -62,8 +62,10 @@ def run_tlc(
     workdir: Path | None = None,
     max_tasks: int = 2,
     settings: ModelTlcSettings = DEFAULT_TLC_SETTINGS,
+    checker: str = "tlc",
 ) -> TlcRun:
-    """Write the spec next to the runtime modules it extends, run TLC on it and parse the result.
+    """Write the spec next to the runtime modules it extends, run TLC (or, with checker "manyan", Manyan) on it
+    and parse the result.
 
     A search TLC already ran on the same files with the same options is read from tlc_cache instead.
     """
@@ -77,6 +79,26 @@ def run_tlc(
     if spec.has_liveness:
         # Temporal properties are checked once, on the whole state graph, as the Python search checks them.
         settings = dataclasses.replace(settings, arguments=(*settings.arguments, "-lncheck", "final"))
+    run = _run_manyan if checker == "manyan" else _run_java
+    output, dumped, phases, fresh_key = run(files, directory, settings)
+    result = _parse(
+        model,
+        output,
+        is_strict_throws=is_strict_throws,
+        max_tasks=max_tasks,
+        is_simulation=settings.is_simulation,
+        decoder=spec.decoder,
+    )
+    if result.outcome is Outcome.PASSED and dumped:
+        result.states = _reached(model, dumped, spec.decoder)
+    if fresh_key:
+        tlc_cache.store(fresh_key, output, dumped)
+    return TlcRun(result, output, phases)
+
+
+def _run_java(
+    files: dict[str, str], directory: Path, settings: ModelTlcSettings
+) -> tuple[str, str, dict[str, float], str | None]:
     run_key = None
     try:
         java = find_java()
@@ -94,19 +116,34 @@ def run_tlc(
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
-    result = _parse(
-        model,
-        output,
-        is_strict_throws=is_strict_throws,
-        max_tasks=max_tasks,
-        is_simulation=settings.is_simulation,
-        decoder=spec.decoder,
-    )
-    if result.outcome is Outcome.PASSED and dumped:
-        result.states = _reached(model, dumped, spec.decoder)
-    if run_key and cached is None:
-        tlc_cache.store(run_key, output, dumped)
-    return TlcRun(result, output, phases)
+    return output, dumped, phases, run_key if cached is None else None
+
+
+def _run_manyan(
+    files: dict[str, str], directory: Path, settings: ModelTlcSettings
+) -> tuple[str, str, dict[str, float], str | None]:
+    """Manyan's output for the module, from tlc_cache when this Manyan already checked these files."""
+    for name, text in files.items():
+        (directory / name).write_text(text, encoding="utf-8")
+    run_key = None
+    try:
+        manyan = manyan_run.find_manyan()
+        if tlc_cache.is_enabled():
+            run_key = tlc_cache.key_for_manyan(manyan, files, (f"workers={settings.workers or 1}",))
+    except manyan_run.ManyanLaunchError as error:
+        raise TlcError(str(error)) from error
+    cached = tlc_cache.load(run_key) if run_key else None
+    try:
+        if cached is not None:
+            output, dumped, phases = *cached, {}
+        else:
+            output, phases = manyan_run.search(manyan, directory, settings)
+            dumped = _dumped(directory / REACHED_FILE)
+    except manyan_run.ManyanLaunchError as error:
+        raise TlcError(str(error)) from error
+    if manyan_run.VERSION_LINE not in output:
+        raise TlcError(f"{manyan} did not start Manyan. It printed:\n{output}")
+    return output, dumped, phases, run_key if cached is None else None
 
 
 def _dumped(path: Path) -> str:

@@ -20,30 +20,32 @@ jobs:
       - run: uv run --with ruff ruff format --check src tests
       - run: uv run --with ruff ruff check src tests
       - run: uv run --group dev pytest -q
-      - name: Fuzz 200 random models (TLC vs Python)
-        run: |
-          uv run python -m tests.fuzz.run 100000 200 fuzz-out
-          ! grep -vP '\tagree\t' fuzz-out/results.tsv
-      - name: Fuzz 40 random async models (TLC vs the real coroutines)
-        run: |
-          uv run python -m tests.fuzz.run 200000 40 fuzz-async async
-          ! grep -vP '\t(agree|refused)\t' fuzz-async/results.tsv
-      - name: Fuzz 40 random object models (classes, dataclasses, Enums, keywords, decorators)
-        run: |
-          uv run python -m tests.fuzz.run 300000 40 fuzz-objects objects
-          ! grep -vP '\tagree\t' fuzz-objects/results.tsv
-      - name: Fuzz 100 random models that share lists, dicts and sets and change them in place
-        run: |
-          uv run python -m tests.fuzz.run 500000 100 fuzz-heap heap
-          ! grep -vP '\tagree\t' fuzz-heap/results.tsv
-      - name: Fuzz 100 random models with properties, fairness and constraints
-        run: |
-          uv run python -m tests.fuzz.run 300000 100 fuzz-props props
-          ! grep -vP '\tagree\t' fuzz-props/results.tsv
-      - name: Fuzz 20 random async models with properties and fairness
-        run: |
-          uv run python -m tests.fuzz.run 400000 20 fuzz-props-async props-async
-          ! grep -vP '\t(agree|refused)\t' fuzz-props-async/results.tsv
+
+  fuzz:
+    # Random models checked by TLC and by running the Python: any disagreement fails. One job per kind, side by side.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: sync, first: 100000, count: 200, mode: "", accept: agree}
+          - {name: async, first: 200000, count: 40, mode: async, accept: agree|refused}
+          - {name: objects, first: 300000, count: 40, mode: objects, accept: agree}
+          - {name: shared containers, first: 500000, count: 100, mode: heap, accept: agree}
+          - {name: properties, first: 300000, count: 100, mode: props, accept: agree}
+          - {name: async properties, first: 400000, count: 20, mode: props-async, accept: agree|refused}
+    name: fuzz (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run python -m tests.fuzz.run ${{ matrix.first }} ${{ matrix.count }} fuzz-out ${{ matrix.mode }}
+      - run: |
+          test "$(wc -l < fuzz-out/results.tsv)" = ${{ matrix.count }}
+          ! grep -vP '\t(${{ matrix.accept }})\t' fuzz-out/results.tsv
 
   tlapm:
     # The real TLAPM (pinned build mirrored on this repo's tlapm-1.6.0-20261218 release), cached by that build.

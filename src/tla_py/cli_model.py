@@ -107,6 +107,10 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         return EXIT_COMMAND_LINE
     if options.replay is not None:
         return _replay(model, options, real_code, started)
+    rules = model.properties or model.declarations.temporal or model.declarations.step_rules
+    if not model.actions and not rules and not options.check_deadlock:
+        print(f"tla-py can't check {path.name}: no actions or rules found. Define them at module level.")
+        return EXIT_UNTRANSLATABLE
     engine = options.engine
     if engine == "tlc" and options.crashes:
         print("Crash mode runs the Python directly: TLC's translation can't tell one exception from another.")
@@ -152,12 +156,14 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
             "Python search. A trace it finds is still replayed on the real Python."
         )
     elif not options.no_cross_check:
-        differences = find_differences(model, _check_directly(model, settings), run.result)
+        direct = _check_directly(model, settings)
+        differences = find_differences(model, direct, run.result)
         if differences:
             print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
             for difference in differences:
                 print(f"  {difference}")
             return EXIT_DISAGREEMENT
+        run.result.silent_actions = direct.silent_actions
     _report(model, run.result, time.monotonic() - started, is_simulation=tlc_settings.is_simulation)
     return EXIT_CODES[run.result.outcome]
 

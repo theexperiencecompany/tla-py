@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from tla_py.checker import check
 from tla_py.model import Model, load_model
+from tla_py.translate import TranslationError, translate
 from tla_py.trials import GuessRefusedError
+from tla_py.verdict import Outcome
 
 SOURCE = '''
 import os
@@ -307,9 +310,9 @@ def fine(by: bool) -> None:
 
 def test_an_odd_value_type_or_function_costs_only_itself(tmp_path: Path):
     model = tried(tmp_path, ODD)
-    assert {action.name for action in model.actions} == {"fine"}
+    assert {action.name for action in model.actions} == {"fine", "pings", "takes_odd"}
     assert dict(model.untracked) == {"schema": "copying it raised RuntimeError: not this one"}
-    assert dict(model.skipped).keys() == {"takes_odd", "pings"}
+    assert model.skipped == ()
 
 
 def test_a_class_built_on_type_is_looked_at_like_any_other(tmp_path: Path):
@@ -327,3 +330,50 @@ def test_a_package_s_own_file_is_the_package(tmp_path: Path):
     (package / "till.py").write_text("VAT = 1\n")
     model = load_model(package / "__init__.py")
     assert (model.module.__name__, [action.name for action in model.actions]) == ("shop", ["price"])
+
+
+MADE_AGAIN = """
+import threading
+
+class Pool:
+    def __init__(self, size: bool) -> None:
+        self.lock = threading.Lock()
+        self.size = size
+        self.taken = 0
+
+class Holder:
+    def __init__(self, pool: Pool) -> None:
+        self.pool = pool
+
+most = 0
+
+def take(pool: Pool) -> None:
+    global most
+    with pool.lock:
+        pool.taken += 1
+        most = max(most, pool.taken)
+
+def through(holder: Holder) -> None:
+    take(holder.pool)
+
+def at_most_one() -> bool:
+    return most <= 1
+"""
+
+
+def test_an_object_that_can_not_be_copied_is_made_again_for_each_call(tmp_path: Path):
+    model = tried(tmp_path, MADE_AGAIN)
+    assert {action.name for action in model.actions} == {"take", "through"}
+    result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=100)
+    assert (result.outcome, result.distinct) == (Outcome.PASSED, 2)
+    (take,) = (action for action in model.actions if action.name == "take")
+    labels = [take.label(arguments) for arguments in take.argument_lists]
+    assert labels == ["take(Pool(size=False))", "take(Pool(size=True))"]
+
+
+def test_tlc_declines_an_object_that_can_not_be_copied(tmp_path: Path):
+    source = (
+        MADE_AGAIN.split("most = 0")[0] + "most = 0\n\ndef sees(pool: Pool) -> None:\n    global most\n    most = 1\n"
+    )
+    with pytest.raises(TranslationError, match="Pool can't be copied"):
+        translate(tried(tmp_path, source), is_strict_throws=False, should_check_deadlock=False, max_states=10)

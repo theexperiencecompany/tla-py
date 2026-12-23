@@ -399,6 +399,7 @@ class _Lister:
             domains.append([*domain, OMITTED] if field.has_default else domain)
         combinations = self._combined(domains, hint, self._limit(hint, expanding))
         built: list[object] = []
+        is_copied = True
         rejected: BaseException | None = None
         for combination in combinations:
             arguments = {
@@ -417,9 +418,9 @@ class _Lister:
                 # The class's own validation rejects this combination, so no caller can pass it.
                 rejected = error
                 continue
-            if not built:
-                _check_copies(made)
-            built.append(made)
+            if not built and not is_watched:
+                is_copied = _can_be_copied(made)
+            built.append(made if is_copied else MadeAgain(hint, build, arguments))
             if is_watched:
                 self.making.after(made)  # type: ignore[union-attr]
         if not built:
@@ -527,13 +528,35 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
     return _constructor_fields(hint)
 
 
-def _check_copies(made: object) -> None:
-    """Refuse a type whose objects can't be copied: each call gets a copy of its arguments."""
+class MadeAgain:
+    """Stands for an object that can't be copied, one holding a lock say: a copy of this is the object, made anew.
+
+    Every call gets a copy of its arguments, so each gets an object of its own.
+    """
+
+    def __init__(
+        self, hint: object, build: Callable[[dict[str, object]], object], arguments: dict[str, object]
+    ) -> None:
+        self.name = _name(hint)
+        self.build = build
+        self.arguments = arguments
+
+    def __deepcopy__(self, memo: dict[int, object]) -> object:
+        with guarded({}), time_limit():
+            made = self.build(copy.deepcopy(self.arguments, memo))
+        memo[id(self)] = made
+        return made
+
+    def __repr__(self) -> str:
+        return f"{self.name}({', '.join(f'{name}={value!r}' for name, value in self.arguments.items())})"
+
+
+def _can_be_copied(made: object) -> bool:
     try:
         copy.deepcopy(made)
-    except CALL_ERRORS as error:
-        name = type(made).__name__
-        raise UnlistableTypeError(f"{name}, whose objects can't be copied: {type(error).__name__}: {error}") from error
+    except CALL_ERRORS:
+        return False
+    return True
 
 
 def _is_plain_class(hint: object) -> bool:

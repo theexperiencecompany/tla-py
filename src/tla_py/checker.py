@@ -4,11 +4,20 @@ from collections import deque
 from dataclasses import dataclass
 
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.guard import CALL_ERRORS
 from tla_py.liveness import Tracker
 from tla_py.model import Model, State
 from tla_py.realcode import MAX_CALLS_ATTRIBUTE, environment_of
 from tla_py.tasks import check_async
-from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, describe_error, evaluate_properties, is_user_throw
+from tla_py.verdict import (
+    INITIAL_LABEL,
+    Outcome,
+    Result,
+    Step,
+    describe_error,
+    evaluate_properties,
+    is_user_throw,
+)
 
 
 def needs_task_engine(model: Model) -> bool:
@@ -126,7 +135,7 @@ def check(
                 model.restore(node.state)
                 try:
                     action.call(arguments)
-                except Exception as error:
+                except CALL_ERRORS as error:
                     if is_strict_throws or not is_user_throw(error, model):
                         return finish(
                             Outcome.EXCEPTION, describe_error(error, model), [*trace_from(node), Step(label, {})]

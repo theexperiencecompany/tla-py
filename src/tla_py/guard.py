@@ -1,0 +1,128 @@
+"""Stop code tla-py calls on its own from reaching the disk, the network or other processes, or never returning.
+
+A class check calls every public method, and one of them may be Cache.clear() or Session.post(). Python announces
+such operations to an audit hook before they happen, so the guard refuses them there and names the method.
+"""
+
+import contextlib
+import os
+import signal
+import sys
+import threading
+import types
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+
+CALL_SECONDS = 2.0
+# What a call under check may end with. sys.exit() is the program's own way to stop, and must not stop tla-py.
+CALL_ERRORS = (Exception, SystemExit)
+_WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_EFFECTS = {
+    "it changes files": (
+        "os.remove", "os.rename", "os.rmdir", "os.mkdir", "os.truncate", "os.link", "os.symlink", "os.chmod",
+        "os.chown", "os.utime", "os.setxattr", "os.removexattr", "shutil.rmtree", "shutil.move", "shutil.copyfile",
+        "shutil.copytree", "shutil.make_archive", "shutil.unpack_archive", "tempfile.mkstemp", "tempfile.mkdtemp",
+    ),
+    "it uses the network": (
+        "socket.connect", "socket.bind", "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr",
+        "socket.sendto", "socket.sendmsg", "urllib.Request", "webbrowser.open",
+    ),
+    "it starts or signals a process": (
+        "subprocess.Popen", "os.system", "os.exec", "os.fork", "os.forkpty", "os.posix_spawn", "os.spawn",
+        "os.startfile", "os.kill", "os.killpg", "signal.pthread_kill", "pty.spawn",
+    ),
+    "it changes the process's environment or folder": ("os.putenv", "os.unsetenv", "os.chdir"),
+    "it waits for input": ("builtins.input",),
+}  # fmt: skip
+_REASONS = {event: reason for reason, events in _EFFECTS.items() for event in events}
+
+
+class RefusedCallError(BaseException):
+    """The guard stopped a call; a BaseException, so the code under check can't take it for an error of its own."""
+
+
+@dataclass
+class Guard:
+    """What the guard refused last, and in which of the methods it watches."""
+
+    names: Mapping[types.CodeType, str]
+    method: str = ""
+    reason: str = ""
+    # The call that ran last, so a state tla-py can't copy afterwards is blamed on it.
+    last: str = ""
+
+    def refuse(self, reason: str) -> None:
+        if not self.reason:
+            self.method, self.reason = self._running(), reason
+        raise RefusedCallError(self.reason)
+
+    def _running(self) -> str:
+        """The outermost watched method on the stack: the one tla-py called."""
+        frame: types.FrameType | None = sys._getframe()
+        found = ""
+        while frame is not None:
+            found = self.names.get(frame.f_code, found)
+            frame = frame.f_back
+        return found
+
+
+_active: Guard | None = None
+_is_installed = False
+
+
+def _audit(event: str, arguments: tuple[object, ...]) -> None:
+    if _active is None:
+        return
+    reason = _REASONS.get(event)
+    if event == "open":
+        reason = "it writes a file" if _is_write(arguments) else None
+    elif event == "sqlite3.connect":
+        reason = None if arguments[0] == ":memory:" else "it opens a database file"
+    if reason is not None:
+        _active.refuse(reason)
+
+
+def _is_write(arguments: tuple[object, ...]) -> bool:
+    _, mode, flags = arguments
+    if isinstance(mode, str):
+        return bool(set(mode) & set("wax+"))
+    return isinstance(flags, int) and bool(flags & _WRITES)
+
+
+@contextlib.contextmanager
+def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
+    """Refuse outside effects while the block runs; an audit hook can't be removed, so it is only switched off."""
+    global _active, _is_installed
+    if not _is_installed:
+        sys.addaudithook(_audit)
+        _is_installed = True
+    # Importing a module inside a call would write its bytecode file.
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    previous, _active = _active, Guard(names)
+    try:
+        yield _active
+    finally:
+        _active = previous
+        sys.dont_write_bytecode = writes_bytecode
+
+
+@contextlib.contextmanager
+def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
+    """Refuse a call that hasn't returned in time; only the main thread can be interrupted, so elsewhere it runs on."""
+    guard = _active
+    if guard is not None:
+        guard.last = name
+    if guard is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(*_: object) -> None:
+        guard.refuse(f"it didn't return within {seconds:g} seconds")
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)

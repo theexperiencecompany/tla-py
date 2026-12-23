@@ -34,6 +34,7 @@ from pathlib import Path
 from tla_py import determinism
 from tla_py.determinism import CLOCK_EPOCH, clock, streams
 from tla_py.fingerprint import UnsupportedValueError, fingerprint, fingerprint_each
+from tla_py.guard import CALL_ERRORS
 from tla_py.liveness import Tracker, Unit
 from tla_py.loop import CheckedLoop
 from tla_py.model import Action, Model, State
@@ -579,7 +580,7 @@ class Run:
         try:
             with streams.of(f"{action.name}#{ordinal}"):
                 action.call(copy.deepcopy(arguments))
-        except Exception as error:
+        except CALL_ERRORS as error:
             if is_injected(error) or faulted() or _caused_by_injection(error):
                 # A failed I/O call doesn't undo what the call wrote before it.
                 self.notes.append(f"the call ended with {type(error).__name__}")
@@ -645,7 +646,7 @@ class Run:
 
     def _is_expected(self, error: BaseException, action: Action) -> bool:
         declared = getattr(action.function, EXPECTED_ATTRIBUTE, ())
-        return isinstance(error, (*self.expected, *declared))
+        return isinstance(error, (SystemExit, *self.expected, *declared))
 
     def _is_unretrieved(self, child: _Task) -> bool:
         """A child task's error nobody will see: it is unretrieved, and the action it ran for has ended."""
@@ -899,7 +900,7 @@ IN_CALLBACK = "callback"
 
 def _refuse(error: BaseException | None, task: _Task | None) -> None:
     """Raise a tla-py refusal a task ended with (a declaration it can't honour); the code's own errors pass."""
-    if error is None or isinstance(error, Exception | asyncio.CancelledError | GeneratorExit):
+    if error is None or isinstance(error, Exception | asyncio.CancelledError | GeneratorExit | SystemExit):
         if isinstance(error, RuntimeError) and BAD_YIELD in str(error):
             where = "" if task is None else f"{task.label()} [task {task.number}] "
             raise UnschedulableAwaitError(

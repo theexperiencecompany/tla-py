@@ -95,7 +95,12 @@ class CheckedLoop(asyncio.BaseEventLoop):
         self._ready.remove(handle)  # type: ignore[attr-defined]
         with self.running():
             with streams.of(self.stream_name(task_of(handle))):
-                handle._run()  # type: ignore[attr-defined]
+                try:
+                    handle._run()  # type: ignore[attr-defined]
+                except SystemExit:
+                    # asyncio stores it on the task, which the engine reads, and raises it to stop the program too.
+                    if task_of(handle) is None:
+                        raise
             self.run_callbacks()
 
     def fire(self, timer: asyncio.TimerHandle) -> None:

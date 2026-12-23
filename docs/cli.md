@@ -31,6 +31,7 @@ After a successful cross-check, tla-py also names actions that never changed sta
 | `--strict-throws` | Fail on errors the model raises itself too, not only interpreter errors |
 | `--check-deadlock` | Fail on a state where no action changes state |
 | `--max-states N` | Stop after N distinct states (default 1,000,000; exit 2: the search is incomplete) |
+| `--class NAME` | Check only this class of the file (see [Checking a class](models.md#checking-a-class)) |
 | `--max-tasks N` | Async calls in flight at once (default 2) |
 | `--max-faults N` | Injected I/O failures per behaviour (default 1; 0 turns faults off) |
 | `--max-clock-steps N` | Times logical time may jump forward, to a key's expiry or a timeout (default 1) |

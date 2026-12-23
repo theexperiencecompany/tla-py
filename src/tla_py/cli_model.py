@@ -9,11 +9,20 @@ import warnings
 from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
+from tla_py.classes import (
+    CLASS_MAX_STATES,
+    ClassModels,
+    UncheckableClassError,
+    check_class,
+    class_models,
+    marks_its_methods,
+)
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
 from tla_py.display import show
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
+from tla_py.guard import guarded
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, load_model
@@ -23,7 +32,7 @@ from tla_py.release_cache import ReleaseError
 from tla_py.replay import ScheduleError, replay
 from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
-from tla_py.tlc_options import TlcOption, TlcOptionError, for_python_model
+from tla_py.tlc_options import ModelTlcSettings, TlcOption, TlcOptionError, for_python_model
 from tla_py.tlc_run import TlcLaunchError, find_java, java_identity
 from tla_py.tracking import track
 from tla_py.translate import TranslationError, translate
@@ -33,6 +42,7 @@ EXIT_COMMAND_LINE = 1
 EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
 EXIT_TLC_FAILED = 5
+MAX_STATES = 1_000_000
 _CHECKER_NAMES = {"tlc": "TLC", "manyan": "Manyan"}
 
 EXIT_CODES = {
@@ -78,7 +88,79 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     except TlcOptionError as error:
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
-    model, tracked = track(load_model(path))
+    model = load_model(path)
+    has_functions = bool(model.actions or _rules(model))
+    if options.only_class or options.crashes or not has_functions or marks_its_methods(model):
+        found = class_models(model)
+        if options.only_class:
+            return _check_classes(model, found, options)
+        if found.models or found.unchecked:
+            codes = [_check_functions(model, options, tlc_options, tlc_settings)] if has_functions else []
+            codes.append(_check_classes(model, found, options, is_all=not has_functions))
+            return next((code for code in codes if code), 0)
+    return _check_functions(model, options, tlc_options, tlc_settings)
+
+
+def _rules(model: Model) -> tuple[object, ...]:
+    declared = model.declarations
+    return (*model.properties, *declared.temporal, *declared.step_rules)
+
+
+def _check_classes(model: Model, found: ClassModels, options: argparse.Namespace, *, is_all: bool = True) -> int:
+    """Check each class on its own; is_all says nothing else in the file was checked, so one class must be."""
+    if options.engine in ("tlc", "manyan"):
+        print("tla-py checks classes by running the Python directly; --engine tlc and manyan check only functions")
+        return EXIT_UNTRANSLATABLE if is_all else 0
+    models = [item for item in found.models if options.only_class in (None, item.checked_class)]
+    unchecked = [(name, why) for name, why in found.unchecked if options.only_class in (None, name)]
+    if options.only_class and not models and not unchecked:
+        print(f"tla-py: {model.path.name} defines no public class {options.only_class} with public methods")
+        return EXIT_COMMAND_LINE
+    codes = []
+    for item in models:
+        try:
+            codes.append(_check_class(item, options))
+        except UncheckableClassError as error:
+            unchecked.append((item.checked_class, str(error)))
+    for name, why in unchecked:
+        print(f"tla-py doesn't check the class {name}: {why}")
+    if not codes:
+        return EXIT_UNTRANSLATABLE if is_all else 0
+    return next((code for code in codes if code), 0)
+
+
+def _check_class(model: Model, options: argparse.Namespace) -> int:
+    name = model.checked_class
+    for skipped, reason in model.skipped:
+        print(f"tla-py calls no {skipped}: {reason}")
+    for noted, notes in model.notes.items():
+        for note in notes:
+            print(f"tla-py calls {noted}: {note}")
+    started = time.monotonic()
+    settings, real_code = _settings(model, options)
+    settings["max_states"] = options.max_states or CLASS_MAX_STATES
+    if options.replay is not None:
+        with guarded({}):
+            return _replay(model, options, real_code, started)
+    warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
+    checked = check_class(model, UNCHECKABLE, **settings, **real_code)
+    for method, reason in checked.left_out:
+        print(f"tla-py calls no {method}: {reason}")
+    rules = len(model.properties)
+    print(
+        f"Checking {model.path.name}, class {name}: {len(model.initial_states)} starting objects, "
+        f"{len(checked.model.actions)} methods, {rules} invariants."
+        + ("" if rules else " No method is marked @tla.invariant, so this looks only for calls that crash.")
+    )
+    _report(checked.model, checked.result, time.monotonic() - started)
+    return EXIT_CODES[checked.result.outcome]
+
+
+def _check_functions(
+    model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
+) -> int:
+    path = model.path
+    model, tracked = track(model)
     for name in tracked:
         print(f"tla-py tracks {name} as state: this model's calls change it")
     for name, reason in model.skipped:
@@ -96,28 +178,10 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         f"{len(model.initial_states)} initial states." + _declared(model)
     )
     started = time.monotonic()
-    settings = {
-        "is_strict_throws": options.strict_throws,
-        "should_check_deadlock": options.check_deadlock,
-        "max_states": options.max_states,
-        "max_tasks": options.max_tasks,
-    }
-    real_code: dict[str, object] = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
-    if options.every_order:
-        real_code["every_order"] = True
-    if options.crashes:
-        try:
-            expected = tuple(_exception_class(name, model) for name in options.expect)
-        except ValueError as error:
-            print(f"tla-py: {error}")
-            return EXIT_COMMAND_LINE
-        real_code |= {"crashes": True, "expected": expected}
-    elif options.expect:
-        print("tla-py: --expect names exceptions --crashes accepts; add --crashes")
-        return EXIT_COMMAND_LINE
+    settings, real_code = _settings(model, options)
     if options.replay is not None:
         return _replay(model, options, real_code, started)
-    rules = model.properties or model.declarations.temporal or model.declarations.step_rules
+    rules = _rules(model)
     if not model.actions and not rules and not options.check_deadlock:
         print(f"tla-py can't check {path.name}: no actions or rules found. Define them at module level.")
         return EXIT_UNTRANSLATABLE
@@ -156,7 +220,7 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     try:
         # A simulation counts no distinct states, so TLC can't stop it at --max-states; -depth bounds it instead.
         spec = translate(
-            model, **{**settings, "max_states": None if tlc_settings.is_simulation else options.max_states}
+            model, **{**settings, "max_states": None if tlc_settings.is_simulation else settings["max_states"]}
         )
         run = run_tlc(
             model,
@@ -196,6 +260,30 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         run.result.silent_actions = direct.silent_actions
     _report(model, run.result, time.monotonic() - started, is_simulation=tlc_settings.is_simulation)
     return EXIT_CODES[run.result.outcome]
+
+
+def _settings(model: Model, options: argparse.Namespace) -> tuple[dict[str, object], dict[str, object]]:
+    """The options every engine takes, and those only the Python engine does."""
+    settings: dict[str, object] = {
+        "is_strict_throws": options.strict_throws,
+        "should_check_deadlock": options.check_deadlock,
+        "max_states": options.max_states or MAX_STATES,
+        "max_tasks": options.max_tasks,
+    }
+    real_code: dict[str, object] = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
+    if options.every_order:
+        real_code["every_order"] = True
+    if options.crashes:
+        try:
+            expected = tuple(_exception_class(name, model) for name in options.expect)
+        except ValueError as error:
+            print(f"tla-py: {error}")
+            raise _Stop(EXIT_COMMAND_LINE) from error
+        real_code |= {"crashes": True, "expected": expected}
+    elif options.expect:
+        print("tla-py: --expect names exceptions --crashes accepts; add --crashes")
+        raise _Stop(EXIT_COMMAND_LINE)
+    return settings, real_code
 
 
 def _default_engine(tlc_options: list[TlcOption]) -> str:
@@ -297,7 +385,8 @@ def _report(model: Model, result: Result, seconds: float, *, is_simulation: bool
         elif result.lasso is not None:
             print(f"Back to state {result.lasso.back_to}: <{result.lasso.closing_label}>")
         if result.replay:
-            print(f"Replay it: tla-py {model.path.name} --replay {shlex.quote(result.replay)}")
+            only_class = f" --class {model.checked_class}" if model.checked_class else ""
+            print(f"Replay it: tla-py {model.path.name}{only_class} --replay {shlex.quote(result.replay)}")
     if is_simulation:
         print(f"{result.generated:,} states generated.")
     else:

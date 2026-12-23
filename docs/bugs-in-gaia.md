@@ -1,7 +1,7 @@
 # Bugs in GAIA
 
 [GAIA](https://github.com/theexperiencecompany/gaia) is an open-source assistant made by the team behind tla-py. It is a
-real service with a Postgres database, Redis and background jobs. tla-py found the 27 bugs below in it. All of them are fixed.
+real service with a Postgres database, Redis and background jobs. tla-py found the 31 bugs below in it. All of them are fixed.
 
 Each one was reproduced on GAIA's own code before it was fixed, and most have a test that failed until then. We list a
 bug here only after its fix is merged. For bugs in Python libraries, see [Bugs found](bugs/index.md).
@@ -16,6 +16,7 @@ bug here only after its fix is merged. For bugs in Python libraries, see [Bugs f
 | [Onboarding](#onboarding) | 2 |
 | [Chat apps](#chat-apps) | 2 |
 | [Data clean-up](#data-clean-up) | 2 |
+| [Saving and sharing data](#saving-and-sharing-data) | 4 |
 
 ## Reminders and workflows
 
@@ -83,3 +84,15 @@ bug here only after its fix is merged. For bugs in Python libraries, see [Bugs f
 |---|---|
 | Deleting an account left its chat sign-in cached for up to 10 minutes. | [#2539](https://github.com/theexperiencecompany/gaia/pull/2539) |
 | One table that could not be cleaned stopped the clean-up of every table after it. | [#2539](https://github.com/theexperiencecompany/gaia/pull/2539) |
+
+## Saving and sharing data
+
+These four are in code that every part of GAIA uses. We noticed them while writing the models, and the models now fail
+if any of them comes back.
+
+| Bug | Fix |
+|---|---|
+| A save that failed halfway could still report success, though the database had kept none of it. | [#2568](https://github.com/theexperiencecompany/gaia/pull/2568) |
+| When one of several steps in a save failed, a step still running saved its own half. | [#2568](https://github.com/theexperiencecompany/gaia/pull/2568) |
+| Of two saves close together, the older could stay in the cache for a day, so the newer change looked undone. | [#2570](https://github.com/theexperiencecompany/gaia/pull/2570) |
+| A server that lost its Redis connection for a moment never applied the settings changed meanwhile. | [#2571](https://github.com/theexperiencecompany/gaia/pull/2571) |

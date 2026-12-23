@@ -108,11 +108,12 @@ def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
 
 @contextlib.contextmanager
 def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
-    """Refuse a call that hasn't returned in time; only the main thread can be interrupted, so elsewhere it runs on."""
+    """Refuse a call that hasn't returned in time; elsewhere than a Unix main thread nothing can interrupt it."""
     guard = _active
     if guard is not None:
         guard.last = name
-    if guard is None or threading.current_thread() is not threading.main_thread():
+    can_interrupt = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
+    if guard is None or not can_interrupt:
         yield
         return
 

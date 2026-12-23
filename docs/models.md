@@ -158,7 +158,7 @@ class Tickets:
 - **When:** a file's classes are checked when it has no functions to check, when a method is marked `@tla.invariant` or `@tla.action`, or with `--crashes`. `--class NAME` checks one.
 - **Rules:** only methods marked `@tla.invariant`, because `is_open()` is an answer and not a promise. With none, the run looks for calls that crash, and says so.
 - **Values:** the constructor and the methods need type hints, like any function. A class with a typed constructor can also be the type of a parameter.
-- **Safety:** tla-py leaves out, by name, a method that would write files, use the network, start a process, or not return within 2 seconds. The same goes for a constructor.
+- **Safety:** tla-py leaves out, by name, a method that would write files, use the network, start a process, or not return within 2 seconds (Windows has no such timer). The same goes for a constructor.
 - **Limits:** a class is checked by running the Python, and stops at 20,000 states unless `--max-states` says otherwise. State kept on the class itself, which every object shares, isn't tracked: a class whose calls change it is refused.
 
 ## Which values tla-py tries

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tla_py.checker import check
+from tla_py.cli import main
 from tla_py.model import load_model
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.replay import replay
@@ -223,6 +224,19 @@ def test_clock_functions_imported_by_name_read_the_logical_clock(tmp_path: Path)
     )
     result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=1000)
     assert result.outcome is Outcome.PASSED
+
+
+def test_a_second_file_reads_the_logical_clock_too(tmp_path: Path, capsys):
+    """Regression: as many modules loaded as before read as nothing new, so the second file kept the real clock."""
+    for folder in ("one", "two"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "stamp.py").write_text(
+            "from time import monotonic, time\n\nimport tla_py as tla\n\nlast = 0.0\n\n\n"
+            "@tla.max_calls(1)\nasync def stamp() -> None:\n    global last\n    last = time() + monotonic()\n"
+        )
+    with pytest.raises(SystemExit) as stopped:
+        main([str(tmp_path / "one" / "stamp.py"), str(tmp_path / "two" / "stamp.py")])
+    assert (stopped.value.code, capsys.readouterr().out.count("No error has been found")) == (0, 2)
 
 
 def test_a_redis_script_cache_is_restored_between_replays(tmp_path: Path):

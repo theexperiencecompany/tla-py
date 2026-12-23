@@ -75,18 +75,14 @@ def up() -> None:
 
 @pytest.fixture
 def project(tmp_path: Path):
-    """Write files to a folder, and forget the modules and the path entry loading them adds."""
-    before, path = set(sys.modules), list(sys.path)
+    """Write files to a folder; the model is model.py."""
 
     def write(**files: str) -> Path:
         for name, source in files.items():
             (tmp_path / f"{name}.py").write_text(source)
         return tmp_path / "model.py"
 
-    yield write
-    for name in set(sys.modules) - before:
-        del sys.modules[name]
-    sys.path[:] = path
+    return write
 
 
 def checked(path: Path) -> tuple[Result, tuple[str, ...]]:

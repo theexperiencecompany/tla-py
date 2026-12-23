@@ -47,7 +47,7 @@ def test_tlc_agrees_with_python(path: Path, is_strict_throws: bool, should_check
     model = load_model(path)
     direct = check(model, **settings)
     tlc = run_tlc(model, translate(model, **settings), is_strict_throws=is_strict_throws, workdir=tmp_path).result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
 
 
 def test_deposit_race_trace_comes_back_from_tlc(tmp_path: Path):
@@ -126,7 +126,7 @@ def test_a_deep_call_graph_starts_checking_at_once(tmp_path: Path):
     started = time.monotonic()
     tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert time.monotonic() - started < 30
-    assert find_differences(check(model, **settings), tlc) == []
+    assert find_differences(model, check(model, **settings), tlc) == []
 
 
 def test_a_call_chain_sixty_calls_deep_fits_tlcs_stack(tmp_path: Path):
@@ -136,7 +136,7 @@ def test_a_call_chain_sixty_calls_deep_fits_tlcs_stack(tmp_path: Path):
     model = load_model(path)
     settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
     tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(check(model, **settings), tlc) == []
+    assert find_differences(model, check(model, **settings), tlc) == []
 
 
 WRITES_THROUGH_A_CALL = """
@@ -179,4 +179,4 @@ def test_a_step_keeps_what_a_function_it_calls_writes(extra: str, tmp_path: Path
     settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 1000}
     tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert tlc.outcome is Outcome.PASSED
-    assert find_differences(check(model, **settings), tlc) == []
+    assert find_differences(model, check(model, **settings), tlc) == []

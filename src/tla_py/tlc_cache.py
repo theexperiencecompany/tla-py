@@ -1,8 +1,8 @@
 """Keep TLC's output for a translation it already checked, so an unchanged model doesn't start TLC again.
 
 The key is a hash of everything TLC's verdict depends on: every module and config file tla-py wrote,
-the TLC options, the JVM options, the TLC jar's bytes and the Java runtime. Only TLC's output is kept:
-a cached run is still parsed and its trace replayed on the real Python, as a fresh one is.
+the TLC options, the JVM options, the TLC jar's bytes and the Java runtime. Only what TLC wrote is kept:
+a cached run is still parsed, its trace replayed on the real Python and its states compared, as a fresh one is.
 """
 
 import functools
@@ -20,7 +20,7 @@ from tla_py.tlc_run import java_identity
 
 CACHE_ENVIRONMENT_VARIABLE = "TLA_PY_TLC_CACHE"
 # Part of the key: bump it when how tla-py runs TLC changes in a way the key's other parts don't show.
-FORMAT = "1"
+FORMAT = "2"
 
 
 def is_enabled() -> bool:
@@ -48,21 +48,21 @@ def _digest(parts: list[str], files: Mapping[str, str]) -> str:
     return digest.hexdigest()
 
 
-def load(run_key: str) -> str | None:
-    """TLC's output for this key, or None when no run with it was kept."""
+def load(run_key: str) -> tuple[str, str] | None:
+    """TLC's output for this key and the states it dumped, or None when no run with it was kept."""
     path = _path(run_key)
     if not path.is_file():
         return None
     entry = json.loads(path.read_text(encoding="utf-8"))
-    return str(entry["output"])
+    return str(entry["output"]), str(entry["states"])
 
 
-def store(run_key: str, output: str) -> None:
-    """Keep TLC's output under this key, atomically: a reader sees the whole entry or none."""
+def store(run_key: str, output: str, states: str) -> None:
+    """Keep TLC's output and dumped states under this key, atomically: a reader sees the whole entry or none."""
     path = _path(run_key)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as partial:
-        json.dump({"output": output}, partial)
+        json.dump({"output": output, "states": states}, partial)
     Path(partial.name).replace(path)
 
 

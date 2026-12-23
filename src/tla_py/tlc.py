@@ -5,7 +5,7 @@ import datetime
 import itertools
 import re
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from tla_py.objects import HEAP_FIELD, Decoder
 from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
 from tla_py.tla_values import TlaValueError, read_state
 from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
-from tla_py.tlc_run import JVM_OPTIONS, PASSED_LINE, SEARCH_OPTIONS, TlcLaunchError, find_java, search
+from tla_py.tlc_run import JVM_OPTIONS, PASSED_LINE, REACHED_FILE, SEARCH_OPTIONS, TlcLaunchError, find_java, search
 from tla_py.translate import BOUND_INVARIANT, LAST, STATE, Spec
 from tla_py.value_classes import load_class
 from tla_py.verdict import INITIAL_LABEL, Lasso, Outcome, Result, Step, is_user_throw
@@ -32,6 +32,9 @@ STEP_RULE = re.compile(r"^Error: Action property Prop_(\w+) is violated\.$")
 TEMPORAL = re.compile(r"^Error: Temporal propert(?:y|ies)(.*) (?:was|were) violated\.$")
 BACK_TO = re.compile(r"^Back to state (\d+): ")
 STUTTERING = re.compile(r"^State \d+: Stuttering$")
+DUMPED_HEADER = re.compile(r"^State \d+:$")
+# The cross-check compares the contents of at most this many states: past it, reading them costs more than TLC.
+MAX_COMPARED_STATES = 10_000
 ASSERT_MESSAGE = re.compile(r'^"(tla-py-(?:exception|gap)): (.*)"$')
 
 
@@ -77,7 +80,7 @@ def run_tlc(
         # Temporal properties are checked once, on the whole state graph, as the Python search checks them.
         settings = dataclasses.replace(settings, arguments=(*settings.arguments, "-lncheck", "final"))
     run = _run_manyan if checker == "manyan" else _run_java
-    output, phases, fresh_key = run(files, directory, settings)
+    output, dumped, phases, fresh_key = run(files, directory, settings)
     result = _parse(
         model,
         output,
@@ -86,14 +89,16 @@ def run_tlc(
         is_simulation=settings.is_simulation,
         decoder=spec.decoder,
     )
+    if result.outcome is Outcome.PASSED and dumped:
+        result.states = _reached(model, dumped, spec.decoder)
     if fresh_key:
-        tlc_cache.store(fresh_key, output)
+        tlc_cache.store(fresh_key, output, dumped)
     return TlcRun(result, output, phases)
 
 
 def _run_java(
     files: dict[str, str], directory: Path, settings: ModelTlcSettings
-) -> tuple[str, dict[str, float], str | None]:
+) -> tuple[str, str, dict[str, float], str | None]:
     run_key = None
     try:
         java = find_java()
@@ -103,16 +108,20 @@ def _run_java(
     except TlcLaunchError as error:
         raise TlcError(str(error)) from error
     cached = tlc_cache.load(run_key) if run_key else None
-    output, phases = (cached, {}) if cached is not None else search(java, directory, settings)
+    if cached is not None:
+        output, dumped, phases = *cached, {}
+    else:
+        output, phases = search(java, directory, settings)
+        dumped = _dumped(directory / REACHED_FILE)
     if "TLC2 Version" not in output:
         # macOS ships a /usr/bin/java stub that only prints "Unable to locate a Java Runtime".
         raise TlcError(f"{java} did not start TLC; install Java 11 or later or set JAVA_HOME. It printed:\n{output}")
-    return output, phases, run_key if cached is None else None
+    return output, dumped, phases, run_key if cached is None else None
 
 
 def _run_manyan(
     files: dict[str, str], directory: Path, settings: ModelTlcSettings
-) -> tuple[str, dict[str, float], str | None]:
+) -> tuple[str, str, dict[str, float], str | None]:
     """Manyan's output for the module, from tlc_cache when this Manyan already checked these files."""
     for name, text in files.items():
         (directory / name).write_text(text, encoding="utf-8")
@@ -125,12 +134,44 @@ def _run_manyan(
         raise TlcError(str(error)) from error
     cached = tlc_cache.load(run_key) if run_key else None
     try:
-        output, phases = (cached, {}) if cached is not None else manyan_run.search(manyan, directory, settings)
+        if cached is not None:
+            output, dumped, phases = *cached, {}
+        else:
+            output, phases = manyan_run.search(manyan, directory, settings)
+            dumped = _dumped(directory / REACHED_FILE)
     except manyan_run.ManyanLaunchError as error:
         raise TlcError(str(error)) from error
     if manyan_run.VERSION_LINE not in output:
         raise TlcError(f"{manyan} did not start Manyan. It printed:\n{output}")
-    return output, phases, run_key if cached is None else None
+    return output, dumped, phases, run_key if cached is None else None
+
+
+def _dumped(path: Path) -> str:
+    """The first MAX_COMPARED_STATES states TLC dumped, as it wrote them; empty when it dumped none."""
+    if not path.is_file():
+        return ""
+    kept: list[str] = []
+    count = 0
+    with path.open(encoding="utf-8", newline="\n") as lines:
+        for line in lines:
+            count += DUMPED_HEADER.match(line) is not None
+            if count > MAX_COMPARED_STATES:
+                break
+            kept.append(line)
+    path.unlink()
+    return "".join(kept)
+
+
+def _reached(model: Model, dumped: str, decoder: Decoder | None) -> Iterator[State]:
+    """The module state in each state TLC dumped, read when the cross-check asks for it."""
+    block: list[str] = []
+    for line in [*dumped.split("\n"), "State 0:"]:
+        if DUMPED_HEADER.match(line):
+            if block:
+                yield _read_state(model, " ".join(block), decoder)[0]
+            block = []
+        elif line.strip():
+            block.append(line)
 
 
 def _parse(
@@ -275,6 +316,8 @@ def decode(value: object, resolve: Callable[[Mapping[str, object]], object] | No
         raise TlcError(f"TLC returned a value tla-py didn't encode: {value!r}")
     kind = value["t"]
     items = value.get("v")
+    if kind in ("int", "str") and "en" in value and resolve is not None:
+        return resolve(value)
     if kind in ("int", "bool", "str"):
         return items
     if kind == "bytes":

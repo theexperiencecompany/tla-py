@@ -163,7 +163,7 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         )
     elif not options.no_cross_check:
         direct = _check_directly(model, settings)
-        differences = find_differences(direct, run.result)
+        differences = find_differences(model, direct, run.result)
         if differences:
             checker = _CHECKER_NAMES[engine]
             print(f"tla-py bug: {checker}'s verdict on the TLA+ translation disagrees with running the Python:")

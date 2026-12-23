@@ -24,7 +24,7 @@ def _model(tmp_path: Path, source: str) -> Path:
 def _agrees(path: Path, workdir: Path) -> None:
     model = load_model(path)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=workdir).result
-    assert find_differences(check(model, **SETTINGS), tlc) == []
+    assert find_differences(model, check(model, **SETTINGS), tlc) == []
 
 
 def test_a_standard_library_function_is_translated_from_its_source(tmp_path: Path):
@@ -215,7 +215,7 @@ def test_a_library_dict_subclass_runs_its_missing(tmp_path: Path, monkeypatch: p
     model = load_model(path)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert tlc.outcome is Outcome.INVARIANT
-    assert find_differences(check(model, **SETTINGS), tlc) == []
+    assert find_differences(model, check(model, **SETTINGS), tlc) == []
 
 
 def test_a_library_dict_subclass_with_methods_of_its_own_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

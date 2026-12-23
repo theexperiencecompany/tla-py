@@ -240,7 +240,7 @@ def test_a_pattern_method_starts_at_pos_and_stops_at_endpos(tmp_path: Path):
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is Outcome.INVARIANT
 
 
@@ -278,7 +278,7 @@ def test_a_function_as_the_replacement_runs_on_each_match(tmp_path: Path):
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.INVARIANT
     assert tlc.trace[-1].state["seen"] == "<1><2>"
     source.write_text(SUB_BY_FUNCTION.replace('return seen != "<1><2>"', "return True"))
@@ -299,7 +299,7 @@ def test_a_replacement_function_that_returns_no_str_raises_type_error(tmp_path: 
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert tlc.outcome is Outcome.EXCEPTION
     assert re.search(r"TypeError: sequence item \d: expected str instance, int found", tlc.message)
 
@@ -315,7 +315,7 @@ def test_a_negative_count_makes_re_sub_replace_nothing(tmp_path: Path):
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.PASSED
 
 
@@ -333,7 +333,7 @@ def test_a_str_replacement_chosen_at_run_time_translates_beside_function_values(
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
 
 
 def test_an_invariant_may_call_pattern_sub_with_a_function(tmp_path: Path):
@@ -345,7 +345,7 @@ def test_an_invariant_may_call_pattern_sub_with_a_function(tmp_path: Path):
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.INVARIANT
 
 
@@ -391,12 +391,12 @@ def test_a_starred_argument_fills_the_parameters_left_as_the_call_runs(tmp_path:
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.INVARIANT
     source.write_text(STARRED_CALLS.replace("_pair(*parts[:2])", "_pair(*parts)").replace("seen < 40", "True"))
     model = load_model(source)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc2").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.EXCEPTION
     assert "TypeError" in tlc.message

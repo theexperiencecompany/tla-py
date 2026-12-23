@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
+from tla_py.tlc_run import REACHED_FILE
 from tla_py.translate import MODULE_NAME
 
 MANYAN_ENVIRONMENT_VARIABLE = "TLA_PY_MANYAN"
@@ -60,7 +61,7 @@ def search(
     started = time.monotonic()
     try:
         process = subprocess.run(
-            [manyan, "-workers", workers, f"{MODULE_NAME}.tla"],
+            [manyan, "-workers", workers, "-dump", REACHED_FILE, f"{MODULE_NAME}.tla"],
             cwd=directory,
             capture_output=True,
             text=True,

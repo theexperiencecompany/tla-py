@@ -143,7 +143,7 @@ def test_value_classes_agree_with_python(source: str, outcome: Outcome, tmp_path
     model = load_model(path)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is tlc.outcome is outcome
     assert direct.trace[-1].state == tlc.trace[-1].state
 
@@ -190,5 +190,5 @@ def test_a_dict_subclass_held_by_tasks_counts_its_contents(tmp_path: Path):
     settings = {**SETTINGS, "max_tasks": 2}
     direct = check(model, **settings)
     tlc = run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path / "tlc", max_tasks=2)
-    assert find_differences(direct, tlc.result) == []
+    assert find_differences(model, direct, tlc.result) == []
     assert direct.outcome is Outcome.INVARIANT

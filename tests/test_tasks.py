@@ -55,7 +55,7 @@ def test_tlc_agrees_with_running_the_coroutines(
         should_check_deadlock=should_check_deadlock,
         max_tasks=max_tasks,
     )
-    assert find_differences(direct, tlc) == []
+    assert find_differences(load_model(path), direct, tlc) == []
     if direct.trace and tlc.trace:
         assert labels(direct) == labels(tlc)
 

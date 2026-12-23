@@ -152,7 +152,7 @@ def _measure(path: Path, repeat: int, pause: float, checker: str) -> Measurement
         distinct=result.distinct,
         generated=result.generated,
         trace=len(result.trace),
-        agrees=not find_differences(direct, result),
+        agrees=not find_differences(model, direct, result),
         wall=statistics.median(walls),
         cpu=statistics.median(cpu for _wall, cpu, _run in runs),
         phases={phase: statistics.median(run.phases.get(phase, 0.0) for _wall, _cpu, run in runs) for phase in PHASES},

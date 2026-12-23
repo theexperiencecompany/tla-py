@@ -380,13 +380,9 @@ class Classes:
             f"FieldOrder == <<{field_order}>>",
             *_walk_operators(),
             self._class_attribute(),
-            "EnumAttr(x, name) ==",
-            '  CASE name = "value" -> x.v [] name = "name" -> PyStr(x.n)',
-            '    [] OTHER -> Gap("attribute ." \\o name \\o " of an Enum member")',
             "(* Reading x.name: the object's own attribute first, then its class's. *)",
             "GetAttr(h, x, name) ==",
             '  CASE x.t = "ref" -> IF name \\in DOMAIN h[x.id].f THEN h[x.id].f[name] ELSE ClassAttr(x.cls, name)',
-            '    [] x.t = "enum" -> EnumAttr(x, name)',
             "    [] OTHER -> GetField(x, name)",
             "(* The heap after x.name = v, or the exception the assignment raises. *)",
             "WriteAttr(h, x, name, v) ==",
@@ -494,8 +490,8 @@ class Decoder:
             built.append(cls.model_construct() if hasattr(cls, "model_construct") else object.__new__(cls))
 
         def resolve(value: dict[str, object]) -> object:
-            if value["t"] == "enum":
-                return self.enum(value)
+            if value["t"] == "enum" or "en" in value:
+                return self.enum(value.get("en", value))  # type: ignore[arg-type]
             return built[int(value["id"]) - 1]  # type: ignore[call-overload]
 
         for index, entry in enumerate(heap):

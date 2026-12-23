@@ -97,7 +97,7 @@ def _compare(model: Model, work: Path) -> tuple[str, str]:
     except TranslationGapError as error:
         # TLC reached code tla-py stops at as it runs: a refusal, never a verdict that could be wrong.
         return "refused", f"TLC stopped at a gap: {error}".splitlines()[0][:200]
-    differences = find_differences(direct, tlc)
+    differences = find_differences(model, direct, tlc)
     detail = f"{direct.outcome} {direct.distinct}"
     if direct.outcome is Outcome.TEMPORAL and tlc.outcome is Outcome.TEMPORAL:
         detail += f" lasso python {_lasso_shape(direct)} tlc {_lasso_shape(tlc)}"

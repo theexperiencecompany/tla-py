@@ -181,4 +181,5 @@ def check(
         return result
     result = finish(Outcome.PASSED)
     result.graph = tracker.graph
+    result.states = [node.state for node in seen.values()]
     return result

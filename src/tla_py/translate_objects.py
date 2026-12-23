@@ -175,6 +175,7 @@ class ObjectTranslation:
             f"THEN {left_name}.id = {right_name}.id "
             f"ELSE IF {left_name}.t # {right_name}.t THEN FALSE "
             f'ELSE IF {left_name}.t \\in {{"none", "bool", "enum", "type", "notimpl"}} THEN {left_name} = {right_name} '
+            f"ELSE IF IsMember({left_name}) \\/ IsMember({right_name}) THEN {left_name} = {right_name} "
             f'ELSE Assert(FALSE, "tla-py-gap: is between two {left_name}.t values")'
         )
 
@@ -194,10 +195,10 @@ class ObjectTranslation:
                     tests.append("TRUE")
                 elif kind in BUILTIN_TAGS:
                     tests.append(f"{value}.t \\in {BUILTIN_TAGS[kind]}")
-                    if kind in (str, int):
-                        tests.append(f'({value}.t = "enum" /\\ {value}.b.t \\in {BUILTIN_TAGS[kind]})')
                 elif issubclass(kind, enum.Enum):
-                    tests.append(f'({value}.t = "enum" /\\ {value}.cls = "{kind.__name__}")')
+                    named = f'= "{kind.__name__}"'
+                    tests.append(f'({value}.t = "enum" /\\ {value}.cls {named})')
+                    tests.append(f"(IsMember({value}) /\\ {value}.en.cls {named})")
                 elif is_value_class(kind):
                     named = string_literal(class_key(kind))
                     tests.append(

@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
-from tla_py.evidence import OneOf, hints_with_evidence
+from tla_py.evidence import OneOf, ToldApart, hints_with_evidence
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.hints import UnresolvedHint, type_hints
@@ -181,7 +181,13 @@ class _Lister:
     def values(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
         if get_origin(hint) is Annotated:
             base, *metadata = get_args(hint)
-            return self.values(base, constraints.merge(metadata), expanding)
+            told_apart = [value for item in metadata if isinstance(item, ToldApart) for value in item.values]
+            constraints = constraints.merge(item for item in metadata if not isinstance(item, ToldApart))
+            values = self.values(base, constraints, expanding)
+            kinds = {type(value) for value in values}
+            # A value of a type the hint already allows, within the bounds it sets.
+            fitting = [value for value in told_apart if type(value) in kinds and constraints.admits(value)]
+            return _dedupe([*values, *fitting]) if fitting else values
         if get_origin(hint) in (Required, NotRequired):
             return self.values(get_args(hint)[0], constraints, expanding)
         if constraints.is_empty():

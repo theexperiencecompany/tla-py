@@ -124,6 +124,52 @@ def test_the_choices_a_docstring_names_are_the_ones_tried(model: Model):
     assert set(action.domains[1]) == {"r", "w"}
 
 
+def values_tried(tmp_path: Path, source: str) -> set[object]:
+    path = tmp_path / "tells.py"
+    path.write_text(source)
+    (action,) = load_model(path).actions
+    return set(action.domains[0])
+
+
+TELLS = """
+import re
+
+LEVELS = {'low': 1, 'high': 2}
+SIZE = re.compile('[0-9]px')
+
+def _inner(mode):
+    return mode == 'deep'
+
+def run(mode: str, other: bool) -> None:
+    """
+
+
+@pytest.mark.parametrize(
+    ("code", "value"),
+    [
+        ("mode == 'fast'", "fast"),
+        ("mode in ('r', 'w')", "w"),
+        ("mode in LEVELS", "high"),
+        ("mode.startswith('x-')", "x-a"),
+        ("mode.split(',')", "a,b"),
+        ("'=' in mode", "a=b"),
+        ("re.match(r'v[0-9]+', mode)", "v0"),
+        ("SIZE.match(mode)", "0px"),
+        ("_inner(mode)", "deep"),
+    ],
+)
+def test_the_values_the_code_tells_apart_are_tried(tmp_path: Path, code: str, value: str):
+    assert value in values_tried(tmp_path, f"{TELLS}{code}\n")
+
+
+def test_both_sides_of_a_bound_are_tried_within_the_hint_s_own(tmp_path: Path):
+    source = "from typing import Annotated\nfrom annotated_types import Le\n\n"
+    source += "def run(size: Annotated[int, Le(100)]) -> None:\n    size > 100 or size < 50\n"
+    tried = values_tried(tmp_path, source)
+    assert {49, 50, 51, 99, 100} <= tried
+    assert 101 not in tried
+
+
 def test_what_nothing_describes_is_left_out_and_what_was_worked_out_is_said(model: Model):
     assert dict(model.skipped) == {
         "nothing": "its parameter where has no type hint, and nothing else says what it takes"

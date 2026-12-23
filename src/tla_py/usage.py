@@ -9,6 +9,7 @@ import ast
 import functools
 import inspect
 import operator
+import re
 import sys
 import types
 from collections.abc import Callable, Iterator
@@ -16,6 +17,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
+
+from tla_py.patterns import examples
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 # How far a value is followed into the functions it is passed to.
@@ -233,11 +236,16 @@ class _Reader(ast.NodeVisitor):
                     continue
                 if isinstance(comparison, ast.In | ast.NotIn) and one is right:
                     if isinstance(left, ast.Constant):
+                        if isinstance(left.value, str):
+                            use.literals.append(f"a{left.value}b")
                         use.operations[f"{left.value!r} in x"] = partial(_flipped, operator.contains, left.value)
                     continue
                 constants = self._constants(other)
                 use.literals += constants
                 if constants and isinstance(comparison, ast.Lt | ast.LtE | ast.Gt | ast.GtE):
+                    # Either side of a bound, whichever way it is written.
+                    whole = [value for value in constants if type(value) is int]
+                    use.literals += [near for value in whole for near in (value - 1, value + 1)]
                     use.operations[f"x < {constants[0]!r}"] = partial(_flipped, operator.lt, constants[0])
         self.generic_visit(node)
 
@@ -293,12 +301,29 @@ class _Reader(ast.NodeVisitor):
         called = self.value(node.func)
         if called is not None and isinstance(node.func, ast.Name | ast.Subscript):
             called.operations["x()"] = _called
-        if isinstance(node.func, ast.Attribute) and node.func.attr in ("startswith", "endswith", "split", "find"):
-            use = self.value(node.func.value)
-            if use is not None:
-                use.literals += [value for argument in node.args[:1] for value in self._constants(argument)]
+        if isinstance(node.func, ast.Attribute):
+            self._text(node.func, node.args)
         self._pass_on(node)
         self.generic_visit(node)
+
+    def _text(self, method: ast.Attribute, arguments: list[ast.expr]) -> None:
+        """Learn what text a string method or a regular expression looks for."""
+        use = self.value(method.value)
+        shape = _LOOKS_FOR.get(method.attr)
+        if use is not None and shape and arguments:
+            use.literals += [shape.format(value) for value in self._constants(arguments[0]) if isinstance(value, str)]
+        if method.attr not in _MATCHES:
+            return
+        holder = self._object(method.value)
+        if isinstance(holder, re.Pattern) and arguments:
+            pattern, text = holder.pattern, arguments[0]
+        elif holder is re and len(arguments) > 1:
+            pattern, text = next(iter(self._constants(arguments[0])), None), arguments[1]
+        else:
+            return
+        searched = self.value(text)
+        if searched is not None and isinstance(pattern, str):
+            searched.literals += examples(pattern)
 
     def _pass_on(self, node: ast.Call) -> None:
         """Learn from the function a value is passed to."""
@@ -381,6 +406,11 @@ _SAYS_SOMETHING = frozenset(
         *("set", "sorted", "tuple"),
     }
 )
+# Text in which each string method finds what it is given.
+_FOUND_INSIDE = ("split", "rsplit", "partition", "rpartition", "find", "rfind", "index", "count", "replace")
+_LOOKS_FOR = {"startswith": "{}a", "endswith": "a{}", "removeprefix": "{}a", "removesuffix": "a{}"}
+_LOOKS_FOR |= dict.fromkeys(_FOUND_INSIDE, "a{}b")
+_MATCHES = frozenset({"match", "fullmatch", "search", "findall", "finditer", "sub", "split"})
 _ARITHMETIC: dict[type[ast.operator], Callable[[Any, Any], object]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,

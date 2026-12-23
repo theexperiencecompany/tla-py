@@ -11,6 +11,7 @@ import sys
 import types
 import typing
 from dataclasses import dataclass
+from typing import get_args, get_origin
 
 from tla_py.docstrings import documented_types
 from tla_py.hints import UnresolvedHint, type_hints
@@ -40,6 +41,8 @@ SAYS_NOTHING = (typing.Any, object, collections.abc.Callable)
 # The most types one parameter is tried with, and how deep a value inside a value is worked out.
 MAX_TYPES = 2
 MAX_DEEP = 4
+# The most compared values tried for one parameter, the first the code names.
+MAX_LITERALS = 12
 
 
 @dataclass(frozen=True)
@@ -50,26 +53,44 @@ class OneOf:
     source: str
 
     def __repr__(self) -> str:
-        return " | ".join(
-            hint.__name__ if type(hint) is type else repr(hint).replace("typing.", "") for hint in self.hints
-        )
+        shown = [get_args(hint)[0] if get_origin(hint) is typing.Annotated else hint for hint in self.hints]
+        return " | ".join(hint.__name__ if type(hint) is type else repr(hint).replace("typing.", "") for hint in shown)
+
+
+@dataclass(frozen=True)
+class ToldApart:
+    """In Annotated: the values the code compares this one with, so that each side of the comparison is tried."""
+
+    values: tuple[object, ...]
 
 
 def hints_with_evidence(function: types.FunctionType) -> dict[str, object]:
-    """Each parameter's hint; where none says enough, a OneOf of the types the rest of the code points to."""
+    """Each parameter's hint with the values the code tells apart; without one, what the rest of the code points to."""
     hints = type_hints(function)
     code = function.__code__
     names = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
     missing = [name for name in names if not _says_enough(hints.get(name))]
+    uses = uses_of(function)
+    for name, use in uses.items():
+        if name in hints and name not in missing and not isinstance(hints[name], UnresolvedHint):
+            hints[name] = _telling_apart(hints[name], use)
     if not missing:
         return hints
-    documented, uses = documented_types(function), uses_of(function)
+    documented = documented_types(function)
     defaults = _defaults(function)
     for name in missing:
         found = _worked_out(name, hints.get(name), documented.get(name), defaults, uses.get(name), function)
         if found is not None:
             hints[name] = found
     return hints
+
+
+def _telling_apart(hint: object, use: Use) -> object:
+    values = tuple(dict.fromkeys(value for value in use.literals if isinstance(value, str | int | float | bytes)))
+    # A type that lists its own values already names every one there is.
+    if not values or get_origin(hint) is typing.Literal:
+        return hint
+    return typing.Annotated[hint, ToldApart(values[:MAX_LITERALS])]  # type: ignore[valid-type]
 
 
 def _says_enough(hint: object) -> bool:
@@ -93,17 +114,21 @@ def _worked_out(
 ) -> OneOf | None:
     kind = _bare(hint) or _bare(documented)
     if documented is not None and _says_enough(documented):
-        return OneOf((documented,), "its documentation")
+        told = _telling_apart(documented, use) if use is not None else documented
+        return OneOf((told,), "its documentation")
     if use is None:
         return None
     if kind is not None:
         return OneOf((_container(kind, use, function, 0),), "how the code uses it")
     default = defaults.get(name)
     if isinstance(default, bool | int | float | str | bytes):
-        return OneOf((type(default),), "its default")
+        return OneOf((_telling_apart(type(default), use),), "its default")
     stated = _stated(use)
     if stated:
-        return OneOf(stated[:MAX_TYPES], "the checks and hints of the code it reaches")
+        return OneOf(
+            tuple(_telling_apart(hint, use) for hint in stated[:MAX_TYPES]),
+            "the checks and hints of the code it reaches",
+        )
     possible = _possible(use, function, 0)
     return OneOf(possible, "how the code uses it") if possible else None
 
@@ -128,17 +153,17 @@ def _possible(use: Use, function: types.FunctionType, deep: int) -> tuple[object
         # Nothing depends on it, unless it goes where tla-py can't follow.
         return () if use.escapes else (str,)
     if stated := _stated(use):
-        return stated[:MAX_TYPES]
+        return tuple(_telling_apart(hint, use) for hint in stated[:MAX_TYPES])
     wanted = [type(value) for value in use.literals if value is not None and not isinstance(value, bool)]
     found: list[object] = []
     for kind, examples in EXAMPLES:
         if wanted and kind not in wanted and not use.attributes:
             continue
-        if kind is bytes and str in found:
+        if kind is bytes and found:
             # Whatever text can do bytes can too: only code that wants bytes says so.
             continue
         if any(_can(example, use) for example in examples):
-            found.append(_container(kind, use, function, deep) if kind in (list, dict) else kind)
+            found.append(_container(kind, use, function, deep) if kind in (list, dict) else _telling_apart(kind, use))
     if not found and not use.keys and use.attributes:
         found += _classes_with(frozenset(use.attributes), function.__module__.partition(".")[0])
     return tuple(found[:MAX_TYPES])

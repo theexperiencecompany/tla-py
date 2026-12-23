@@ -145,9 +145,15 @@ def load_model(path: Path) -> Model:
         and not (declared is not None and declared.owns(getattr(module, name)))
     ]
     untracked = {name: reason for name in data_names if (reason := _untrackable(getattr(module, name)))}
+    # Copied before any value is listed: making a record runs its constructor, which may change this state.
+    outside = Outside.of(module)
+    # One deepcopy of all state keeps two names that hold one object holding one object.
+    base = copy.deepcopy({name: getattr(module, name) for name in data_names if name not in untracked})
     unset_values = _unset_values(unset_hints, untracked)
     state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_values)
-    writes = state_writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(statements))
+    mutators = BUILTIN_MUTATORS | _object_mutators(statements)
+    writes = state_writes(function_nodes, frozenset(state_names), mutators)
+    lost_writes = state_writes(function_nodes, frozenset(untracked), mutators)
     written = frozenset(name for names in writes.values() for name in names)
 
     try:
@@ -183,6 +189,9 @@ def load_model(path: Path) -> Model:
             # A method was exported to be called, so leaving it out is said aloud.
             (skipped if name in methods else not_functions).append((name, str(error)))
             continue
+        if lost := sorted(lost_writes.get(name, ())):
+            skipped.append((name, f"it writes {lost[0]}, which tla-py can't track as state: {untracked[lost[0]]}"))
+            continue
         targets[name] = target
         parameters = inspect.signature(target.call).parameters
         is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
@@ -212,8 +221,6 @@ def load_model(path: Path) -> Model:
         if name not in action_names:
             raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
-    # One deepcopy of all state keeps two names that hold one object holding one object.
-    base = copy.deepcopy({name: getattr(module, name) for name in state_names if name not in unset_values})
     initial_states = tuple(
         {**base, **dict(zip(unset_values, combination, strict=True))}
         for combination in itertools.product(*unset_values.values())
@@ -242,7 +249,7 @@ def load_model(path: Path) -> Model:
         writes=writes,
         declarations=declarations,
         unmarked_rules=tuple(unmarked_rules),
-        untouched=Outside.of(module),
+        untouched=outside,
     )
 
 

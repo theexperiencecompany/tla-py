@@ -91,7 +91,9 @@ class _Walk:
             return hooked
         if isinstance(value, float | complex) and not isinstance(value, enum.Enum):
             # By text: -0.0 == 0.0 and nan != nan, but a program sees two zeros and one nan.
-            return (type(value).__name__, repr(value))
+            # The built-in text: a subclass's own __repr__ may print every value alike.
+            built_in = float if isinstance(value, float) else complex
+            return (type(value).__name__, built_in.__repr__(value))  # type: ignore[arg-type]
         if value is None or (isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum)):
             return (type(value).__name__, value)
         if isinstance(value, re.Pattern):

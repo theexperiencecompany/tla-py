@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from tla_py import tlc, tlc_run
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
@@ -42,3 +43,11 @@ def test_a_cached_run_still_compares_its_states(tmp_path: Path, monkeypatch, che
     for attempt in ("fresh", "cached"):
         run = run_tlc(model, spec, is_strict_throws=False, workdir=tmp_path / attempt, checker=checker)
         assert [state["flag"] for state in run.result.states] == [False, True]
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_a_dump_reads_the_same_with_either_line_ending(tmp_path: Path, monkeypatch, ending: str):
+    monkeypatch.setattr(tlc, "MAX_COMPARED_STATES", 2)
+    dump = tmp_path / tlc_run.REACHED_FILE
+    dump.write_bytes("".join(f"State {n}:{ending}x = {n}{ending}{ending}" for n in (1, 2, 3)).encode())
+    assert tlc._dumped(dump) == "State 1:\nx = 1\n\nState 2:\nx = 2\n\n"

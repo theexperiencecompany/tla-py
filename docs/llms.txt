@@ -2,7 +2,7 @@
 
 > Formal verification for Python. tla-py translates a Python file into TLA+ and checks it with TLC, the TLA+ model checker. It tries every ordering of every action with every argument value (from a small set per type) and checks that the file's rules hold in all of them, or prints the shortest sequence of steps that breaks one. Every TLC verdict is cross-checked by running the same steps on the Python itself. Real application code (async, Redis, I/O that fails) is checked by running it under a scheduler that controls every interleaving.
 
-Install: `pip install tla-python` (or `uv add --dev tla-python`). Needs Java 11+ on PATH; the pinned TLC jar is downloaded and cached on first use. Command: `tla-py model.py`. Python package: `tla_py`.
+Install: `pip install tla-python` (or `uv add --dev tla-python`). Needs Java 11+ on PATH, or `tla-python[manyan]`, which is used when there is no Java; the pinned TLC jar is downloaded and cached on first use. Command: `tla-py model.py`. Python package: `tla_py`.
 
 ## Writing a model
 

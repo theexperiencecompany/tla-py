@@ -7,7 +7,7 @@
 ## Install
 
 ```shell
-pip install tla-python     # needs Java 11 or later
+pip install tla-python     # needs Java 11 or later; without Java: 'tla-python[manyan]'
 tla-py your_file.py
 ```
 

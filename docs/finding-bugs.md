@@ -14,7 +14,7 @@ a rule.
 ## The commands
 
 ```bash
-pip install tla-python                                       # needs Java 11+ on PATH
+pip install tla-python                                       # needs Java 11+ on PATH, or tla-python[manyan]
 
 grep -rnE "^(async )?def [a-z]" src/ > inventory.md          # 1. list every public function
 cp model_template.py checks/<function>/model.py              # 2. one model per function (template below)

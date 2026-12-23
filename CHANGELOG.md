@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.5.0](https://github.com/theexperiencecompany/tla-py/compare/v0.4.1...v0.5.0) (2026-12-23)
+
+
+### Features
+
+* check a model with Manyan, no Java needed (--engine manyan) ([#60](https://github.com/theexperiencecompany/tla-py/issues/60)) ([39879f6](https://github.com/theexperiencecompany/tla-py/commit/39879f642f7d2ab2ffc90b52fc906923bb01fbc9))
+* check classes, with every method in every order ([#68](https://github.com/theexperiencecompany/tla-py/issues/68)) ([c0413ca](https://github.com/theexperiencecompany/tla-py/commit/c0413ca167060643c1cb347d803a928da060e68e))
+* check state in objects and other files, methods as actions, and carry on when TLC can't ([#65](https://github.com/theexperiencecompany/tla-py/issues/65)) ([f010e40](https://github.com/theexperiencecompany/tla-py/commit/f010e40c0ae3279332cec0d628aad14ba86c4d40))
+
+
+### Bug Fixes
+
+* a type hint only a type checker can resolve no longer loses the whole file ([#67](https://github.com/theexperiencecompany/tla-py/issues/67)) ([ab6ab0e](https://github.com/theexperiencecompany/tla-py/commit/ab6ab0ecc36020668b30b4aa1b1eabb9599d6bc2))
+* compare the states TLC and Python reach, and check enums, floats, bounds and cycles exactly ([#64](https://github.com/theexperiencecompany/tla-py/issues/64)) ([d14a4ca](https://github.com/theexperiencecompany/tla-py/commit/d14a4caed357ffff9e39dc1bd18cd7770867b462))
+* reject empty Python models and retain cross-check coverage warnings ([#58](https://github.com/theexperiencecompany/tla-py/issues/58)) ([8112301](https://github.com/theexperiencecompany/tla-py/commit/8112301dc41adb26f9ccc165aad28f49b740f517))
+
+
+### Documentation
+
+* group the GAIA bugs by the part of GAIA they were in ([#63](https://github.com/theexperiencecompany/tla-py/issues/63)) ([6e35ead](https://github.com/theexperiencecompany/tla-py/commit/6e35ead87da60b2c3f8b3156cca17e2c4e4e4740))
+* lead with install and how it works; the example comes after ([#53](https://github.com/theexperiencecompany/tla-py/issues/53)) ([8fd3e0d](https://github.com/theexperiencecompany/tla-py/commit/8fd3e0d45b62ec227016f464da8151f8a95b27eb))
+* link preview images and Open Graph tags on every page ([#46](https://github.com/theexperiencecompany/tla-py/issues/46)) ([0e295b5](https://github.com/theexperiencecompany/tla-py/commit/0e295b567f3882dc92bb1d94efac24e6128710a9))
+* link preview images in the docs' dark style ([#48](https://github.com/theexperiencecompany/tla-py/issues/48)) ([b77d7e8](https://github.com/theexperiencecompany/tla-py/commit/b77d7e8ac53418238c7d673dd45079b653a59e96))
+* link the demo video from the README ([#49](https://github.com/theexperiencecompany/tla-py/issues/49)) ([ec1455f](https://github.com/theexperiencecompany/tla-py/commit/ec1455f0b4313456042af49e3bbd38652064034d))
+* list the bugs tla-py found in GAIA ([#62](https://github.com/theexperiencecompany/tla-py/issues/62)) ([f2e9650](https://github.com/theexperiencecompany/tla-py/commit/f2e9650100c4667f95093b6a68a1d896e3f9fab0))
+* list withdrawn reports, show fixed bugs first, and raise the bar for a find ([#61](https://github.com/theexperiencecompany/tla-py/issues/61)) ([28ae039](https://github.com/theexperiencecompany/tla-py/commit/28ae0392814f83685372341a22352549a046e923))
+* play the launch video in the README ([#50](https://github.com/theexperiencecompany/tla-py/issues/50)) ([e733f94](https://github.com/theexperiencecompany/tla-py/commit/e733f9481efd335b7b45becf94b5f6f71da897cb))
+* remove the duplicated README footer ([#54](https://github.com/theexperiencecompany/tla-py/issues/54)) ([61888ab](https://github.com/theexperiencecompany/tla-py/commit/61888abea504d98095f33a3806643f0b65ca3437))
+* rewrite the README and docs pages for a reader new to tla-py ([#51](https://github.com/theexperiencecompany/tla-py/issues/51)) ([57e7348](https://github.com/theexperiencecompany/tla-py/commit/57e734819b748cc57945321ec14ccceea1850360))
+* show the README trace from the first buyer ([#52](https://github.com/theexperiencecompany/tla-py/issues/52)) ([4b3d63e](https://github.com/theexperiencecompany/tla-py/commit/4b3d63e8ea0ea99117704f134b2f4ee9e4d72f55))
+
 ## [0.4.1](https://github.com/theexperiencecompany/tla-py/compare/v0.4.0...v0.4.1) (2026-12-21)
 
 

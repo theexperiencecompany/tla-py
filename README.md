@@ -15,7 +15,7 @@ pip install tla-python     # needs Java 11 or later
 tla-py your_file.py
 ```
 
-No Java? `pip install 'tla-python[manyan]'`, then `tla-py --engine manyan your_file.py` checks with [Manyan](https://github.com/soasme/manyan), a TLA+ checker written in C.
+No Java? `pip install 'tla-python[manyan]'`, and the same command checks with [Manyan](https://github.com/soasme/manyan), a TLA+ checker written in C.
 
 Or give your coding agent this:
 

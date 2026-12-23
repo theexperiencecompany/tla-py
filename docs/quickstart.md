@@ -4,7 +4,7 @@ In five minutes you will install tla-py, check a small Python file, read the bug
 
 ## Install
 
-tla-py needs Java 11 or later, because the checker it runs, TLC, is a Java program.
+tla-py checks with TLC, which needs Java 11 or later. Without Java, install `tla-python[manyan]` instead: tla-py then checks with [Manyan](https://github.com/soasme/manyan), a TLA+ checker written in C, and the commands stay the same.
 
 === "pip"
 

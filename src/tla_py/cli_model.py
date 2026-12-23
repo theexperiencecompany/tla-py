@@ -130,7 +130,9 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         engine = "python"
     if engine in ("tlc", "manyan") and uses_real_code_features(model):
         why = "keeps state in other files" if tracked else "declares an environment or max_calls"
-        print(f"This model {why}, which the TLA+ translation doesn't cover: checking it by running the Python directly.")
+        print(
+            f"This model {why}, which the TLA+ translation doesn't cover: checking it by running the Python directly."
+        )
         engine = "python"
     if engine == "python" and tlc_options:
         print("tla-py: TLC's options apply only when TLC checks the model; this one runs on the Python engine")

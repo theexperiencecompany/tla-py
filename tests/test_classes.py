@@ -130,6 +130,27 @@ def test_state_every_object_shares_is_refused(run):
     assert "its calls change Shared.seen, which every object shares" in out
 
 
+ONE_BAD_CLASS = """
+class Bad:
+    def __getattr__(self, name: str) -> object:
+        return self.__dict__["fields"][name]
+    def go(self) -> None: ...
+
+class Good:
+    def __init__(self) -> None:
+        self.n = 0
+    def up(self) -> None:
+        self.n = 1
+"""
+
+
+def test_a_class_whose_own_code_raises_costs_only_itself(run):
+    code, out = run(ONE_BAD_CLASS)
+    assert code == 0
+    assert "doesn't check the class Bad: reading it raised KeyError: 'fields'" in out
+    assert "class Good: 1 starting objects" in out
+
+
 def test_functions_and_classes_of_one_file_are_both_checked_for_crashes(run):
     source = (
         "def fine() -> None: ...\n\nclass Stack:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n"

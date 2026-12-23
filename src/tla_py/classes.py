@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from tla_py.checker import check
 from tla_py.domains import UnlistableTypeError, list_values
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
-from tla_py.guard import RefusedCallError, guarded, time_limit
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import Action, Model, Property, parameter_domains
 from tla_py.properties import KIND_ATTRIBUTE, Declarations, PropertyKind
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE
@@ -50,6 +50,9 @@ def class_models(model: Model) -> ClassModels:
             models.append(_class_model(model, cls))
         except UncheckableClassError as error:
             unchecked.append((cls.__name__, str(error)))
+        except CALL_ERRORS as error:
+            # Its metaclass, __getattr__ or __deepcopy__ ran and raised: that costs this class, not the file.
+            unchecked.append((cls.__name__, f"reading it raised {type(error).__name__}: {error}"))
     return ClassModels(tuple(models), tuple(unchecked))
 
 

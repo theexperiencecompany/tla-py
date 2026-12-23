@@ -13,6 +13,7 @@ from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
+from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.model import Model, load_model
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.release_cache import ReleaseError
@@ -27,6 +28,7 @@ EXIT_COMMAND_LINE = 1
 EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
 EXIT_TLC_FAILED = 5
+_CHECKER_NAMES = {"tlc": "TLC", "manyan": "Manyan"}
 
 EXIT_CODES = {
     Outcome.PASSED: 0,
@@ -112,12 +114,15 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         print(f"tla-py can't check {path.name}: no actions or rules found. Define them at module level.")
         return EXIT_UNTRANSLATABLE
     engine = options.engine
-    if engine == "tlc" and options.crashes:
-        print("Crash mode runs the Python directly: TLC's translation can't tell one exception from another.")
+    if engine == "manyan" and (unsupported := sorted({o.name for o in tlc_options} - MANYAN_OPTIONS)):
+        print(f"tla-py: Manyan takes only -workers and -deadlock of TLC's options, not {', '.join(unsupported)}")
+        return EXIT_COMMAND_LINE
+    if engine in ("tlc", "manyan") and options.crashes:
+        print("Crash mode runs the Python directly: the TLA+ translation can't tell one exception from another.")
         engine = "python"
-    if engine == "tlc" and uses_real_code_features(model):
+    if engine in ("tlc", "manyan") and uses_real_code_features(model):
         print(
-            "This model declares an environment or max_calls, which TLC's translation doesn't cover: "
+            "This model declares an environment or max_calls, which the TLA+ translation doesn't cover: "
             "checking it by running the Python directly."
         )
         engine = "python"
@@ -140,13 +145,14 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
             workdir=options.emit_tla,
             max_tasks=options.max_tasks,
             settings=tlc_settings,
+            checker=engine,
         )
     except (TranslationError, TranslationGapError) as error:
-        print(f"tla-py can't check {path.name} with TLC: {error}")
+        print(f"tla-py can't check {path.name} with {_CHECKER_NAMES[engine]}: {error}")
         print("Run it with --engine python to check it by running the Python directly.")
         return EXIT_UNTRANSLATABLE
     except (TlcError, ReleaseError) as error:
-        print(f"tla-py couldn't run TLC: {error}")
+        print(f"tla-py couldn't run {_CHECKER_NAMES[engine]}: {error}")
         return EXIT_TLC_FAILED
     if options.emit_tla:
         (options.emit_tla / "tlc-output.txt").write_text(run.output)
@@ -159,7 +165,8 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         direct = _check_directly(model, settings)
         differences = find_differences(direct, run.result)
         if differences:
-            print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
+            checker = _CHECKER_NAMES[engine]
+            print(f"tla-py bug: {checker}'s verdict on the TLA+ translation disagrees with running the Python:")
             for difference in differences:
                 print(f"  {difference}")
             return EXIT_DISAGREEMENT

@@ -36,6 +36,7 @@ CALLS = 24
 STATES = 4
 LOAD_SECONDS = 20.0
 CALL_SECONDS = 0.5
+SOURCES = ("how the code uses it", "the checks and hints of the code it reaches", "its default", "its documentation")
 CUT_SHORT = "the file crashed or hung the run"
 TOOL = sys.monitoring.COVERAGE_ID
 NOT_PUBLIC = re.compile(
@@ -117,10 +118,14 @@ def call_all(model: Model, lines: Lines, score: Score) -> None:
     raising = _raise_lines()
     for action in model.actions:
         score.counts["called"] += 1
+        # The weakest thing said about any of its parameters is what the call goes by.
+        said = " ".join(model.notes.get(action.name, ()))
+        source = next((source for source in SOURCES if f"going by {source}" in said), "its hints")
         for state in spread(model.initial_states, STATES):
             for arguments in spread(action.argument_lists, CALLS // STATES if len(model.initial_states) > 1 else CALLS):
                 ending = _call(model, state, action, arguments, lines, raising)  # type: ignore[arg-type]
                 score.counts[f"calls {ending}"] += 1
+                score.counts[f"  {ending}, going by {source}"] += 1
                 if ending in ("returned", "raised"):
                     lines.keep()
                 elif ending == "refused":

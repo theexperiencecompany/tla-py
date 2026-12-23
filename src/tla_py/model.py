@@ -5,7 +5,6 @@ import copy
 import functools
 import importlib.util
 import inspect
-import itertools
 import math
 import re
 import sys
@@ -16,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
-from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values, thinned
+from tla_py.domains import KEYWORD_NAMES, UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.evidence import OneOf, hints_with_evidence
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
@@ -48,6 +47,11 @@ class Action:
     kinds: tuple[tuple[str, inspect._ParameterKind], ...] = ()
     is_async: bool = False
     domains: tuple[tuple[object, ...], ...] = ()
+
+    @property
+    def is_sampled(self) -> bool:
+        """True when argument_lists holds only some of the combinations the domains make."""
+        return len(self.argument_lists) < math.prod(len(domain) for domain in self.domains)
 
     def _split(self, arguments: tuple[object, ...]) -> tuple[list[object], dict[str, object]]:
         positional: list[object] = []
@@ -208,24 +212,23 @@ def load_model(path: Path) -> Model:
         found: list[str] = [target.note] if target.note else []
         try:
             domains = parameter_domains(target.definition, parameters, found)
+            argument_lists = arguments_of(domains, found)
         except UnlistableTypeError as error:
             skipped.append((name, str(error)))
             continue
         if found:
             notes[name] = tuple(found)
         kinds = tuple((parameter.name, parameter.kind) for parameter in parameters.values())
-        actions.append(
-            Action(name, target.call, tuple(itertools.product(*domains)), kinds, target.is_async, tuple(domains))
-        )
+        actions.append(Action(name, target.call, argument_lists, kinds, target.is_async, tuple(domains)))
     action_names = {action.name for action in actions}
     for name in declarations.fairness:
         if name not in action_names:
             raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
-    initial_states = tuple(
-        {**base, **dict(zip(unset_values, combination, strict=True))}
-        for combination in itertools.product(*unset_values.values())
-    )
+    starts, is_every = combined(list(unset_values.values()))
+    if not is_every:
+        notes["starting states"] = (f"{len(starts)}, a sample of what {', '.join(unset_values)} may hold",)
+    initial_states = tuple({**base, **dict(zip(unset_values, combination, strict=True))} for combination in starts)
     shown = tuple(name for name in state_names if name in written or name in unset_values) or state_names
     raise_lines = frozenset(
         line
@@ -476,12 +479,16 @@ def parameter_domains(
         if has_default and not any(_same(value, parameter.default) for value in values):
             values = [*values, parameter.default]
         domains.append(tuple(values))
-    count = math.prod(len(domain) for domain in domains)
-    if count > MAX_VALUES:
-        domains = thinned(domains)
-        tried = math.prod(len(domain) for domain in domains)
-        notes.append(f"with {tried:,} of the {count:,} argument lists its parameters make, spread evenly")
     return domains
+
+
+def arguments_of(domains: list[tuple[object, ...]], notes: list[str]) -> tuple[tuple[object, ...], ...]:
+    """Every argument list the domains make, or a sample when there are too many to try."""
+    lists, is_every = combined(domains)
+    if not is_every:
+        count = math.prod(len(domain) for domain in domains)
+        notes.append(f"with {len(lists):,} of the {count:,} argument lists its parameters make, a sample")
+    return tuple(lists)
 
 
 def _same(value: object, other: object) -> bool:

@@ -203,13 +203,12 @@ def test_a_typed_constructor_lists_the_objects_it_accepts():
     assert [pool.name for pool in list_values(Pool)] == ["", "a", "b", "p"]
 
 
-def test_a_constructor_with_too_many_combinations_varies_one_default_at_a_time():
+def test_a_constructor_with_too_many_combinations_is_sampled():
     notes: list[str] = []
     made = {wide.values for wide in list_values(Wide, notes)}
-    assert (0, 0, 0, 0, 0, -3) in made
-    assert (3, 0, 0, 0, 0, 0) in made
-    assert any(0 not in values for values in made)
-    assert notes == ["Wide takes only some of the values its parts could, spread evenly"]
+    assert 150 < len(made) <= 200
+    assert all({values[position] for values in made} == set(range(-3, 4)) for position in range(6))
+    assert notes == ["Wide takes 200 combinations of the values its parts could, a sample"]
 
 
 def test_a_constructor_without_hints_is_named():

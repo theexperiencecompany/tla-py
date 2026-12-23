@@ -40,6 +40,9 @@ def main() -> None:
             f"{counts['functions run'] / counts['functions']:.1%} of {counts['functions']:,} functions, "
             f"noise {counts['calls crashed'] / max(calls, 1):.1%} of {calls:,} calls"
         )
+        for source in sorted({name.split(", ", 1)[1] for name in counts if name.startswith("  ")}):
+            made = sum(count for name, count in counts.items() if name.endswith(source))
+            print(f"    {counts[f'  crashed, {source}'] / made:6.1%} noise in {made:,} calls {source}")
         if folder == Path(sys.argv[-1]):
             for why, count in lost.most_common(SHOWN):
                 print(f"  {count / len(shares):6.1%}  {why}")

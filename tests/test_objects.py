@@ -90,10 +90,10 @@ def test_a_model_that_contains_itself_is_refused_by_name():
 def test_a_model_too_wide_is_tried_with_values_spread_over_every_field():
     notes: list[str] = []
     made = list_values(Wide, notes)
-    assert 1_000 < len(made) <= 10_000
-    assert notes == ["Wide takes only some of the values its parts could, spread evenly"]
-    widest = {len(value) for item in made for value in vars(item).values()}
-    assert {0, 3} <= widest
+    assert len(made) == 500
+    assert notes == ["Wide takes 500 combinations of the values its parts could, a sample"]
+    # Every one of the 400 lists a field can hold is in the sample.
+    assert {len({tuple(getattr(item, name)) for item in made}) for name in ("a", "b", "c")} == {400}
 
 
 def test_typeddict_optional_keys_may_be_absent_and_annotated_bounds_apply():
@@ -320,9 +320,11 @@ def test_a_function_with_too_many_argument_lists_is_called_with_some_of_them(tmp
         _write(tmp_path, "wide_args", "def step(flags: list[bool], counts: list[int], on: bool) -> None:\n    pass\n")
     )
     (step,) = model.actions
-    assert 5_000 < len(step.argument_lists) <= 10_000
-    assert ([True, True, True], [3, 3, 3], True) in step.argument_lists
-    assert model.notes["step"][0].endswith("of the 12,000 argument lists its parameters make, spread evenly")
+    assert (len(step.argument_lists), step.is_sampled) == (500, True)
+    assert {len({repr(chosen[position]) for chosen in step.argument_lists}) for position in range(3)} == {15, 400, 2}
+    assert model.notes["step"] == ("with 500 of the 12,000 argument lists its parameters make, a sample",)
+    with pytest.raises(TranslationError, match="too many argument lists to try them all"):
+        translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=10)
 
 
 def test_a_set_of_objects_reached_after_a_step_is_a_reported_limit(tmp_path: Path, capsys):

@@ -745,6 +745,10 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
     def _bindings(self, action: Action) -> str:
         """Each parameter bound to its values, as Next and the fairness conjuncts quantify over them."""
         function = self.functions[action.name]
+        if action.is_sampled:
+            raise TranslationError(
+                f"{action.name} takes too many argument lists to try them all, and TLC would: a sample runs in Python"
+            )
         return ", ".join(
             f"a_{param} \\in {{{', '.join(self._argument_literal(value, param, function) for value in domain)}}}"
             for param, domain in zip(function.params, action.domains, strict=True)

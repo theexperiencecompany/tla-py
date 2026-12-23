@@ -3,7 +3,7 @@
 import ast
 import functools
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -66,6 +66,8 @@ class Result:
     property_name: str = ""
     # The direct engine's state graph when the model has liveness properties, to check another engine's lasso.
     graph: object = field(default=None, repr=False, compare=False)
+    # The module state in each distinct state a passing search reached, for the cross-check; None when not kept.
+    states: Iterable[State] | None = field(default=None, repr=False, compare=False)
 
 
 def evaluate_properties(

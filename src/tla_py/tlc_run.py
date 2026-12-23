@@ -30,6 +30,8 @@ JVM_OPTIONS = ("-XX:+UseParallelGC", TLC_THREAD_STACK, *ENCODINGS)
 SEARCH_OPTIONS = ("-nowarning", "-noGenerateSpecTE")
 # The Java properties that name a runtime: another JDK, or another build of one, prints others.
 JAVA_IDENTITY = ("java.home", "java.vm.vendor", "java.vm.version", "java.runtime.version")
+# The file TLC wrote every distinct state it reached to, in the directory of the search's module.
+REACHED_FILE = "reached.dump"
 PASSED_LINE = "Model checking completed. No error has been found."
 # Lines TLC prints as it moves from one phase to the next, in order.
 PHASE_MARKERS = (
@@ -104,19 +106,33 @@ def search(
         workers = (settings.workers or 1) if settings.is_simulation else 1
         return _Run(_command(java, directory, workers) + arguments).wait()
     workers = settings.workers or search_workers()
-    single = _Run(_command(java, directory, 1) + arguments)
+    single = _Run(_command(java, directory, 1) + _dump(directory, 1) + arguments)
     finished: queue.Queue[_Run] = queue.Queue()
     single.notify(finished)
     if workers == 1 or _exits_within(finished, RACE_AFTER_SECONDS):
-        return single.wait()
-    parallel = _Run(_command(java, directory, workers) + arguments)
+        return _answer(single, directory, 1)
+    parallel = _Run(_command(java, directory, workers) + _dump(directory, workers) + arguments)
     parallel.notify(finished)
     first = finished.get()
     if first is parallel and PASSED_LINE in parallel.output():
         single.kill()
-        return parallel.wait()
+        return _answer(parallel, directory, workers)
     parallel.kill()
-    return single.wait()
+    return _answer(single, directory, 1)
+
+
+def _dump(directory: Path, workers: int) -> list[str]:
+    """Have TLC write each distinct state to a file of this run's own: two runs race in one directory."""
+    return ["-dump", str(directory / f"reached-{workers}.dump")]
+
+
+def _answer(run: "_Run", directory: Path, workers: int) -> tuple[str, dict[str, float]]:
+    """The output and phases of the run that decides, its states kept as REACHED_FILE."""
+    answer = run.wait()
+    dumped = directory / f"reached-{workers}.dump"
+    if dumped.is_file():
+        dumped.replace(directory / REACHED_FILE)
+    return answer
 
 
 def _exits_within(finished: "queue.Queue[_Run]", seconds: float) -> bool:

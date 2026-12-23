@@ -7,7 +7,7 @@ import pytest
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
-from tla_py.tlc import run_tlc
+from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import Outcome
 
@@ -494,7 +494,7 @@ def test_shared_containers_agree_with_python(source: str, outcome: Outcome, tmp_
     model = load_model(path)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is outcome
 
 
@@ -529,5 +529,16 @@ def test_library_code_with_a_refused_lambda_stops_only_where_it_runs(tmp_path: P
     model = load_model(path)
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is tlc.outcome is Outcome.INVARIANT
+
+
+def test_a_list_inside_itself_stops_the_check_instead_of_hanging_tlc(tmp_path: Path):
+    path = tmp_path / "cycle.py"
+    path.write_text(
+        "items: list[object] = []\nn = 0\n\ndef make_cycle() -> None:\n    global n\n    if not items:\n"
+        "        items.append(items)\n    n = len(items)\n"
+    )
+    model = load_model(path)
+    with pytest.raises(TranslationGapError, match="contains itself"):
+        run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc")

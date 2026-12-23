@@ -1457,6 +1457,7 @@ def _liveness(search: _Search) -> Result:
     if found is None:
         result = search.finish(Outcome.PASSED)
         result.graph = tracker.graph
+        result.states = [node.state for node in search.seen.values()]
         return result
     temporal, path, back_to = found
     trace = tracker.lasso_steps(path, lambda key: search.seen[key].state)

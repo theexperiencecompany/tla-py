@@ -179,7 +179,7 @@ def test_tlc_agrees_with_python(name: str, tmp_path: Path):
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path).result
     assert tlc.outcome is direct.outcome
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))

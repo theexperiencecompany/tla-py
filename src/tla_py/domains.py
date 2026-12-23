@@ -82,6 +82,11 @@ class Constraints:
         """Add the constraints of every metadata object that names one (annotated_types, Pydantic, ...)."""
         found = dict(vars(self))
         for item in metadata:
+            # Pydantic's Field(gt=0) inside Annotated keeps its constraints one level down.
+            nested = getattr(item, "metadata", None)
+            if isinstance(nested, list | tuple):
+                found = vars(Constraints(**found).merge(nested))
+                continue
             for name in CONSTRAINT_NAMES:
                 value = getattr(item, name, None)
                 if value is not None:
@@ -97,7 +102,7 @@ class Constraints:
             lambda: self.ge is None or value >= self.ge,  # type: ignore[operator]
             lambda: self.lt is None or value < self.lt,  # type: ignore[operator]
             lambda: self.le is None or value <= self.le,  # type: ignore[operator]
-            lambda: self.multiple_of is None or value % self.multiple_of == 0,  # type: ignore[operator]
+            lambda: self.multiple_of is None or _is_multiple(value, self.multiple_of),
             lambda: self.min_length is None or len(value) >= self.min_length,  # type: ignore[arg-type]
             lambda: self.max_length is None or len(value) <= self.max_length,  # type: ignore[arg-type]
             # Pydantic matches a pattern anywhere in the string, as re.search does.
@@ -107,6 +112,14 @@ class Constraints:
             return all(check() for check in checks)
         except TypeError:
             return False
+
+    def between(self) -> list[object]:
+        """For a float range closed on both sides: its middle and quarter points, which no step of 1 may reach."""
+        low = self.gt if self.ge is None else self.ge
+        high = self.lt if self.le is None else self.le
+        if not (isinstance(low, int | float) and isinstance(high, int | float)):
+            return []
+        return [low + (high - low) * part for part in (0.5, 0.25, 0.75)]
 
     def bounds(self) -> list[object]:
         """The numbers at each edge of a numeric range, so a boundary bug is reached."""
@@ -121,6 +134,17 @@ class Constraints:
 
     def __str__(self) -> str:
         return ", ".join(f"{name}={value!r}" for name, value in vars(self).items() if value is not None)
+
+
+def _is_multiple(value: object, step: object) -> bool:
+    """Whether value is a multiple of step, a float within Pydantic's tolerance; no value is a multiple of 0."""
+    if not step:
+        return False
+    remainder = value % step  # type: ignore[operator]
+    if not isinstance(remainder, float):
+        return remainder == 0
+    tolerance = abs(value) / 1e9  # type: ignore[arg-type]
+    return abs(remainder) <= tolerance or abs(abs(remainder) - abs(step)) <= tolerance  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -164,7 +188,7 @@ class _Lister:
 
     def _constrained(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
         if hint in (int, float):
-            candidates = [*(NUMBERS if hint is int else FLOATS), *constraints.bounds()]
+            candidates = [*(NUMBERS if hint is int else (*FLOATS, *constraints.between())), *constraints.bounds()]
             values = _dedupe(hint(value) for value in candidates if constraints.admits(hint(value)))  # type: ignore[operator]
         elif hint in (str, bytes):
             lengths = [length for length in (constraints.min_length, constraints.max_length) if length is not None]
@@ -430,6 +454,8 @@ def _dedupe(values: Iterable[object]) -> list[object]:
 
 
 def _key(value: object) -> object:
+    if isinstance(value, float):
+        return fingerprint(value)  # -0.0 and 0.0 both stay
     try:
         key = (type(value), value)
         hash(key)

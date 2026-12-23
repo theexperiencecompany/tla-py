@@ -174,7 +174,7 @@ def test_tlc_agrees_with_python_on_objects(name: str, outcome: Outcome, tmp_path
     model = load_model(MODELS / "objects" / f"{name}.py")
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path).result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.outcome is outcome
 
 
@@ -235,7 +235,7 @@ def test_attributes_of_an_imported_object_nothing_changes_are_constants(tmp_path
     assert explain(model) == {"bump": None, "bounded": None}
     direct = check(model, **SETTINGS)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
-    assert find_differences(direct, tlc) == []
+    assert find_differences(model, direct, tlc) == []
     assert direct.distinct == 3
 
 

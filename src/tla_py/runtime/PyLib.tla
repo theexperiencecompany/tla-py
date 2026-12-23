@@ -19,6 +19,7 @@ IsAscii(s) == \A i \in 1..Len(s) : OrdTab[Ch(s, i)] < 128
 (* type(x): a built-in value's type by name, an object's or Enum member's class by tla-py's name for it. *)
 PyTypeOf(x) ==
   CASE x.t = "ref" -> PyType("ref:" \o x.cls) [] x.t = "enum" -> PyType("enum:" \o x.cls)
+    [] IsMember(x) -> PyType("enum:" \o x.en.cls)
     [] x.t \in {"exc", "match", "pattern", "lock", "factory"} -> Gap("type() of a " \o x.t)
     [] OTHER -> PyType(TypeName(x))
 (* len(x) for the value an object's __len__ returned. *)
@@ -106,8 +107,8 @@ GetSlice(c, lo, hi, st) ==
   ELSE IF c.t \in {"str", "bytes"}
     THEN LET ps == SlicePositions(Len(c.v), lo, hi, st) IN
          IF st.t = "none" \/ Num(st) = 1
-           THEN [c EXCEPT !.v = IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1)]
-         ELSE [c EXCEPT !.v = Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)])]
+           THEN [Plain(c) EXCEPT !.v = IF ps = <<>> THEN "" ELSE SubSeq(c.v, ps[1] + 1, ps[Len(ps)] + 1)]
+         ELSE [Plain(c) EXCEPT !.v = Concat([i \in DOMAIN ps |-> Ch(c.v, ps[i] + 1)])]
   ELSE LET ps == SlicePositions(Len(c.v), lo, hi, st) IN [Plain(c) EXCEPT !.v = [i \in DOMAIN ps |-> c.v[ps[i] + 1]]]
 
 ----------------------------------------------------------------------------
@@ -142,7 +143,8 @@ ReprOf(x) ==
   ELSE IF Showable(x) THEN PyStr(Shown(x)) ELSE Gap("repr() of " \o TypeName(x) \o ", whose text tla-py can't build exactly")
 (* str(x): an exception the model raised shows its message; one Python raised, a text tla-py doesn't copy. *)
 StrOf(x) ==
-  CASE x.t = "str" -> x
+  CASE IsMember(x) -> PyStr(x.en.s)
+    [] x.t = "str" -> x
     [] x.t = "bytes" -> PyStr(Repr(x))
     [] x.t = "timedelta" -> PyStr(DeltaText(x))
     [] x.t = "datetime" -> PyStr(IsoText(x, " "))
@@ -241,10 +243,10 @@ MStrip(x, chars, name, left, right) ==
        IF c.t \notin {"none", x.t} THEN (IF x.t = "str" THEN Err("TypeError", name \o " arg must be None or str") ELSE NotBytesLike(c))
        ELSE LET cs == IF c.t # "none" THEN CharsOf(c.v) ELSE IF x.t = "str" THEN Whitespace ELSE CSpace
                 l == IF left THEN LStripChars(x.v, cs) ELSE x.v
-            IN [x EXCEPT !.v = IF right THEN RStripChars(l, cs) ELSE l]
+            IN [Plain(x) EXCEPT !.v = IF right THEN RStripChars(l, cs) ELSE l]
 
-MLower(x) == IF ~IsText(x) THEN NoAttribute(x, "lower") ELSE [x EXCEPT !.v = MapStr(x.v, LowerTab)]
-MUpper(x) == IF ~IsText(x) THEN NoAttribute(x, "upper") ELSE [x EXCEPT !.v = MapStr(x.v, UpperTab)]
+MLower(x) == IF ~IsText(x) THEN NoAttribute(x, "lower") ELSE [Plain(x) EXCEPT !.v = MapStr(x.v, LowerTab)]
+MUpper(x) == IF ~IsText(x) THEN NoAttribute(x, "upper") ELSE [Plain(x) EXCEPT !.v = MapStr(x.v, UpperTab)]
 MCasefold(x) == IF x.t # "str" THEN NoAttribute(x, "casefold") ELSE PyStr(MapStr(x.v, LowerTab))
 MSwapcase(x) == IF x.t # "str" THEN NoAttribute(x, "swapcase") ELSE PyStr(MapStr(x.v, SwapTab))
 MCapitalize(x) ==
@@ -358,7 +360,7 @@ MReplace(x, old, new, count) ==
   ELSE IF old.t # "str" /\ x.t = "str" THEN Err("TypeError", "replace() argument 1 must be str, not " \o ArgName(old))
   ELSE IF new.t # "str" /\ x.t = "str" THEN Err("TypeError", "replace() argument 2 must be str, not " \o ArgName(new))
   ELSE LET c == Opt(count, PyInt(-1)) IN
-       IF ~IsNum(c) THEN NotInteger(c) ELSE [x EXCEPT !.v = ReplaceStr(x.v, old.v, new.v, Num(c))]
+       IF ~IsNum(c) THEN NotInteger(c) ELSE [Plain(x) EXCEPT !.v = ReplaceStr(x.v, old.v, new.v, Num(c))]
 
 RECURSIVE Word(_)
 Word(s) == IF s = "" \/ IsSpaceC(Ch(s, 1)) THEN "" ELSE Ch(s, 1) \o Word(Rest(s))
@@ -466,7 +468,7 @@ MJoin(x, items) ==
          THEN LET i == CHOOSE i \in 1..Len(it.v) : it.v[i].t # x.t /\ \A j \in 1..(i - 1) : it.v[j].t = x.t IN
               Err("TypeError", "sequence item " \o ToString(i - 1) \o ": expected "
                                \o (IF x.t = "str" THEN "str instance" ELSE "a bytes-like object") \o ", " \o TypeName(it.v[i]) \o " found")
-       ELSE [x EXCEPT !.v = StrJoin(x.v, [i \in 1..Len(it.v) |-> it.v[i].v])]
+       ELSE [Plain(x) EXCEPT !.v = StrJoin(x.v, [i \in 1..Len(it.v) |-> it.v[i].v])]
 
 RECURSIVE Pad(_, _)
 Pad(c, n) == IF n <= 0 THEN "" ELSE c \o Pad(c, n - 1)
@@ -575,6 +577,8 @@ NoSpec == [fill |-> "", align |-> "", sign |-> "", zero |-> FALSE, width |-> 0, 
 (* format(x, spec), spec parsed into its fields; an empty spec is str(x). *)
 FormatValue(x, spec) ==
   CASE spec = NoSpec -> StrOf(x)
+    (* A member of a class such as (str, Enum) formats its str(); a StrEnum's or IntEnum's, its value. *)
+    [] IsMember(x) /\ ~x.en.byValue -> FormatText(x.en.s, spec)
     (* int, str and float parse the spec alike, and refuse "," in base 16, 8 or 2 before they format. *)
     [] spec.grouping = "," /\ spec.type \in {"x", "X", "o", "b"} /\ (IsNum(x) \/ x.t \in {"str", "float"}) ->
          Err("ValueError", "Cannot specify ',' with '" \o spec.type \o "'.")
@@ -859,10 +863,11 @@ MStrftime(x, f) ==
 PyTypeName(x) ==
   CASE x.t = "exc" -> PyStr(x.cls)
     [] x.t = "ref" -> PyStr(x.cn)
-    [] x.t = "enum" ->
+    [] x.t = "enum" \/ IsMember(x) ->
          (* tla-py renames a second class of one name with a trailing _, so such a name may not be Python's. *)
-         IF SubSeq(x.cls, Len(x.cls), Len(x.cls)) = "_" THEN Gap("type(x).__name__ of a class named with a trailing _")
-         ELSE PyStr(x.cls)
+         LET cls == TypeName(x) IN
+         IF SubSeq(cls, Len(cls), Len(cls)) = "_" THEN Gap("type(x).__name__ of a class named with a trailing _")
+         ELSE PyStr(cls)
     [] x.t = "none" -> PyStr("NoneType")
     [] x.t = "tz" -> PyStr("timezone")
     [] x.t = "match" -> PyStr("Match")

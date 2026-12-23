@@ -21,7 +21,8 @@ PyNamedTuple(n, cls, f, s) == [t |-> "tuple", v |-> s, n |-> n, cls |-> cls, f |
 (* A dict subclass's dict: a dict that knows its class, so d[k] can run its __missing__. *)
 TagDict(d, n, cls) == IF d.t # "dict" THEN d ELSE [t |-> "dict", k |-> d.k, v |-> d.v, n |-> n, cls |-> cls]
 (* The plain tuple or dict a namedtuple or a dict subclass's dict holds: what slicing, + and copy() make. *)
-Plain(x) == IF x.t = "tuple" THEN PyTuple(x.v) ELSE IF x.t = "dict" THEN PyDict(x.k, x.v) ELSE x
+(* x without the subclass it is of: a namedtuple, a dict subclass, or a str or int Enum member. *)
+Plain(x) == IF x.t \in {"int", "str"} THEN [t |-> x.t, v |-> x.v] ELSE IF x.t = "tuple" THEN PyTuple(x.v) ELSE IF x.t = "dict" THEN PyDict(x.k, x.v) ELSE x
 Unbound == [t |-> "unbound"]
 PyNotImplemented == [t |-> "notimpl"]
 (* A class as a value, by its name: a built-in type's own, "ref:" or "enum:" and tla-py's name for a model's. *)
@@ -46,13 +47,13 @@ Call(F(_), e) == F(e)
 Read(x) == IF x.t = "unbound" THEN Err("UnboundLocalError", "local variable referenced before assignment") ELSE x
 
 SeqKinds == {"list", "tuple", "range", "dict_keys", "dict_values", "dict_items"}
+(* A str or int that is a member of an Enum: en holds the member's class, name, value, str() and repr(). *)
+IsMember(x) == x.t \in {"int", "str"} /\ "en" \in DOMAIN x
 TypeName(x) ==
   CASE x.t = "none" -> "NoneType" [] x.t \in {"datetime", "timedelta"} -> "datetime." \o x.t
-    [] x.t = "tz" -> "datetime.timezone" [] x.t = "notimpl" -> "NotImplementedType" [] x.t = "type" -> "type" [] x.t = "gen" -> "generator" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] x.t \in {"tuple", "dict"} /\ "n" \in DOMAIN x -> x.n [] OTHER -> x.t
+    [] x.t = "tz" -> "datetime.timezone" [] x.t = "notimpl" -> "NotImplementedType" [] x.t = "type" -> "type" [] x.t = "gen" -> "generator" [] x.t = "ref" -> x.cn [] x.t = "enum" -> x.cls [] IsMember(x) -> x.en.cls [] x.t \in {"tuple", "dict"} /\ "n" \in DOMAIN x -> x.n [] OTHER -> x.t
 (* An object lives in the heap; a value refers to it by id. cls, eq and hash are its class's, fixed. *)
 IsRef(x) == x.t = "ref"
-(* A member of an Enum: class, member name, value, and its str or int mixin value (PyNone if none). *)
-HasBase(x) == x.t = "enum" /\ x.b.t # "none"
 IsNum(x) == x.t = "int" \/ x.t = "bool"
 Num(x) == IF x.t = "bool" THEN (IF x.v THEN 1 ELSE 0) ELSE x.v
 FloorDiv(x, y) == IF y > 0 THEN x \div y ELSE (-x) \div (-y)
@@ -231,7 +232,8 @@ DateTimeRepr(dt) ==
 
 RECURSIVE Repr(_)
 Repr(x) ==
-  CASE x.t = "int" -> ToString(x.v)
+  CASE IsMember(x) -> x.en.r
+    [] x.t = "int" -> ToString(x.v)
     [] x.t = "bool" -> IF x.v THEN "True" ELSE "False"
     [] x.t = "none" -> "None"
     [] x.t = "notimpl" -> "NotImplemented"
@@ -253,17 +255,13 @@ Repr(x) ==
 
 ExcText(x) == IF x.t = "str" THEN x.v ELSE Repr(x)
 
-RECURSIVE Eq(_, _), EnumEq(_, _)
-(* Python's == between an Enum member and anything: a str or int mixin compares by its value. *)
-EnumEq(a, b) ==
-  IF a.t = "enum" /\ b.t = "enum" /\ a.cls = b.cls THEN a.n = b.n
-  ELSE LET x == IF a.t = "enum" THEN a.b ELSE a
-           y == IF b.t = "enum" THEN b.b ELSE b
-       IN ~(a.t = "enum" /\ a.b.t = "none") /\ ~(b.t = "enum" /\ b.b.t = "none") /\ Eq(x, y)
+RECURSIVE Eq(_, _)
+(* == between a plain Enum member and anything: only the same member. A str or int member is a str or an int. *)
+EnumEq(a, b) == a.t = b.t /\ a.cls = b.cls /\ a.n = b.n
 
 (* The first two arms are fast paths for the common kinds; the rest is the general rule. *)
 Eq(a, b) ==
-  IF a.t = "str" /\ b.t # "enum" THEN b.t = "str" /\ a.v = b.v
+  IF a.t = "str" THEN b.t = "str" /\ a.v = b.v
   ELSE IF a.t = "int" /\ b.t = "int" THEN a.v = b.v
   ELSE IF a.t = "enum" \/ b.t = "enum" THEN EnumEq(a, b)
   ELSE IF a.t = "ref" /\ b.t = "ref" /\ a.id = b.id THEN TRUE
@@ -296,12 +294,11 @@ Hashable(x) ==
 
 Unhashable(x) == Err("TypeError", "unhashable type: '" \o TypeName(x) \o "'")
 
-(* Eq(k, str s) and Eq(k, int n) for a dict key k: a str or int mixin Enum member equals its value. *)
-StrKeyIs(k, s) == (k.t = "str" /\ k.v = s) \/ (k.t = "enum" /\ k.b.t = "str" /\ k.b.v = s)
+(* Eq(k, str s) and Eq(k, int n) for a dict key k. *)
+StrKeyIs(k, s) == k.t = "str" /\ k.v = s
 IntKeyIs(k, n) ==
   \/ IsNum(k) /\ Num(k) = n
   \/ k.t = "float" /\ k.k = 0 /\ k.n = n
-  \/ k.t = "enum" /\ IsNum(k.b) /\ Num(k.b) = n
 
 (* A str or int key inlines what Eq does for its kind, a hot path.         *)
 KeyIndex(ks, key) ==
@@ -317,7 +314,7 @@ SetHas(s, x) == \E y \in s : Eq(y, x)
 
 RECURSIVE Truthy(_)
 Truthy(x) ==
-  CASE x.t = "enum" -> x.b.t = "none" \/ Truthy(x.b)
+  CASE x.t = "enum" -> TRUE
     [] x.t = "bool" -> x.v
     [] x.t = "int" -> x.v # 0
     [] x.t = "float" -> x.n # 0
@@ -342,7 +339,7 @@ PyLen(x) ==
 (* Arithmetic                                                              *)
 
 BinTypeError(op, a, b) ==
-  IF HasBase(a) \/ HasBase(b) \/ IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
+  IF IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
   ELSE Err("TypeError", "unsupported operand type(s) for " \o op \o ": '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
 RECURSIVE Repeat(_, _)
@@ -385,7 +382,7 @@ Add(a, b) ==
   ELSE IF IsReal(a) /\ IsReal(b) THEN LET c == Common(a, b) IN Norm(c.a + c.b, c.k)
   ELSE IF a.t = "str" /\ b.t = "str" THEN PyStr(a.v \o b.v)
   ELSE IF a.t = b.t /\ a.t \in {"list", "tuple", "bytes"} THEN [Plain(a) EXCEPT !.v = a.v \o b.v]
-  ELSE IF a.t = "bytes" /\ ~IsRef(b) /\ ~HasBase(b) THEN Err("TypeError", "can't concat " \o TypeName(b) \o " to bytes")
+  ELSE IF a.t = "bytes" /\ ~IsRef(b) THEN Err("TypeError", "can't concat " \o TypeName(b) \o " to bytes")
   ELSE BinTypeError("+", a, b)
 
 Sub(a, b) ==
@@ -502,7 +499,7 @@ Abs(a) == IF IsNum(a) THEN PyInt(IF Num(a) < 0 THEN -Num(a) ELSE Num(a)) ELSE IF
 (* Comparison                                                              *)
 
 CompareTypeError(op, a, b) ==
-  IF HasBase(a) \/ HasBase(b) \/ IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
+  IF IsRef(a) \/ IsRef(b) THEN Gap(op \o " on an object")
   ELSE Err("TypeError", "'" \o op \o "' not supported between instances of '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
 
 CmpInt(op, x, y) == CASE op = "<" -> x < y [] op = "<=" -> x <= y [] op = ">" -> x > y [] OTHER -> x >= y
@@ -610,6 +607,10 @@ DelItem(c, i) ==
               IF j = 0 THEN Err("KeyError", Repr(i)) ELSE [c EXCEPT !.k = RemoveAt(@, j), !.v = RemoveAt(@, j)]
     [] OTHER -> Err("TypeError", "'" \o TypeName(c) \o "' object doesn't support item deletion")
 
+(* .name and .value of an Enum member, whose class, name and value m holds. *)
+MemberField(m, name) ==
+  CASE name \in {"value", "_value_"} -> m.v [] name \in {"name", "_name_"} -> PyStr(m.n)
+    [] OTHER -> Gap("attribute ." \o name \o " of an Enum member")
 (* x.name of a value that isn't an object: dt.year and the like; any other attribute of a built-in value is a gap, never a guess. *)
 (* A namedtuple's field by name, or the AttributeError Python raises. *)
 NtField(x, name) ==
@@ -618,6 +619,8 @@ NtField(x, name) ==
   ELSE Err("AttributeError", "'" \o x.n \o "' object has no attribute '" \o name \o "'")
 GetField(x, name) ==
   CASE x.t = "tuple" /\ "f" \in DOMAIN x -> NtField(x, name)
+    [] x.t = "enum" -> MemberField(x, name)
+    [] IsMember(x) -> MemberField(x.en, name)
     [] x.t = "datetime" /\ name \in {"year", "month", "day"} -> PyInt(YMD(x.o)[CASE name = "year" -> "y" [] name = "month" -> "m" [] OTHER -> "d"])
     [] x.t = "datetime" /\ name = "hour" -> PyInt(x.s \div 3600)
     [] x.t = "datetime" /\ name = "minute" -> PyInt((x.s % 3600) \div 60)
@@ -633,6 +636,7 @@ GetField(x, name) ==
 (* The items a for loop visits, or an exception.                           *)
 Iter(x) ==
   CASE x.t \in {"ref", "enum"} -> Gap("iterating an object")
+    [] x.t = "type" -> Gap("iterating a class, such as an Enum's members")
     [] x.t \in {"iter", "cref"} -> Gap("using up an iterator other than with next() or a for loop")
     [] x.t \in SeqKinds -> PyTuple(x.v)
     [] x.t = "dict" -> PyTuple(x.k)

@@ -17,7 +17,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 
-PLAIN_TYPES = (bool, int, float, complex, str, bytes)
+PLAIN_TYPES = (bool, int, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.timedelta, uuid.UUID, pathlib.PurePath)
 PYDANTIC_EXTRAS = ("__pydantic_extra__", "__pydantic_private__")
 
@@ -89,6 +89,9 @@ class _Walk:
     def key(self, value: object) -> object:
         if self.hook is not None and (hooked := self.hook(value)) is not None:
             return hooked
+        if isinstance(value, float | complex) and not isinstance(value, enum.Enum):
+            # By text: -0.0 == 0.0 and nan != nan, but a program sees two zeros and one nan.
+            return (type(value).__name__, repr(value))
         if value is None or (isinstance(value, PLAIN_TYPES) and not isinstance(value, enum.Enum)):
             return (type(value).__name__, value)
         if isinstance(value, re.Pattern):

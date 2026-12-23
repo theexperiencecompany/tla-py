@@ -152,7 +152,7 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
             "Python search. A trace it finds is still replayed on the real Python."
         )
     elif not options.no_cross_check:
-        differences = find_differences(_check_directly(model, settings), run.result)
+        differences = find_differences(model, _check_directly(model, settings), run.result)
         if differences:
             print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
             for difference in differences:

@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import datetime
 import enum
+import types
 from collections.abc import Callable
 
 from tla_py.errors import TranslationError
@@ -32,6 +33,8 @@ def to_tla(value: object, refer: Callable[[object], str | None] | None = None, *
         return f'PyType("{"NoneType" if value is type(None) else value.__name__}")'
     if value in (datetime.datetime, datetime.timedelta):
         return f'PyType("datetime.{value.__name__}")'
+    if isinstance(value, enum.Enum):
+        return enum_literal(value)
     if isinstance(value, bool):
         return f"PyBool({'TRUE' if value else 'FALSE'})"
     if isinstance(value, int):
@@ -67,8 +70,6 @@ def to_tla(value: object, refer: Callable[[object], str | None] | None = None, *
         # text doesn't follow string hashing, which changes from one process to the next.
         items = sorted(to_tla(item, refer) for item in value)
         return f"{kind}({{{', '.join(items)}}})"
-    if isinstance(value, enum.Enum):
-        return enum_literal(value)
     if value is DATACLASS_FACTORY:
         # The default a dataclass __init__ declares for a default_factory field: "call the factory".
         return '[t |-> "factory"]'
@@ -82,13 +83,45 @@ def to_tla(value: object, refer: Callable[[object], str | None] | None = None, *
 
 
 def enum_literal(member: enum.Enum) -> str:
-    """An Enum member: its class, name and value, and the value again as the mixin base when it has one."""
-    value = to_tla(member.value)
-    base = value if isinstance(member, int | str) else "PyNone"
-    return (
-        f'[t |-> "enum", cls |-> {string_literal(type(member).__name__)}, n |-> {string_literal(member.name)}, '
-        f"v |-> {value}, b |-> {base}]"
-    )
+    """An Enum member. One that is also a str or an int is that str or int, with the member it is in en.
+
+    Every operation on a str or an int then works on it, and gives a plain str or int, as in Python.
+    """
+    cls = type(member)
+    if isinstance(member, enum.Flag):
+        raise TranslationError(f"tla-py can't translate {cls.__qualname__}, a Flag enum, to TLA+")
+    named = f"cls |-> {string_literal(cls.__name__)}, n |-> {string_literal(member.name)}, v |-> {to_tla(member.value)}"
+    if not isinstance(member, int | str):
+        return f'[t |-> "enum", {named}]'
+    custom = sorted(set(_OPERATOR_HOOKS) & _written_methods(cls))
+    if custom:
+        raise TranslationError(f"{cls.__qualname__} defines {custom[0]}, which tla-py doesn't translate")
+    if isinstance(member, int):
+        kind, held = "int", str(int.__index__(member))
+        to_tla(int.__index__(member))  # refuses one past TLC's integers
+    else:
+        kind, held = "str", string_literal(str.__str__(member))
+    # str() and repr() run the class's own __str__ and __repr__ here, so they are exact.
+    texts = f"s |-> {string_literal(str(member))}, r |-> {string_literal(repr(member))}"
+    is_shown_by_value = "TRUE" if issubclass(cls, enum.ReprEnum) else "FALSE"
+    return f'[t |-> "{kind}", v |-> {held}, en |-> [{named}, {texts}, byValue |-> {is_shown_by_value}]]'
+
+
+# Methods a str or int Enum's body may define that change what an operator or built-in does with a member.
+_OPERATOR_HOOKS = (
+    *("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__", "__hash__", "__bool__", "__len__", "__contains__"),
+    *("__iter__", "__getitem__", "__add__", "__radd__", "__sub__", "__mul__", "__int__", "__index__", "__format__"),
+)
+
+
+def _written_methods(cls: type) -> set[str]:
+    """The methods the code under check wrote on an Enum class; the enum module sets some of its own."""
+    return {
+        name
+        for base in cls.__mro__
+        for name, method in vars(base).items()
+        if isinstance(method, types.FunctionType) and method.__module__ != "enum"
+    }
 
 
 def _class_fields(cls: type) -> str:

@@ -107,9 +107,10 @@ def test_a_tlc_option_manyan_lacks_is_refused_before_anything_runs():
     assert "Manyan takes only -workers and -deadlock" in run.stdout
 
 
-def test_without_java_the_default_engine_is_manyan():
-    run = run_cli(EXAMPLES / "bank.py")
+def test_without_java_the_default_engine_is_manyan(tmp_path: Path):
+    run = run_cli(EXAMPLES / "bank.py", "--emit-tla", str(tmp_path))
     assert run.returncode == 12, run.stdout
+    assert "manyan version" in (tmp_path / "tlc-output.txt").read_text()
     assert "Invariant no_overdraft is violated" in run.stdout
 
 

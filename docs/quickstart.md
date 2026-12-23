@@ -4,7 +4,7 @@ In five minutes you will install tla-py, check a small Python file, read the bug
 
 ## Install
 
-tla-py checks with TLC, which needs Java 11 or later. Without Java, install `tla-python[manyan]` instead: tla-py then checks with [Manyan](https://github.com/soasme/manyan), a TLA+ checker written in C, and the commands stay the same.
+tla-py checks with TLC, which needs Java 11 or later. Without Java, install `tla-python[manyan]` instead: tla-py then checks with [Manyan](https://github.com/soasme/manyan), a TLA+ checker written in C, and the commands stay the same. Only TLC's own options, such as `-simulate`, still need Java.
 
 === "pip"
 
@@ -28,14 +28,14 @@ The first run downloads TLC v1.8.0 into `~/.cache/tla-py` and refuses the file i
 
 ### Without Java: Manyan
 
-No Java? Install [Manyan](https://github.com/soasme/manyan), a TLA+ model checker written in C, and tell tla-py to use it. Nothing is downloaded and no JVM starts:
+No Java? Install [Manyan](https://github.com/soasme/manyan), a TLA+ model checker written in C. tla-py uses it when there is no Java, and `--engine manyan` picks it when there is:
 
 ```shell
 pip install 'tla-python[manyan]'
 tla-py --engine manyan deposit.py
 ```
 
-It checks the same translation and gives the same verdicts, traces and cross-check as TLC. TLC stays the default. See [`--engine`](cli.md#options-for-a-python-model) for what Manyan doesn't take.
+It checks the same translation and gives the same verdicts, traces and cross-check as TLC. See [`--engine`](cli.md#options-for-a-python-model) for what Manyan doesn't take.
 
 ## Write a file to check
 

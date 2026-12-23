@@ -81,12 +81,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--engine",
-        choices=("tlc", "python"),
-        help="tlc: check with TLC, and stop if it can't check this model; python: run the Python directly; "
-        "by default TLC checks what it can and the Python is run directly for the rest",
+        choices=("tlc", "manyan", "python"),
+        help="tlc: check with TLC, which needs Java; manyan: check the same TLA+ with Manyan, which doesn't; "
+        "python: run the Python directly. By default TLC (Manyan without Java) checks what it can, "
+        "and the Python is run directly for the rest",
     )
     parser.add_argument(
-        "--no-cross-check", action="store_true", help="with --engine tlc, skip checking TLC's verdict against Python"
+        "--no-cross-check",
+        action="store_true",
+        help="with --engine tlc or manyan, skip checking the checker's verdict against Python",
     )
     parser.add_argument("--emit-tla", type=Path, help="write the TLA+ module, its config and TLC's output here")
     parser.add_argument(

@@ -14,6 +14,8 @@ from tla_py.determinism import ThreadStartError
 from tla_py.display import show
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
+from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
+from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, load_model
 from tla_py.outside import UntrackedStateError
 from tla_py.realcode import EnvironmentDeclarationError
@@ -22,6 +24,7 @@ from tla_py.replay import ScheduleError, replay
 from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.tlc_options import TlcOption, TlcOptionError, for_python_model
+from tla_py.tlc_run import TlcLaunchError, find_java, java_identity
 from tla_py.tracking import track
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result
@@ -30,6 +33,7 @@ EXIT_COMMAND_LINE = 1
 EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
 EXIT_TLC_FAILED = 5
+_CHECKER_NAMES = {"tlc": "TLC", "manyan": "Manyan"}
 
 EXIT_CODES = {
     Outcome.PASSED: 0,
@@ -113,13 +117,20 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         return EXIT_COMMAND_LINE
     if options.replay is not None:
         return _replay(model, options, real_code, started)
-    engine = options.engine or "tlc"
-    if engine == "tlc" and options.crashes:
-        print("Crash mode runs the Python directly: TLC's translation can't tell one exception from another.")
+    rules = model.properties or model.declarations.temporal or model.declarations.step_rules
+    if not model.actions and not rules and not options.check_deadlock:
+        print(f"tla-py can't check {path.name}: no actions or rules found. Define them at module level.")
+        return EXIT_UNTRANSLATABLE
+    engine = options.engine or _default_engine(tlc_options)
+    if engine == "manyan" and (unsupported := sorted({o.name for o in tlc_options} - MANYAN_OPTIONS)):
+        print(f"tla-py: Manyan takes only -workers and -deadlock of TLC's options, not {', '.join(unsupported)}")
+        return EXIT_COMMAND_LINE
+    if engine in ("tlc", "manyan") and options.crashes:
+        print("Crash mode runs the Python directly: the TLA+ translation can't tell one exception from another.")
         engine = "python"
-    if engine == "tlc" and uses_real_code_features(model):
+    if engine in ("tlc", "manyan") and uses_real_code_features(model):
         why = "keeps state in other files" if tracked else "declares an environment or max_calls"
-        print(f"This model {why}, which TLC's translation doesn't cover: checking it by running the Python directly.")
+        print(f"This model {why}, which the TLA+ translation doesn't cover: checking it by running the Python directly.")
         engine = "python"
     if engine == "python" and tlc_options:
         print("tla-py: TLC's options apply only when TLC checks the model; this one runs on the Python engine")
@@ -144,16 +155,17 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
             workdir=options.emit_tla,
             max_tasks=options.max_tasks,
             settings=tlc_settings,
+            checker=engine,
         )
     except (TranslationError, TranslationGapError) as error:
-        print(f"tla-py can't check {path.name} with TLC: {error}")
+        print(f"tla-py can't check {path.name} with {_CHECKER_NAMES[engine]}: {error}")
         if options.engine is None and not tlc_options:
             print("Checking it by running the Python directly instead.")
             return run_the_python()
         print("Run it with --engine python to check it by running the Python directly.")
         return EXIT_UNTRANSLATABLE
     except (TlcError, ReleaseError) as error:
-        print(f"tla-py couldn't run TLC: {error}")
+        print(f"tla-py couldn't run {_CHECKER_NAMES[engine]}: {error}")
         return EXIT_TLC_FAILED
     if options.emit_tla:
         (options.emit_tla / "tlc-output.txt").write_text(run.output)
@@ -163,14 +175,32 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
             "Python search. A trace it finds is still replayed on the real Python."
         )
     elif not options.no_cross_check:
-        differences = find_differences(model, _check_directly(model, settings), run.result)
+        direct = _check_directly(model, settings)
+        differences = find_differences(model, direct, run.result)
         if differences:
-            print("tla-py bug: TLC's verdict on the TLA+ translation disagrees with running the Python:")
+            checker = _CHECKER_NAMES[engine]
+            print(f"tla-py bug: {checker}'s verdict on the TLA+ translation disagrees with running the Python:")
             for difference in differences:
                 print(f"  {difference}")
             return EXIT_DISAGREEMENT
+        run.result.silent_actions = direct.silent_actions
     _report(model, run.result, time.monotonic() - started, is_simulation=tlc_settings.is_simulation)
     return EXIT_CODES[run.result.outcome]
+
+
+def _default_engine(tlc_options: list[TlcOption]) -> str:
+    """TLC, or Manyan when Java doesn't start and Manyan is installed; an option only TLC takes asks for TLC."""
+    if {option.name for option in tlc_options} - MANYAN_OPTIONS:
+        return "tlc"
+    try:
+        java_identity(find_java())
+    except TlcLaunchError:
+        try:
+            find_manyan()
+        except ManyanLaunchError:
+            return "tlc"
+        return "manyan"
+    return "tlc"
 
 
 def _exception_class(name: str, model: Model) -> type[BaseException]:

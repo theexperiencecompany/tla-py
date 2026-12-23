@@ -13,6 +13,7 @@ import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from tla_py.manyan_run import manyan_version
 from tla_py.release_cache import cache_dir
 from tla_py.tlc_jar import find_jar
 from tla_py.tlc_run import java_identity
@@ -29,8 +30,16 @@ def is_enabled() -> bool:
 
 def key(java: str, files: Mapping[str, str], options: Iterable[str]) -> str:
     """The cache key of a TLC run on these files (name to text) with these JVM and TLC options."""
+    return _digest([FORMAT, *java_identity(java), _jar_digest(find_jar()), *options], files)
+
+
+def key_for_manyan(manyan: str, files: Mapping[str, str], options: Iterable[str]) -> str:
+    """The cache key of a Manyan run on these files with these options: its version and binary stand for the checker."""
+    return _digest([FORMAT, "manyan", manyan_version(manyan), _jar_digest(Path(manyan)), *options], files)
+
+
+def _digest(parts: list[str], files: Mapping[str, str]) -> str:
     digest = hashlib.sha256()
-    parts = [FORMAT, *java_identity(java), _jar_digest(find_jar()), *options]
     for name in sorted(files):
         parts += [name, files[name]]
     for part in parts:

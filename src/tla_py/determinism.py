@@ -348,13 +348,15 @@ Binding = tuple[dict[str, object], str, object, object]
 class _Bindings:
     """Every module attribute holding something replaced inside a step, found again only when modules were added."""
 
-    module_count: int = -1
+    loaded: tuple[int, object] | None = None
     found: list[Binding] = field(default_factory=list)
     time_ordered: dict[int, object] = field(default_factory=dict)
 
     def current(self) -> list[Binding]:
-        if self.module_count != len(sys.modules):
-            self.module_count = len(sys.modules)
+        # The count alone misses a module that took a forgotten one's place; the newest is always last.
+        loaded = (len(sys.modules), next(reversed(sys.modules.values())))
+        if self.loaded is None or loaded[0] != self.loaded[0] or loaded[1] is not self.loaded[1]:
+            self.loaded = loaded
             self.found = self._scan()
         return self.found
 

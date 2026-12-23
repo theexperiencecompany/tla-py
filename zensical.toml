@@ -21,6 +21,7 @@ nav = [
   { "Async and real code" = "async-and-real-code.md" },
   { "Finding bugs" = "finding-bugs.md" },
   { "Bugs found" = "bugs/index.md" },
+  { "Bugs in GAIA" = "bugs-in-gaia.md" },
   { "How it works" = "how-it-works.md" },
   { "Python support" = "python-support.md" },
   { "Parity with TLA-ts" = "parity.md" },

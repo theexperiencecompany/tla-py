@@ -2,16 +2,10 @@
   "babel-format-decimal-pattern-sections": {
     "issue": {
       "number": 1619,
-      "state": "open",
+      "state": "not_planned",
       "url": "https://github.com/python-babel/babel/issues/1619"
     },
-    "prs": [
-      {
-        "number": 1620,
-        "state": "open",
-        "url": "https://github.com/python-babel/babel/pull/1620"
-      }
-    ]
+    "prs": []
   },
   "bitmath-best-prefix-bit": {
     "issue": {
@@ -66,6 +60,11 @@
         "number": 231,
         "state": "open",
         "url": "https://github.com/gruns/furl/pull/231"
+      },
+      {
+        "number": 233,
+        "state": "open",
+        "url": "https://github.com/gruns/furl/pull/233"
       }
     ]
   },
@@ -80,6 +79,11 @@
         "number": 232,
         "state": "open",
         "url": "https://github.com/gruns/furl/pull/232"
+      },
+      {
+        "number": 234,
+        "state": "open",
+        "url": "https://github.com/gruns/furl/pull/234"
       }
     ]
   },
@@ -131,7 +135,13 @@
       "state": "open",
       "url": "https://github.com/python/cpython/issues/164133"
     },
-    "prs": []
+    "prs": [
+      {
+        "number": 164137,
+        "state": "open",
+        "url": "https://github.com/python/cpython/pull/164137"
+      }
+    ]
   },
   "netaddr-ipv4-conversion-range": {
     "issue": {
@@ -180,13 +190,13 @@
   "parsedatetime-twelve-hours": {
     "issue": {
       "number": 308,
-      "state": "open",
+      "state": "closed",
       "url": "https://github.com/bear/parsedatetime/issues/308"
     },
     "prs": [
       {
         "number": 310,
-        "state": "open",
+        "state": "merged",
         "url": "https://github.com/bear/parsedatetime/pull/310"
       }
     ]
@@ -194,13 +204,13 @@
   "parsedatetime-weekday-comma-date": {
     "issue": {
       "number": 309,
-      "state": "open",
+      "state": "closed",
       "url": "https://github.com/bear/parsedatetime/issues/309"
     },
     "prs": [
       {
         "number": 311,
-        "state": "open",
+        "state": "merged",
         "url": "https://github.com/bear/parsedatetime/pull/311"
       }
     ]

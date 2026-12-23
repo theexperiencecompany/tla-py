@@ -94,6 +94,26 @@ A property here is a general rule that fits many functions. Apply every one that
 
 For races and failure paths in stateful code, see [Async and real code](async-and-real-code.md).
 
+## Choosing a library
+
+To find bugs that get fixed, choose the library before you look for bugs:
+
+- **It merges outside pull requests now.** Look at the last 30 days, not the star count.
+- **Its rules allow your report.** Read `CONTRIBUTING`, `AGENTS.md` and the pull request template. Some projects
+  refuse AI-assisted work, some close a pull request whose issue isn't assigned to you, and many ask you to
+  disclose AI use or to post it yourself. Follow the rules, or leave the project alone.
+- **It holds state.** Connection pools, locks, queues, streams and caches break in ways that lose data or
+  hang. Formatting helpers break in ways few people notice.
+
+Look for bugs that cost a user something: lost or repeated work, a lock two callers hold, a leaked connection,
+a hang, or wrong data. Send at most one or two reports to a project, and wait for an answer before sending more.
+
+## Prove the setup first
+
+Before you hunt, take a bug the library already fixed. Model the commit just before the fix: tla-py must find
+the bug. Run the same model on the fix: it must pass. If you can't make both happen, the setup can't find this
+kind of bug, and a pass from it means nothing.
+
 ## Order of work
 
 1. List every public function in the folder you are scanning.
@@ -110,15 +130,28 @@ For races and failure paths in stateful code, see [Async and real code](async-an
 
 ## When a broken rule is a real bug
 
-A broken rule counts as a bug only when all six of these hold:
+A broken rule counts as a bug only when all eight of these hold:
 
 1. tla-py's output shows the input and the wrong result.
 2. Calling the function directly with that input gives the same wrong result.
 3. Something states the right behaviour: a docstring, a comment, a test, a doc page, a spec or
-   RFC, the type, or the function's own inverse. Quote it.
+   RFC, the type, or the function's own inverse. Open the source and copy its exact words, with the
+   link. A rule you worked out yourself, or remember, is not a promise.
 4. A real caller can pass that input, through user text, an API, stored data or a model's output.
 5. Nobody has reported it yet: search the issues and the changelog.
-6. A small fix makes the same model pass.
+6. A small fix makes the same model pass, and the library's own test suite still passes.
+7. The fix changes nothing else. Compare at least 20 nearby inputs or orderings before and after, and
+   explain every difference.
+8. You have written the maintainer's best argument that this is intended, from the git history, the comments
+   and the existing tests, and the evidence answers it.
+
+The last two and the exact quote come from our own mistakes. One report claimed the specification allowed
+something it doesn't, and is now [withdrawn](bugs/index.md#withdrawn). One merged fix changed inputs nobody had
+compared, and needed a second pull request.
+
+For a bug in someone else's library, also write a short script that uses only the public API, without tla-py. It
+must show the bug 20 times out of 20 on the latest release and on the main branch. That script is what a
+maintainer runs first.
 
 Otherwise, record it as rejected, with the reason. Zero bugs is a valid result; a weak report is
 not.
@@ -141,8 +174,8 @@ agent the same prompt, changing only the folder and its name:
 ```text
 Scan <folder> for bugs with tla-py. Follow https://theexperiencecompany.github.io/tla-py/finding-bugs/
 exactly: list every function, apply every property that fits, use the template and inputs,
-prove the setup can fail every 10 functions, and report only violations that meet all six
-conditions. Never change the code under check. Write results to findings/<name>.md: the counts,
+prove the setup can fail every 10 functions, and report only violations that meet all eight
+conditions. Zero bugs is a good result. Never post, comment or open a pull request. Never change the code under check. Write results to findings/<name>.md: the counts,
 one entry per bug in the write-up format, the rejected list, and anything you could not check
 with the reason.
 ```
@@ -151,4 +184,6 @@ with the reason.
   load is above the core count.
 - Each agent works in its own checkout, so a temporary fix it tests never touches anyone
   else's files.
+- Give each find to a second agent with only the claim and the script, not the first agent's reasoning, and
+  ask it to disprove the bug. A person reads what survives before anything is sent.
 - When every agent has finished, merge the `findings/*.md` files and remove duplicates.

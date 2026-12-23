@@ -377,3 +377,34 @@ def test_tlc_declines_an_object_that_can_not_be_copied(tmp_path: Path):
     )
     with pytest.raises(TranslationError, match="Pool can't be copied"):
         translate(tried(tmp_path, source), is_strict_throws=False, should_check_deadlock=False, max_states=10)
+
+
+THROUGH = """
+def run(text: str) -> None:
+    {code}
+"""
+
+
+@pytest.mark.parametrize(
+    ("code", "value"),
+    [
+        ("word = text.strip().lower()\n    word == 'yes'", "yes"),
+        ("text.split(',')[0] == 'first'", "first"),
+        ("int(text) == 404", "404"),
+        ("text.encode() == b'raw'", "raw"),
+        ("[c for c in text if c == ')']", ")"),
+        ("len(text) > 40", "a" * 41),
+        ("size = len(text)\n    size == 7", "a" * 7),
+        ("name, _, rest = text.partition(':')\n    rest == 'tail'", "tail"),
+    ],
+)
+def test_a_value_is_followed_through_what_is_computed_from_it(tmp_path: Path, code: str, value: str):
+    assert value in values_tried(tmp_path, THROUGH.format(code=code))
+
+
+def test_a_list_gets_the_lengths_the_code_tells_apart(tmp_path: Path):
+    source = "def run(rows: list[bool]) -> None:\n    if len(rows) > 5:\n        rows.clear()\n"
+    path = tmp_path / "lengths.py"
+    path.write_text(source)
+    (action,) = load_model(path).actions
+    assert {4, 5, 6} <= {len(rows) for (rows,) in action.argument_lists}

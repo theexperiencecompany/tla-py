@@ -38,6 +38,9 @@ class Use:
     operations: dict[str, Callable[[Any], object]] = field(default_factory=dict)
     # Constants it is compared with, and the ones a method such as startswith gets.
     literals: list[object] = field(default_factory=list)
+    # What is computed from it, as x.lower() or int(x), and its length: what these are compared with says what to try.
+    computed: "Use | None" = None
+    length: "Use | None" = None
     # Types an isinstance check names, and the hints of the parameters it is passed to.
     types: list[object] = field(default_factory=list)
     # What failed calls taught: keys that must be there, and types it can't be.
@@ -56,6 +59,16 @@ class Use:
         if self.items is None:
             self.items = Use()
         return self.items
+
+    def outcome(self) -> "Use":
+        if self.computed is None:
+            self.computed = Use()
+        return self.computed
+
+    def size(self) -> "Use":
+        if self.length is None:
+            self.length = Use()
+        return self.length
 
     @property
     def is_unused(self) -> bool:
@@ -151,6 +164,15 @@ class _Reader(ast.NodeVisitor):
                 return held.key(key) if held is not None else None
             case ast.BoolOp(values=[first, *_]) | ast.IfExp(body=first) | ast.NamedExpr(value=first):
                 return self.value(first)
+            case ast.Call(func=ast.Name(id="len"), args=[inner]) if "len" not in self.names:
+                held = self.value(inner)
+                return held.size() if held is not None else None
+            case ast.Call(func=ast.Name(id=name), args=[inner, *_]) if name in _CONVERTS and name not in self.names:
+                held = self.value(inner)
+                return held.outcome() if held is not None else None
+            case ast.Call(func=ast.Attribute(value=base)):
+                held = self.value(base)
+                return held.outcome() if held is not None else None
             case ast.Await(value=inner):
                 held = self.value(inner)
                 if held is not None:
@@ -415,6 +437,8 @@ _FOUND_INSIDE = ("split", "rsplit", "partition", "rpartition", "find", "rfind", 
 _LOOKS_FOR = {"startswith": "{}a", "endswith": "a{}", "removeprefix": "{}a", "removesuffix": "a{}"}
 _LOOKS_FOR |= dict.fromkeys(_FOUND_INSIDE, "a{}b")
 _MATCHES = frozenset({"match", "fullmatch", "search", "findall", "finditer", "sub", "split"})
+# Built-in functions whose answer is the value itself in another form.
+_CONVERTS = frozenset({"str", "int", "float", "bytes", "abs", "ord", "list", "tuple", "set", "sorted", "dict"})
 _ARITHMETIC: dict[type[ast.operator], Callable[[Any, Any], object]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -460,6 +484,10 @@ def merge(into: Use, other: Use, seen: frozenset[int] = frozenset()) -> None:
         merge(into.key(name), use, seen)
     if other.items is not None:
         merge(into.item(), other.items, seen)
+    if other.computed is not None:
+        merge(into.outcome(), other.computed, seen)
+    if other.length is not None:
+        merge(into.size(), other.length, seen)
 
 
 def _python_function(target: object) -> types.FunctionType | None:

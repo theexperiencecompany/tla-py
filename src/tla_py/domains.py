@@ -198,12 +198,14 @@ class _Lister:
     def _values(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
         if get_origin(hint) is Annotated:
             base, *metadata = get_args(hint)
-            told_apart = [value for item in metadata if isinstance(item, ToldApart) for value in item.values]
+            told = [item for item in metadata if isinstance(item, ToldApart)]
             constraints = constraints.merge(item for item in metadata if not isinstance(item, ToldApart))
             values = self.values(base, constraints, expanding)
             kinds = {type(value) for value in values}
             # A value of a type the hint already allows, within the bounds it sets.
-            fitting = [value for value in told_apart if type(value) in kinds and constraints.admits(value)]
+            told_apart = [form for item in told for value in item.values for form in _forms(value, kinds)]
+            told_apart += [made for item in told for size in item.lengths for made in _of_length(size, values)]
+            fitting = [value for value in told_apart if constraints.admits(value)]
             return _dedupe([*values, *fitting]) if fitting else values
         if get_origin(hint) in (Required, NotRequired):
             return self.values(get_args(hint)[0], constraints, expanding)
@@ -639,6 +641,31 @@ def combined(domains: Sequence[Sequence[object]], limit: int = MAX_VALUES) -> tu
             column += order.sample(list(domain), len(domain))
         columns.append(column[:size])
     return list(zip(*columns, strict=True)), False
+
+
+def _forms(value: object, kinds: set[type]) -> list[object]:
+    """A compared value as a value of the types allowed: code that compares int(text) with 404 is given "404"."""
+    if type(value) in kinds:
+        return [value]
+    if str in kinds and isinstance(value, int | float) and not isinstance(value, bool):
+        return [str(value)]
+    if str in kinds and isinstance(value, bytes):
+        return [value.decode("latin-1")]
+    if bytes in kinds and isinstance(value, str):
+        return [value.encode()]
+    return []
+
+
+def _of_length(size: int, values: list[object]) -> list[object]:
+    """One string, bytes and list of a length, for whichever of them the values have."""
+    made: list[object] = []
+    for kind, one in ((str, "a"), (bytes, b"a")):
+        if any(type(value) is kind for value in values):
+            made.append(one * size)
+    longest = max((value for value in values if type(value) is list), key=len, default=None)
+    if longest:
+        made.append([copy.deepcopy(longest[index % len(longest)]) for index in range(size)])
+    return made
 
 
 def _is_plain(value: object) -> bool:

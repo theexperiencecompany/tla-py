@@ -44,6 +44,8 @@ MAX_TYPES = 2
 MAX_DEEP = 4
 # The most compared values tried for one parameter, the first the code names.
 MAX_LITERALS = 12
+# The longest string or list made to meet a length the code checks.
+MAX_SIZE = 5_000
 
 
 @dataclass(frozen=True)
@@ -60,9 +62,10 @@ class OneOf:
 
 @dataclass(frozen=True)
 class ToldApart:
-    """In Annotated: the values the code compares this one with, so that each side of the comparison is tried."""
+    """In Annotated: the values and lengths the code compares this one with, so that each side is tried."""
 
     values: tuple[object, ...]
+    lengths: tuple[int, ...] = ()
 
 
 @dataclass
@@ -111,11 +114,24 @@ def hints_with_evidence(function: types.FunctionType) -> dict[str, object]:
 
 
 def _telling_apart(hint: object, use: Use) -> object:
-    values = tuple(dict.fromkeys(value for value in use.literals if isinstance(value, str | int | float | bytes)))
+    values = dict.fromkeys(value for value in _compared(use) if isinstance(value, str | int | float | bytes))
+    lengths = _compared(use.length) if use.length is not None else []
+    sizes = dict.fromkeys(size for size in lengths if type(size) is int and 0 <= size <= MAX_SIZE)
     # A type that lists its own values already names every one there is.
-    if not values or get_origin(hint) is typing.Literal:
+    if not (values or sizes) or get_origin(hint) is typing.Literal:
         return hint
-    return typing.Annotated[hint, ToldApart(values[:MAX_LITERALS])]  # type: ignore[valid-type]
+    told = ToldApart(tuple(values)[:MAX_LITERALS], tuple(sizes)[:MAX_LITERALS])
+    return typing.Annotated[hint, told]  # type: ignore[valid-type]
+
+
+def _compared(use: Use, deep: int = 0) -> list[object]:
+    """What a value is compared with, itself first, then what is computed from it or taken out of it."""
+    found = list(use.literals)
+    if deep < MAX_DEEP:
+        for part in (use.computed, use.items):
+            if part is not None:
+                found += _compared(part, deep + 1)
+    return found
 
 
 def _says_enough(hint: object) -> bool:

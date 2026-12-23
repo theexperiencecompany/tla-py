@@ -148,7 +148,6 @@ def _class_model(model: Model, cls: type) -> Model:
         skipped=tuple(skipped),
         notes=method_notes,
         targets={},
-        untracked=(),
         unmarked_rules=(),
         declarations=Declarations(),
     )
@@ -173,6 +172,7 @@ def check_class(model: Model, unkeyable: tuple[type[BaseException], ...], **sett
     while True:
         codes = _codes(cls)
         before = _class_data(cls)
+        untracked = {name: getattr(model.module, name, None) for name, _ in model.untracked}
         failure: BaseException | None = None
         with tracking_only_here(model.module, model.untouched), guarded(codes) as guard:
             try:
@@ -187,6 +187,8 @@ def check_class(model: Model, unkeyable: tuple[type[BaseException], ...], **sett
                 failure = error
         if changed := [name for name, key in _class_data(cls).items() if before.get(name) != key]:
             raise UncheckableClassError(f"its calls change {cls.__name__}.{changed[0]}, which every object shares")
+        if replaced := [name for name, value in untracked.items() if getattr(model.module, name, None) is not value]:
+            raise UncheckableClassError(f"its calls change {replaced[0]}, which tla-py can't track")
         if not guard.reason and failure is None:
             return ClassResult(tracked, result, tuple(left_out))
         blamed, reason = (guard.method or guard.last, guard.reason) if guard.reason else (guard.last, str(failure))

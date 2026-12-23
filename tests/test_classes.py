@@ -223,3 +223,12 @@ def test_classes_that_drive_one_other_file_each_start_from_its_first_state(run, 
     assert code == 12
     assert out.count("State 4: <") == 2
     assert out.count("State 5: <") == 0
+
+
+def test_a_method_that_replaces_what_tla_py_can_not_track_is_refused(run):
+    code, out = run(
+        "import threading\n\nlock = threading.Lock()\n\nclass Locks:\n    def renew(self) -> None:\n"
+        "        global lock\n        lock = threading.Lock()\n"
+    )
+    assert code == 3
+    assert "doesn't check the class Locks: its calls change lock, which tla-py can't track" in out

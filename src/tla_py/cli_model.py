@@ -11,18 +11,23 @@ from pathlib import Path
 from tla_py.checker import check, uses_real_code_features
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
+from tla_py.display import show
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
-from tla_py.model import Model, load_model
+from tla_py.manyan_run import ManyanLaunchError, find_manyan
+from tla_py.model import Model, ModelError, load_model
+from tla_py.outside import UntrackedStateError, forgetting_imports
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.release_cache import ReleaseError
 from tla_py.replay import ScheduleError, replay
 from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.tlc_options import TlcOption, TlcOptionError, for_python_model
+from tla_py.tlc_run import TlcLaunchError, find_java, java_identity
+from tla_py.tracking import track
 from tla_py.translate import TranslationError, translate
-from tla_py.verdict import INITIAL_LABEL, Outcome, Result
+from tla_py.verdict import INITIAL_LABEL, ModelBehaviorError, Outcome, Result
 
 EXIT_COMMAND_LINE = 1
 EXIT_UNTRANSLATABLE = 3
@@ -47,6 +52,7 @@ UNCHECKABLE = (
     EnvironmentDeclarationError,
     UnsupportedValueError,
     ThreadStartError,
+    UntrackedStateError,
 )
 
 
@@ -61,9 +67,13 @@ class _Stop(Exception):
 def check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
     """Check one Python model; return its exit code."""
     try:
-        return _check_model(path.resolve(), options, tlc_options)
+        with forgetting_imports():
+            return _check_model(path.resolve(), options, tlc_options)
     except _Stop as stop:
         return stop.code
+    except (ModelError, ModelBehaviorError) as error:
+        print(f"tla-py can't check {path.name}: {error}")
+        return EXIT_UNTRANSLATABLE
 
 
 def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
@@ -72,7 +82,9 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     except TlcOptionError as error:
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
-    model = load_model(path)
+    model, tracked = track(load_model(path))
+    for name in tracked:
+        print(f"tla-py tracks {name} as state: this model's calls change it")
     for name, reason in model.skipped:
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:
@@ -113,7 +125,15 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     if not model.actions and not rules and not options.check_deadlock:
         print(f"tla-py can't check {path.name}: no actions or rules found. Define them at module level.")
         return EXIT_UNTRANSLATABLE
-    engine = options.engine
+    for name, reason in model.unmarked_rules:
+        print(
+            f"tla-py doesn't check {name} as an invariant: it returns bool and takes no parameters, but it {reason}. "
+            "Mark it @tla.action if that is what it is; an invariant only reads state"
+        )
+    if model.unmarked_rules and not rules and not options.crashes and not options.check_deadlock:
+        print(f"tla-py can't check {path.name}: that leaves it no rules to check.")
+        return EXIT_UNTRANSLATABLE
+    engine = options.engine or _default_engine(tlc_options)
     if engine == "manyan" and (unsupported := sorted({o.name for o in tlc_options} - MANYAN_OPTIONS)):
         print(f"tla-py: Manyan takes only -workers and -deadlock of TLC's options, not {', '.join(unsupported)}")
         return EXIT_COMMAND_LINE
@@ -121,18 +141,26 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         print("Crash mode runs the Python directly: the TLA+ translation can't tell one exception from another.")
         engine = "python"
     if engine in ("tlc", "manyan") and uses_real_code_features(model):
+        why = "keeps state in other files" if tracked else "declares an environment or max_calls"
+        if options.engine or options.emit_tla:
+            print(f"tla-py can't check {path.name} with {_CHECKER_NAMES[engine]}: it {why}.")
+            print("Run it with --engine python to check it by running the Python directly.")
+            return EXIT_UNTRANSLATABLE
         print(
-            "This model declares an environment or max_calls, which the TLA+ translation doesn't cover: "
-            "checking it by running the Python directly."
+            f"This model {why}, which the TLA+ translation doesn't cover: checking it by running the Python directly."
         )
         engine = "python"
     if engine == "python" and tlc_options:
         print("tla-py: TLC's options apply only when TLC checks the model; this one runs on the Python engine")
         return EXIT_COMMAND_LINE
-    if engine == "python":
+
+    def run_the_python() -> int:
         result = _check_directly(model, {**settings, **real_code})
         _report(model, result, time.monotonic() - started)
         return EXIT_CODES[result.outcome]
+
+    if engine == "python":
+        return run_the_python()
     try:
         # A simulation counts no distinct states, so TLC can't stop it at --max-states; -depth bounds it instead.
         spec = translate(
@@ -149,6 +177,9 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         )
     except (TranslationError, TranslationGapError) as error:
         print(f"tla-py can't check {path.name} with {_CHECKER_NAMES[engine]}: {error}")
+        if options.engine is None and not tlc_options and not options.emit_tla:
+            print("Checking it by running the Python directly instead.")
+            return run_the_python()
         print("Run it with --engine python to check it by running the Python directly.")
         return EXIT_UNTRANSLATABLE
     except (TlcError, ReleaseError) as error:
@@ -175,6 +206,21 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     return EXIT_CODES[run.result.outcome]
 
 
+def _default_engine(tlc_options: list[TlcOption]) -> str:
+    """TLC, or Manyan when Java doesn't start and Manyan is installed; an option only TLC takes asks for TLC."""
+    if {option.name for option in tlc_options} - MANYAN_OPTIONS:
+        return "tlc"
+    try:
+        java_identity(find_java())
+    except TlcLaunchError:
+        try:
+            find_manyan()
+        except ManyanLaunchError:
+            return "tlc"
+        return "manyan"
+    return "tlc"
+
+
 def _exception_class(name: str, model: Model) -> type[BaseException]:
     """Resolve an --expect name: a builtin, a name in the model module, or module.Class."""
     module_name, _, attribute = name.rpartition(".")
@@ -195,7 +241,10 @@ def _check_directly(model: Model, settings: dict[str, object]) -> Result:
     # Discarded replays leave coroutines the code made to await later; the collector would warn about each.
     warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
     try:
-        return check(model, **settings)
+        with model.untouched.watching():
+            result = check(model, **settings)
+        model.untouched.verify()
+        return result
     except UNCHECKABLE as error:
         print(f"tla-py can't check {model.path.name}: {error}")
         raise _Stop(EXIT_UNTRANSLATABLE) from error
@@ -247,10 +296,10 @@ def _report(model: Model, result: Result, seconds: float, *, is_simulation: bool
         for index, step in enumerate(result.trace, start=1):
             print(f"State {index}: <{step.label.strip('<>') if step.label == INITIAL_LABEL else step.label}>")
             for name in model.shown_names if step.state else ():
-                print(f"  {name} = {step.state[name]!r}")
+                print(f"  {name} = {show(step.state[name])}")
             for name, value in step.state.items():
                 if name not in model.state_names:
-                    print(f"  {name} = {value!r}")
+                    print(f"  {name} = {show(value)}")
             print("  (raised)" if not step.state else "")
         if result.lasso is not None and result.lasso.back_to is None:
             print(f"State {len(result.trace) + 1}: Stuttering")

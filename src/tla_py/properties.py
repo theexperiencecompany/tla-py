@@ -25,6 +25,8 @@ class PropertyKind(StrEnum):
     EVENTUALLY_ALWAYS = "eventually_always"
     LEADS_TO = "leads_to"
     CONSTRAINT = "constraint"
+    INVARIANT = "invariant"
+    ACTION = "action"
 
 
 # The kinds whose violation is an infinite behaviour, found after the whole state graph is built.
@@ -65,6 +67,10 @@ always_eventually = _mark(PropertyKind.ALWAYS_EVENTUALLY)
 always_eventually.__doc__ = "Return True again and again, forever, in every behaviour."
 eventually_always = _mark(PropertyKind.EVENTUALLY_ALWAYS)
 eventually_always.__doc__ = "From some point on, return True forever, in every behaviour."
+invariant = _mark(PropertyKind.INVARIANT)
+invariant.__doc__ = "Return True in every state. In a file that marks one, only marked functions are invariants."
+action = _mark(PropertyKind.ACTION)
+action.__doc__ = "Something that can happen. In a file that marks one, only marked functions are actions."
 constraint = _mark(PropertyKind.CONSTRAINT)
 constraint.__doc__ = "Explore no further from a state where the function doesn't return True."
 
@@ -133,6 +139,9 @@ class Declarations:
     step_rules: tuple[StepRule, ...] = ()
     constraints: tuple[Predicate, ...] = ()
     fairness: dict[str, Fairness] = field(default_factory=dict)
+    # Functions marked @tla.invariant and @tla.action; when a file marks one kind, its shape decides nothing there.
+    invariants: frozenset[str] = frozenset()
+    actions: frozenset[str] = frozenset()
 
     @property
     def names(self) -> frozenset[str]:
@@ -165,6 +174,7 @@ def read_declarations(
     step_rules: list[StepRule] = []
     constraints: list[Predicate] = []
     fairness: dict[str, Fairness] = {}
+    marked: dict[PropertyKind, set[str]] = {PropertyKind.INVARIANT: set(), PropertyKind.ACTION: set()}
     for name in function_nodes:
         function = getattr(module, name, None)
         if not inspect.isfunction(function):
@@ -173,6 +183,9 @@ def read_declarations(
             fairness[name] = level
         kind = getattr(function, KIND_ATTRIBUTE, None)
         if kind is None:
+            continue
+        if kind is PropertyKind.ACTION:
+            marked[kind].add(name)
             continue
         if getattr(function, FAIRNESS_ATTRIBUTE, None) is not None:
             raise DeclarationError(f"{name} is declared {kind}, so it is no action and can't be fair")
@@ -188,6 +201,9 @@ def read_declarations(
             continue
         if parameters:
             raise DeclarationError(f"{name} is declared {kind}; it can't take parameters")
+        if kind is PropertyKind.INVARIANT:
+            marked[kind].add(name)
+            continue
         predicate = Predicate(name, function)
         if kind is PropertyKind.CONSTRAINT:
             constraints.append(predicate)
@@ -196,7 +212,14 @@ def read_declarations(
         if kind is PropertyKind.LEADS_TO:
             target = _target(module, name, getattr(function, TARGET_ATTRIBUTE), writes)
         temporal.append(Temporal(kind, predicate, target))
-    return Declarations(tuple(temporal), tuple(step_rules), tuple(constraints), fairness)
+    return Declarations(
+        tuple(temporal),
+        tuple(step_rules),
+        tuple(constraints),
+        fairness,
+        frozenset(marked[PropertyKind.INVARIANT]),
+        frozenset(marked[PropertyKind.ACTION]),
+    )
 
 
 def _target(

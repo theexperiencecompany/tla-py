@@ -9,6 +9,7 @@ from pathlib import Path
 
 from tla_py import cli_model, tlapm
 from tla_py.model import load_model
+from tla_py.outside import forgetting_imports
 from tla_py.release_cache import ReleaseError
 from tla_py.spec import config_shown, resolve_spec, run_spec
 from tla_py.tlc_options import TlcOption, TlcOptionError, split_tlc_options
@@ -82,9 +83,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--engine",
         choices=("tlc", "manyan", "python"),
-        default="tlc",
-        help="tlc: translate to TLA+ and check with TLC (default); manyan: check the same TLA+ with Manyan, "
-        "which needs no Java; python: run the Python directly",
+        help="tlc: check with TLC, which needs Java; manyan: check the same TLA+ with Manyan, which doesn't; "
+        "python: run the Python directly. By default TLC (Manyan without Java) checks what it can, "
+        "and the Python is run directly for the rest",
     )
     parser.add_argument(
         "--no-cross-check",
@@ -129,7 +130,7 @@ def _explain_file(path: Path) -> dict[str, object]:
 
     Whatever the module prints while it loads goes to stderr, so stdout stays one JSON line per file.
     """
-    with contextlib.redirect_stdout(sys.stderr):
+    with contextlib.redirect_stdout(sys.stderr), forgetting_imports():
         try:
             model = load_model(path)
         except Exception as error:

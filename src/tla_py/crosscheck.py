@@ -1,5 +1,6 @@
 """Compare the TLC verdict on the TLA+ translation with running the Python directly."""
 
+from tla_py.display import show
 from tla_py.liveness import lasso_differences
 from tla_py.model import Model, State
 from tla_py.tasks import key_of
@@ -65,4 +66,4 @@ def _state_differences(model: Model, direct: Result, tlc: Result) -> list[str]:
 
 
 def _shown(model: Model, state: State) -> str:
-    return ", ".join(f"{name} = {state[name]!r}" for name in model.shown_names)
+    return ", ".join(f"{name} = {show(state[name])}" for name in model.shown_names)

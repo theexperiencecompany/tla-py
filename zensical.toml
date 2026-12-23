@@ -1,5 +1,5 @@
 [project]
-site_url = "https://theexperiencecompany.github.io/tla-py/"
+site_url = "https://tla-py.com/"
 site_name = "tla-py"
 site_description = "Formally verify Python with TLA+."
 repo_url = "https://github.com/theexperiencecompany/tla-py"

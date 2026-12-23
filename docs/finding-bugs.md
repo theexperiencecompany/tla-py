@@ -172,7 +172,7 @@ Split the work by folder: one agent per folder, and never two agents on the same
 agent the same prompt, changing only the folder and its name:
 
 ```text
-Scan <folder> for bugs with tla-py. Follow https://theexperiencecompany.github.io/tla-py/finding-bugs/
+Scan <folder> for bugs with tla-py. Follow https://tla-py.com/finding-bugs/
 exactly: list every function, apply every property that fits, use the template and inputs,
 prove the setup can fail every 10 functions, and report only violations that meet all eight
 conditions. Zero bugs is a good result. Never post, comment or open a pull request. Never change the code under check. Write results to findings/<name>.md: the counts,

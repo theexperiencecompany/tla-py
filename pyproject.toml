@@ -16,7 +16,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.urls]
-Documentation = "https://theexperiencecompany.github.io/tla-py/"
+Documentation = "https://tla-py.com/"
 Repository = "https://github.com/theexperiencecompany/tla-py"
 Issues = "https://github.com/theexperiencecompany/tla-py/issues"
 

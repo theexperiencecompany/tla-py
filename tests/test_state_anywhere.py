@@ -213,6 +213,59 @@ def test_an_invariant_that_can_not_be_one_is_refused(project, why: str):
         load_model(project(model=f"{TICKETS.format(action='')}@tla.invariant\n{NOT_INVARIANTS[why]}"))
 
 
+SELLS = """
+sold = 0
+last_seen = 0
+
+def buy() -> None:
+    global sold
+    sold = min(sold + 1, 2)
+"""
+UNMARKED_RULES = {
+    "is async": """
+async def never_oversold() -> bool:
+    return sold <= 1
+""",
+    "writes last_seen": """
+def never_oversold() -> bool:
+    global last_seen
+    last_seen = sold
+    return sold <= 1
+""",
+}
+TRY_LOCK = """
+import tla_py as tla
+
+held = False
+
+@tla.action
+def try_lock() -> bool:
+    global held
+    if held:
+        return False
+    held = True
+    return True
+"""
+
+
+@pytest.mark.parametrize("why", UNMARKED_RULES)
+def test_a_rule_read_as_an_action_never_passes_as_checked(project, capsys, why: str):
+    path = project(model=SELLS + UNMARKED_RULES[why])
+    with pytest.raises(SystemExit) as stopped:
+        main([str(path)])
+    assert stopped.value.code == 3
+    out = capsys.readouterr().out
+    assert f"doesn't check never_oversold as an invariant: it returns bool and takes no parameters, but it {why}" in out
+    assert "No error has been found" not in out
+
+
+def test_an_action_that_returns_bool_is_checked_once_marked(project, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        main([str(project(model=TRY_LOCK))])
+    assert stopped.value.code == 0
+    assert "doesn't check" not in capsys.readouterr().out
+
+
 def test_a_trace_shows_what_an_object_holds():
     class Item:
         def __init__(self, name: str) -> None:

@@ -121,6 +121,14 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     if not model.actions and not rules and not options.check_deadlock:
         print(f"tla-py can't check {path.name}: no actions or rules found. Define them at module level.")
         return EXIT_UNTRANSLATABLE
+    for name, reason in model.unmarked_rules:
+        print(
+            f"tla-py doesn't check {name} as an invariant: it returns bool and takes no parameters, but it {reason}. "
+            "Mark it @tla.action if that is what it is; an invariant only reads state"
+        )
+    if model.unmarked_rules and not rules and not options.crashes and not options.check_deadlock:
+        print(f"tla-py can't check {path.name}: that leaves it no rules to check.")
+        return EXIT_UNTRANSLATABLE
     engine = options.engine or _default_engine(tlc_options)
     if engine == "manyan" and (unsupported := sorted({o.name for o in tlc_options} - MANYAN_OPTIONS)):
         print(f"tla-py: Manyan takes only -workers and -deadlock of TLC's options, not {', '.join(unsupported)}")

@@ -54,3 +54,34 @@ def test_tlc_checks_a_file_with_an_unset_name_it_can_not_list(tmp_path: Path):
     assert model.state_names == ("on",)
     tlc = run_tlc(model, translate(model, **SETTINGS), is_strict_throws=False, workdir=tmp_path / "tlc").result
     assert find_differences(model, check(model, **SETTINGS), tlc) == []
+
+
+INHERITED = """
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from decimal import Decimal
+
+@dataclass
+class Base:
+    count: bool
+
+@dataclass
+class Order(Base):
+    price: Decimal | None = None
+
+seen = 0
+
+def take(order: Order) -> None:
+    global seen
+    seen = int(order.count)
+"""
+
+
+def test_an_unresolved_hint_costs_no_inherited_field(tmp_path: Path):
+    path = tmp_path / "orders.py"
+    path.write_text(INHERITED)
+    (action,) = load_model(path).actions
+    assert [order.count for (order,) in action.argument_lists] == [False, True]

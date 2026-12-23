@@ -20,7 +20,13 @@ def type_hints(owner: object) -> dict[str, object]:
     try:
         return typing.get_type_hints(owner, include_extras=True)
     except Exception:  # noqa: BLE001 - evaluating a hint runs the module's own expression
-        return {name: _resolve(owner, name, hint) for name, hint in getattr(owner, "__annotations__", {}).items()}
+        # A class's hints include the ones it inherits, each evaluated where its own class was written.
+        written = reversed(owner.__mro__) if isinstance(owner, type) else (owner,)
+        return {
+            name: _resolve(place, name, hint)
+            for place in written
+            for name, hint in getattr(place, "__annotations__", {}).items()
+        }
 
 
 def _resolve(owner: object, name: str, hint: object) -> object:

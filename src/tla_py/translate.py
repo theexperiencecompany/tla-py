@@ -31,6 +31,7 @@ from tla_py.errors import TranslationError
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.graft import Grafter
 from tla_py.heap import CONTAINER
+from tla_py.hints import type_hints
 from tla_py.hoist import Hoister
 from tla_py.lambdas import CLOSURE, REFUSED, lift_lambdas, signature_of
 from tla_py.library import (
@@ -579,8 +580,9 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
         }
         if not names:
             return {}
-        hints = typing.get_type_hints(self.model.module, include_extras=True)
-        return {name: hints[name] for name in names}
+        hints = type_hints(self.model.module)
+        # A name whose type has no list of values is no state (Model.untracked).
+        return {name: hints[name] for name in names if name in self.model.state_names}
 
     def _actions(self, variables: list[str]) -> list[str]:
         lines = []

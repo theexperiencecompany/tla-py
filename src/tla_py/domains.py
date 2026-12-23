@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.hints import type_hints
 from tla_py.patterns import examples
 
 NUMBERS = tuple(range(-3, 4))
@@ -362,7 +363,7 @@ def _is_typeddict(hint: object) -> bool:
 def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, object]], object]] | None:
     """Return a record type's fields and how to build one, or None when the hint is not a record."""
     if _is_typeddict(hint):
-        hints = typing.get_type_hints(hint, include_extras=True)
+        hints = type_hints(hint)
         optional = getattr(hint, "__optional_keys__", frozenset())
         fields = [_Field(name, field_hint, Constraints(), name in optional) for name, field_hint in hints.items()]
         return fields, dict
@@ -371,7 +372,7 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
     if hasattr(hint, "model_fields") and hasattr(hint, "model_validate"):
         return _pydantic_fields(hint)
     if dataclasses.is_dataclass(hint):
-        hints = typing.get_type_hints(hint, include_extras=True)
+        hints = type_hints(hint)
         fields = [
             _Field(
                 field.name,
@@ -385,7 +386,7 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
         return fields, lambda arguments: hint(**arguments)
     attributes = getattr(hint, "__attrs_attrs__", None)
     if attributes is not None:
-        hints = typing.get_type_hints(hint, include_extras=True)
+        hints = type_hints(hint)
         fields = [
             _Field(
                 attribute.name,
@@ -399,7 +400,7 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
         # attrs strips a leading underscore from the __init__ parameter name.
         return fields, lambda arguments: hint(**{name.lstrip("_"): value for name, value in arguments.items()})
     if issubclass(hint, tuple) and hasattr(hint, "_fields"):
-        hints = typing.get_type_hints(hint, include_extras=True)
+        hints = type_hints(hint)
         defaults = getattr(hint, "_field_defaults", {})
         fields = [_Field(name, hints[name], Constraints(), name in defaults) for name in hint._fields]
         return fields, lambda arguments: hint(**arguments)

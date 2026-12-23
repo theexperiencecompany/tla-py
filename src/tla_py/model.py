@@ -19,6 +19,7 @@ from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
 from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.hints import UnresolvedHint, type_hints
 from tla_py.outside import Outside
 from tla_py.properties import KIND_ATTRIBUTE, DeclarationError, Declarations, PropertyKind, read_declarations
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE, METHOD_ATTRIBUTE, environment_of
@@ -142,8 +143,15 @@ def load_model(path: Path) -> Model:
         and not (declared is not None and declared.owns(getattr(module, name)))
     ]
     untracked = {name: reason for name in data_names if (reason := _untrackable(getattr(module, name)))}
-    state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_hints)
-    writes = state_writes(function_nodes, frozenset(state_names), BUILTIN_MUTATORS | _object_mutators(statements))
+    # Copied before any value is listed: making a record runs its constructor, which may change this state.
+    outside = Outside.of(module)
+    # One deepcopy of all state keeps two names that hold one object holding one object.
+    base = copy.deepcopy({name: getattr(module, name) for name in data_names if name not in untracked})
+    unset_values = _unset_values(unset_hints, untracked)
+    state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_values)
+    mutators = BUILTIN_MUTATORS | _object_mutators(statements)
+    writes = state_writes(function_nodes, frozenset(state_names), mutators)
+    lost_writes = state_writes(function_nodes, frozenset(untracked), mutators)
     written = frozenset(name for names in writes.values() for name in names)
 
     try:
@@ -179,6 +187,9 @@ def load_model(path: Path) -> Model:
             # A method was exported to be called, so leaving it out is said aloud.
             (skipped if name in methods else not_functions).append((name, str(error)))
             continue
+        if lost := sorted(lost_writes.get(name, ())):
+            skipped.append((name, f"it writes {lost[0]}, which tla-py can't track as state: {untracked[lost[0]]}"))
+            continue
         targets[name] = target
         parameters = inspect.signature(target.call).parameters
         is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
@@ -208,13 +219,11 @@ def load_model(path: Path) -> Model:
         if name not in action_names:
             raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
-    # One deepcopy of all state keeps two names that hold one object holding one object.
-    base = copy.deepcopy({name: getattr(module, name) for name in state_names if name not in unset_hints})
-    unset_values = [list_values(hint) for hint in unset_hints.values()]
     initial_states = tuple(
-        {**base, **dict(zip(unset_hints, combination, strict=True))} for combination in itertools.product(*unset_values)
+        {**base, **dict(zip(unset_values, combination, strict=True))}
+        for combination in itertools.product(*unset_values.values())
     )
-    shown = tuple(name for name in state_names if name in written or name in unset_hints) or state_names
+    shown = tuple(name for name in state_names if name in written or name in unset_values) or state_names
     raise_lines = frozenset(
         line
         for node in ast.walk(tree)
@@ -238,7 +247,7 @@ def load_model(path: Path) -> Model:
         writes=writes,
         declarations=declarations,
         unmarked_rules=tuple(unmarked_rules),
-        untouched=Outside.of(module),
+        untouched=outside,
     )
 
 
@@ -390,8 +399,19 @@ def _unset_hints(statements: list[ast.stmt], module: types.ModuleType) -> dict[s
     ]
     if not names:
         return {}
-    hints = typing.get_type_hints(module, include_extras=True)
+    hints = type_hints(module)
     return {name: hints[name] for name in names}
+
+
+def _unset_values(hints: dict[str, object], untracked: dict[str, str]) -> dict[str, list[object]]:
+    """The values each unset name starts from; one whose type has no list of values stays unset, and untracked."""
+    values: dict[str, list[object]] = {}
+    for name, hint in hints.items():
+        try:
+            values[name] = list_values(hint)
+        except UnlistableTypeError as error:
+            untracked[name] = f"it has no value, and its type is {error}"
+    return values
 
 
 def _function_nodes(statements: list[ast.stmt]) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda]:
@@ -421,7 +441,7 @@ def _parameter_domains(
     target: Target, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
 ) -> list[tuple[object, ...]]:
     """List each parameter's values; *args and **kwargs get tuples and dicts of their annotated type."""
-    hints = typing.get_type_hints(target.definition, include_extras=True)
+    hints = type_hints(target.definition)
     domains: list[tuple[object, ...]] = []
     for name, parameter in parameters.items():
         has_default = parameter.default is not inspect.Parameter.empty
@@ -439,6 +459,8 @@ def _parameter_domains(
         try:
             if hint is None:
                 raise UnlistableTypeError(f"its parameter {name} has no type hint, so tla-py can't list its values")
+            if isinstance(hint, UnresolvedHint):
+                raise UnlistableTypeError(f"its parameter {name} is a {hint}, which the running module doesn't define")
             values = list_values(hint, notes)
         except UnlistableTypeError as error:
             if not (has_default or is_variadic):

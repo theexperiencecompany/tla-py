@@ -99,6 +99,8 @@ class Model:
     raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
     declarations: Declarations = field(default_factory=Declarations)
+    # Functions with an invariant's signature that aren't checked as one, and why; nothing in the file marks them.
+    unmarked_rules: tuple[tuple[str, str], ...] = ()
     # Empties the functools caches the code under check fills: a cached value must not outlive the path that made it.
     clear_caches: tuple[Callable[[], None], ...] = ()
     # The project's values the search doesn't track, which a check must leave as they were.
@@ -164,6 +166,7 @@ def load_model(path: Path) -> Model:
     not_functions: list[tuple[str, str]] = []
     notes: dict[str, tuple[str, ...]] = {}
     targets: dict[str, Target] = {}
+    unmarked_rules: list[tuple[str, str]] = []
     for name in exported:
         if name in declarations.names:
             continue
@@ -178,6 +181,8 @@ def load_model(path: Path) -> Model:
         targets[name] = target
         parameters = inspect.signature(target.call).parameters
         is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
+        if not is_rule and (reason := _why_not_a_rule(name, target, declarations, writes.get(name, frozenset()))):
+            unmarked_rules.append((name, reason))
         if is_rule is None:
             continue
         if is_rule:
@@ -231,8 +236,24 @@ def load_model(path: Path) -> Model:
         raise_lines=raise_lines,
         writes=writes,
         declarations=declarations,
+        unmarked_rules=tuple(unmarked_rules),
         clear_caches=tuple(caches_of(module)),
     )
+
+
+def _why_not_a_rule(name: str, target: Target, declarations: Declarations, writes: frozenset[str]) -> str:
+    """What keeps an unmarked function that takes nothing and returns bool from being an invariant, if anything does."""
+    if name in declarations.actions or declarations.invariants or inspect.signature(target.call).parameters:
+        return ""
+    if not _returns_bool(target):
+        return ""
+    if target.is_async:
+        return "is async"
+    return f"writes {', '.join(sorted(writes))}" if writes else ""
+
+
+def _returns_bool(target: Target) -> bool:
+    return target.definition.__annotations__.get("return") in (bool, "bool")
 
 
 def _is_rule(name: str, target: Target, declarations: Declarations, *, is_method: bool, writes: bool) -> bool | None:
@@ -243,10 +264,9 @@ def _is_rule(name: str, target: Target, declarations: Declarations, *, is_method
     """
     if name in declarations.invariants or name in declarations.actions:
         return name in declarations.invariants
-    returns_bool = target.definition.__annotations__.get("return") in (bool, "bool")
     has_rule_shape = not inspect.signature(target.call).parameters and not writes and not target.is_async
     if is_method:
-        has_rule_shape = has_rule_shape and returns_bool
+        has_rule_shape = has_rule_shape and _returns_bool(target)
     marked = declarations.invariants if has_rule_shape else declarations.actions
     return None if marked else has_rule_shape
 

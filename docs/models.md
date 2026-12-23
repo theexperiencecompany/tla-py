@@ -127,6 +127,8 @@ def never_oversold() -> bool:
 
 A file that marks one function `@tla.invariant` has only the invariants it marks. `@tla.action` does the same for actions.
 
+An invariant only reads state. When a function takes no parameters and returns `bool` but writes state or is `async`, tla-py names it and says it isn't checked as an invariant. If that leaves the file no rules, the run stops with exit code 3 instead of reporting success. Mark such a function `@tla.action` when it is one, like a `try_lock() -> bool`.
+
 ## Which values tla-py tries
 
 tla-py can't try every possible `int` or `str`, so it tries a few values of each type:

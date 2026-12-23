@@ -152,12 +152,17 @@ def _dumped(path: Path) -> str:
         return ""
     kept: list[str] = []
     count = 0
+    is_crlf = False
     with path.open(encoding="utf-8", newline="\n") as lines:
         for line in lines:
-            count += DUMPED_HEADER.match(line) is not None
+            if line.endswith("\r\n") and DUMPED_HEADER.match(line.rstrip("\r\n")):
+                # TLC ends lines the way its platform does; a header holds none of the model's own text.
+                is_crlf = True
+            text = line.replace("\r\n", "\n") if is_crlf else line
+            count += DUMPED_HEADER.match(text) is not None
             if count > MAX_COMPARED_STATES:
                 break
-            kept.append(line)
+            kept.append(text)
     path.unlink()
     return "".join(kept)
 

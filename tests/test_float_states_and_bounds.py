@@ -69,3 +69,15 @@ def test_multiples_follow_pydantic():
     assert {0.5, 1.0} <= set(list_values(Annotated[float, Field(multiple_of=0.1)]))
     with pytest.raises(UnlistableTypeError):
         list_values(Annotated[int, Field(multiple_of=0)])
+
+
+class Price(float):
+    def __repr__(self) -> str:
+        return "Price"
+
+
+def test_a_float_subclass_with_its_own_repr_keeps_its_value():
+    assert fingerprint(Price(0)) != fingerprint(Price(1))
+    assert fingerprint(Price(1)) == fingerprint(Price(1))
+    assert fingerprint(Price("nan")) == fingerprint(Price("nan"))
+    assert fingerprint(Price(-0.0)) != fingerprint(Price(0.0))

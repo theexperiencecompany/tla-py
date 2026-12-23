@@ -7,6 +7,8 @@ changes in the project's modules, and declares it the way tla.state(...) does. L
 """
 
 import ast
+import builtins
+import contextlib
 import copy
 import dataclasses
 import functools
@@ -18,14 +20,9 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tla_py.fingerprint import fingerprint, is_instance
-from tla_py.realcode import (
-    ENVIRONMENT_ATTRIBUTE,
-    Environment,
-    EnvironmentDeclarationError,
-    ObjectState,
-    environment_of,
-)
+from tla_py.fingerprint import fingerprint, fingerprint_each, is_instance
+from tla_py.realcode import ENVIRONMENT_ATTRIBUTE, Environment, environment_of
+from tla_py.snapshot import Snapshot
 
 PACKAGE = Path(__file__).resolve().parent
 LIBRARY_ROOTS = tuple(Path(sysconfig.get_path(kind)).resolve() for kind in ("stdlib", "platstdlib"))
@@ -36,105 +33,207 @@ class UntrackedStateError(BaseException):
     """State outside the model changed during a check, and the search did not know to restore it."""
 
 
-@dataclass
-class ModuleValue:
-    """One name of a project module: what it is bound to, and the contents of that object."""
+@dataclass(frozen=True)
+class Binding:
+    """One name of a project module; as a stand-in it only shows its value, since TrackedState holds them all."""
 
     name: str
     module: types.ModuleType
     attribute: str
-    original: object = None
-    contents: ObjectState | None = None
+    original: object
 
-    def __post_init__(self) -> None:
-        self.original = getattr(self.module, self.attribute)
-        if isinstance(self.original, dict | list | set) or hasattr(self.original, "__dict__"):
-            # Restored in place: a module that imported the object by name holds the same one.
-            self.contents = ObjectState(self.name, self.original)
-        self.capture()
-        self.key()
+    @property
+    def value(self) -> object:
+        return getattr(self.module, self.attribute, _UNBOUND)
 
     def capture(self) -> None:
-        if self.contents is not None:
-            self.contents.capture()
+        return None
 
     def restore(self) -> None:
-        if self.contents is not None:
-            self.contents.restore()
-        setattr(self.module, self.attribute, self.original)
+        return None
 
     def key(self) -> object:
-        return fingerprint(getattr(self.module, self.attribute))
+        return ()
 
     def show(self) -> object:
-        return copy.deepcopy(getattr(self.module, self.attribute))
+        return copy.deepcopy(self.value)
 
     def deadlines(self) -> Iterable[float]:
         return ()
 
     def key_object(self, value: object) -> object | None:
-        return ("stand-in", self.name) if self.contents is not None and value is self.original else None
+        return ("stand-in", self.name) if self.owns(value) else None
 
     def owns(self, value: object) -> bool:
-        return self.contents is not None and value is self.original
+        return value is self.original and _is_changeable(value)
+
+
+@dataclass
+class TrackedState:
+    """Several bindings as one piece of state: two that share an object must still share it in every state."""
+
+    bindings: list[Binding]
+    snapshot: Snapshot = field(init=False)
+    # Shown binding by binding, never as one value.
+    name: str = ""
+
+    def __post_init__(self) -> None:
+        self.capture()
+
+    def capture(self) -> None:
+        self.snapshot = Snapshot(binding.original for binding in self.bindings)
+
+    def restore(self) -> None:
+        self.snapshot.restore()
+        for binding in self.bindings:
+            setattr(binding.module, binding.attribute, binding.original)
+
+    def key(self) -> object:
+        return fingerprint_each([binding.value for binding in self.bindings])
+
+    def show(self) -> object:
+        return None
+
+    def deadlines(self) -> Iterable[float]:
+        return ()
+
+    def key_object(self, value: object) -> object | None:
+        return None
+
+    def owns(self, value: object) -> bool:
+        return False
+
+
+class _Unbound:
+    """A name the code deleted."""
+
+    def __repr__(self) -> str:
+        return "<deleted>"
+
+
+_UNBOUND = _Unbound()
 
 
 @dataclass
 class Outside:
-    """Every value of the project's other modules that a model could change."""
+    """Every value of the project's other modules that a model could change, as it was before the model ran."""
 
-    values: list[ModuleValue] = field(default_factory=list)
+    bindings: list[Binding] = field(default_factory=list)
     keys: list[object] = field(default_factory=list)
+    states: list[TrackedState] = field(default_factory=list)
+    # Empties the functools caches the code under check fills: a cached value must not outlive the path that made it.
+    clear_caches: list[Callable[[], None]] = field(default_factory=list)
+    # False for a model that declares its own outside state: then only the caches are this object's business.
+    has_values: bool = True
 
     @classmethod
     def of(cls, module: types.ModuleType) -> "Outside":
-        found = cls()
-        seen: set[int] = set()
-        for other in project_modules(module):
-            for attribute, value in list(vars(other).items()):
-                if attribute.startswith("__") or id(value) in seen or not _may_change(value):
-                    continue
-                held = _held(other, attribute)
-                if held is None:
-                    continue
-                if held.contents is not None:
-                    seen.add(id(value))
-                found.values.append(held)
-                found.keys.append(held.key())
+        found = cls(has_values=environment_of(module) is None)
+        found.clear_caches += caches_of([module])
+        found.add(project_modules(module))
         return found
 
-    def changed(self) -> list[ModuleValue]:
-        return [value for value, key in zip(self.values, self.keys, strict=True) if value.key() != key]
+    def add(self, modules: Iterable[types.ModuleType]) -> None:
+        """Record what these modules hold now."""
+        added = [held for other in modules for held in _bindings(other)] if self.has_values else []
+        self.bindings += [binding for binding, _ in added]
+        self.keys += [key for _, key in added]
+        if added:
+            self.states.append(TrackedState([binding for binding, _ in added]))
+        self.clear_caches += caches_of(modules)
+
+    @contextlib.contextmanager
+    def watching(self) -> Iterator[None]:
+        """Also record a project module that code imports while the block runs, before that code can use it."""
+        known = set(sys.modules)
+        original, depth = builtins.__import__, 0
+
+        def import_and_record(*arguments: object, **keywords: object) -> object:
+            nonlocal depth
+            depth += 1
+            try:
+                return original(*arguments, **keywords)  # type: ignore[arg-type]
+            finally:
+                depth -= 1
+                if depth == 0 and len(sys.modules) != len(known):
+                    fresh = [sys.modules[name] for name in list(sys.modules) if name not in known]
+                    known.update(sys.modules)
+                    self.add([item for item in fresh if is_project_module(item)])
+
+        builtins.__import__ = import_and_record  # type: ignore[assignment]
+        try:
+            yield
+        finally:
+            builtins.__import__ = original
+
+    def changed(self) -> list[Binding]:
+        """The bindings that hold something else now; one object under several names is given once."""
+        found: list[Binding] = []
+        for binding, key in zip(self.bindings, self.keys, strict=True):
+            if _key(binding.value) != key and not any(
+                binding.value is other.value and binding.owns(other.original) for other in found
+            ):
+                found.append(binding)
+        return found
 
     def restore(self) -> None:
-        for value in self.values:
-            value.restore()
+        for state in self.states:
+            state.restore()
 
-    def split(self, names: set[str]) -> tuple[list[ModuleValue], "Outside"]:
-        """The values with these names, and the rest, which a check must not change."""
-        rest = Outside()
-        for value, key in zip(self.values, self.keys, strict=True):
-            if value.name not in names:
-                rest.values.append(value)
+    def split(self, names: set[str]) -> tuple[list[Binding], "Outside"]:
+        """The bindings with these names and every other name for the same objects; and the rest, unchanged so far."""
+        chosen = [binding for binding in self.bindings if binding.name in names]
+        reached = Snapshot(binding.original for binding in chosen).nodes
+        tracked, rest = [], Outside(clear_caches=self.clear_caches)
+        for binding, key in zip(self.bindings, self.keys, strict=True):
+            if binding.name in names or not reached.keys().isdisjoint(Snapshot([binding.original]).nodes):
+                tracked.append(binding)
+            else:
+                rest.bindings.append(binding)
                 rest.keys.append(key)
-        return [value for value in self.values if value.name in names], rest
+        rest.states = [TrackedState(rest.bindings[:])] if rest.bindings else []
+        return tracked, rest
 
     def verify(self) -> None:
         """Fail when a value the search didn't track changed: states past that point may be wrong."""
         late = self.changed()
         if late:
-            self.restore()
-            names = ", ".join(value.name for value in late)
+            names = ", ".join(binding.name for binding in late)
             raise UntrackedStateError(
                 f"the check changed {names}, which tla-py didn't track; declare it with tla_py.state(...)"
             )
 
 
-def declare(module: types.ModuleType, values: list[ModuleValue]) -> None:
-    """Track these values as the model's state, as tla.state(...) would."""
+def declare(module: types.ModuleType, bindings: list[Binding], shown: set[str]) -> None:
+    """Track these bindings as the model's state, as tla.state(...) would, and show the named ones."""
     environment = environment_of(module) or Environment()
-    environment.stand_ins.extend(values)
+    environment.stand_ins += [TrackedState(bindings), *(binding for binding in bindings if binding.name in shown)]
     setattr(module, ENVIRONMENT_ATTRIBUTE, environment)
+
+
+@contextlib.contextmanager
+def forgetting_imports() -> Iterator[None]:
+    """Forget the project modules the block imports: the next file may import another module by the same name."""
+    before, path = set(sys.modules), list(sys.path)
+    try:
+        yield
+    finally:
+        for name in set(sys.modules) - before:
+            if is_project_module(sys.modules[name]):
+                del sys.modules[name]
+        sys.path[:] = path
+
+
+@contextlib.contextmanager
+def tracking_only_here(module: types.ModuleType, outside: Outside) -> Iterator[None]:
+    """Undo what track() declared and what a stopped check left behind: the file's next model starts afresh."""
+    declared = environment_of(module)
+    try:
+        yield
+    finally:
+        outside.restore()
+        if declared is None and environment_of(module) is not None:
+            delattr(module, ENVIRONMENT_ATTRIBUTE)
 
 
 def project_modules(module: types.ModuleType) -> list[types.ModuleType]:
@@ -161,10 +260,10 @@ def is_project_module(module: types.ModuleType) -> bool:
     )
 
 
-def caches_of(module: types.ModuleType) -> list[Callable[[], None]]:
-    """How to empty each functools cache of the model's and the project's functions and methods."""
+def caches_of(modules: Iterable[types.ModuleType]) -> list[Callable[[], None]]:
+    """How to empty each functools cache of these modules' functions and methods."""
     found: list[Callable[[], None]] = []
-    for owner in (module, *project_modules(module)):
+    for owner in modules:
         for value in list(vars(owner).values()):
             inner = vars(value).values() if isinstance(value, type) and value.__module__ == owner.__name__ else ()
             for item in (value, *inner):
@@ -174,12 +273,29 @@ def caches_of(module: types.ModuleType) -> list[Callable[[], None]]:
     return found
 
 
-def _held(module: types.ModuleType, attribute: str) -> ModuleValue | None:
-    """The value a module's name is bound to, or None when tla-py can't copy and compare it."""
+def _bindings(module: types.ModuleType) -> Iterator[tuple[Binding, object]]:
+    """The module's names whose values may change and that tla-py can copy and compare, each with its key."""
+    for attribute, value in list(vars(module).items()):
+        if attribute.startswith("__") or not _may_change(value):
+            continue
+        key = _key(value)
+        if key is not None:
+            yield Binding(f"{module.__name__.rpartition('.')[2]}.{attribute}", module, attribute, value), key
+
+
+def _key(value: object) -> object | None:
+    """The value's key; None for one tla-py can't copy and compare."""
+    if value is _UNBOUND:
+        return ("unbound",)
     try:
-        return ModuleValue(f"{module.__name__.rpartition('.')[2]}.{attribute}", module, attribute)
-    except (Exception, EnvironmentDeclarationError):  # noqa: BLE001 - copying runs the value's own code
+        copy.deepcopy(value)
+        return fingerprint(value)
+    except Exception:  # noqa: BLE001 - copying runs the value's own code
         return None
+
+
+def _is_changeable(value: object) -> bool:
+    return bool(Snapshot([value]).nodes)
 
 
 def _imported_names(module: types.ModuleType) -> Iterator[str]:

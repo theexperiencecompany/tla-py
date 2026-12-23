@@ -9,6 +9,7 @@ from pathlib import Path
 
 from tla_py import cli_model, tlapm
 from tla_py.model import load_model
+from tla_py.outside import forgetting_imports
 from tla_py.release_cache import ReleaseError
 from tla_py.spec import config_shown, resolve_spec, run_spec
 from tla_py.tlc_options import TlcOption, TlcOptionError, split_tlc_options
@@ -132,7 +133,7 @@ def _explain_file(path: Path) -> dict[str, object]:
 
     Whatever the module prints while it loads goes to stderr, so stdout stays one JSON line per file.
     """
-    with contextlib.redirect_stdout(sys.stderr):
+    with contextlib.redirect_stdout(sys.stderr), forgetting_imports():
         try:
             model = load_model(path)
         except Exception as error:

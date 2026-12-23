@@ -12,7 +12,7 @@ import sys
 import types
 import typing
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
@@ -20,8 +20,8 @@ from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.hints import UnresolvedHint, type_hints
-from tla_py.outside import Outside, caches_of
-from tla_py.properties import DeclarationError, Declarations, read_declarations
+from tla_py.outside import Outside
+from tla_py.properties import KIND_ATTRIBUTE, DeclarationError, Declarations, PropertyKind, read_declarations
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE, METHOD_ATTRIBUTE, environment_of
 from tla_py.toplevel import live_definitions
 from tla_py.writes import state_writes
@@ -104,9 +104,7 @@ class Model:
     unmarked_rules: tuple[tuple[str, str], ...] = ()
     # The class this model is one object of; empty for a file's functions.
     checked_class: str = ""
-    # Empties the functools caches the code under check fills: a cached value must not outlive the path that made it.
-    clear_caches: tuple[Callable[[], None], ...] = ()
-    # The project's values the search doesn't track, which a check must leave as they were.
+    # The project's values the search doesn't track, which a check must leave as they were, and its caches.
     untouched: Outside = field(default_factory=Outside)
 
     @property
@@ -116,7 +114,7 @@ class Model:
 
     def restore(self, state: State) -> None:
         """Bind the module's globals to a fresh copy of the state."""
-        for clear in self.clear_caches:
+        for clear in self.untouched.clear_caches:
             clear()
         for name, value in copy.deepcopy(state).items():
             setattr(self.module, name, value)
@@ -161,6 +159,8 @@ def load_model(path: Path) -> Model:
         for name in _assigned_names(statements)
         if isinstance(value := getattr(module, name, None), types.MethodType) or hasattr(value, METHOD_ATTRIBUTE)
     }
+    for name, value in methods.items():
+        declarations = _with_method_mark(declarations, name, value)
     exported = getattr(module, "__all__", None) or [
         name for name in (*function_nodes, *methods) if not name.startswith("_")
     ]
@@ -176,11 +176,12 @@ def load_model(path: Path) -> Model:
             continue
         try:
             if name in methods:
-                target = _method_target(name, methods[name], module, state_names)
+                target = _method_target(name, methods[name], module, (*state_names, *_declared_names(module)))
             else:
                 target = resolve(name, getattr(module, name), module)
         except NotAFunctionError as error:
-            not_functions.append((name, str(error)))
+            # A method was exported to be called, so leaving it out is said aloud.
+            (skipped if name in methods else not_functions).append((name, str(error)))
             continue
         targets[name] = target
         parameters = inspect.signature(target.call).parameters
@@ -241,7 +242,7 @@ def load_model(path: Path) -> Model:
         writes=writes,
         declarations=declarations,
         unmarked_rules=tuple(unmarked_rules),
-        clear_caches=tuple(caches_of(module)),
+        untouched=Outside.of(module),
     )
 
 
@@ -275,6 +276,25 @@ def _is_rule(name: str, target: Target, declarations: Declarations, *, is_method
     return None if marked else has_rule_shape
 
 
+def _with_method_mark(declarations: Declarations, name: str, value: object) -> Declarations:
+    """The declarations with an exported method's own @tla.invariant or @tla.action."""
+    method = getattr(value, METHOD_ATTRIBUTE, value)
+    kind = getattr(method, KIND_ATTRIBUTE, None)
+    if kind is PropertyKind.ACTION:
+        return replace(declarations, actions=declarations.actions | {name})
+    if kind is not PropertyKind.INVARIANT:
+        return declarations
+    if inspect.signature(method).parameters or inspect.iscoroutinefunction(inspect.unwrap(method.__func__)):
+        raise ModelError(f"{name} is declared invariant; it can't take parameters or be async")
+    return replace(declarations, invariants=declarations.invariants | {name})
+
+
+def _declared_names(module: types.ModuleType) -> tuple[str, ...]:
+    """The names bound to objects tla.state(...) or tla.environment(...) declares: restored in place, not copied."""
+    declared = environment_of(module)
+    return () if declared is None else tuple(name for name, value in vars(module).items() if declared.owns(value))
+
+
 def _method_target(name: str, value: object, module: types.ModuleType, state_names: tuple[str, ...]) -> Target:
     """A method of an object the module holds, exported by name: buy = service.buy.
 
@@ -296,7 +316,8 @@ def _method_target(name: str, value: object, module: types.ModuleType, state_nam
     for attribute in (MAX_CALLS_ATTRIBUTE, EXPECTED_ATTRIBUTE):
         if hasattr(value, attribute):
             setattr(call, attribute, getattr(value, attribute))
-    return Target(call, method.__func__, "", runs_definition_only=False, kind=CallKind.METHOD)
+    # Unwrapped: under a plain wrapper the method may still be async def.
+    return Target(call, inspect.unwrap(method.__func__), "", runs_definition_only=False, kind=CallKind.METHOD)
 
 
 def _import(path: Path) -> types.ModuleType:

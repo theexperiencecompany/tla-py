@@ -209,3 +209,17 @@ def test_a_constructor_with_too_many_combinations_varies_one_default_at_a_time()
 def test_a_constructor_without_hints_is_named():
     with pytest.raises(UnlistableTypeError, match=r"Untyped\.size: a parameter with no type hint"):
         list_values(Untyped)
+
+
+def test_classes_that_drive_one_other_file_each_start_from_its_first_state(run, tmp_path):
+    (tmp_path / "store.py").write_text(
+        "total = 0\n\ndef add() -> None:\n    global total\n    total = min(total + 1, 4)\n"
+    )
+    source = "import store\nimport tla_py as tla\n"
+    for name in ("First", "Second"):
+        source += f"\nclass {name}:\n    def add(self) -> None:\n        store.add()\n\n"
+        source += "    @tla.invariant\n    def small(self) -> bool:\n        return store.total < 3\n"
+    code, out = run(source)
+    assert code == 12
+    assert out.count("State 4: <") == 2
+    assert out.count("State 5: <") == 0

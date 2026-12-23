@@ -81,3 +81,22 @@ def test_a_float_subclass_with_its_own_repr_keeps_its_value():
     assert fingerprint(Price(1)) == fingerprint(Price(1))
     assert fingerprint(Price("nan")) == fingerprint(Price("nan"))
     assert fingerprint(Price(-0.0)) != fingerprint(Price(0.0))
+
+
+class Amount(float):
+    def __new__(cls, value: float, unit: str) -> "Amount":
+        made = super().__new__(cls, value)
+        made.unit = unit
+        return made
+
+
+class Tagged(list):
+    pass
+
+
+def test_what_a_subclass_adds_to_a_built_in_value_is_part_of_the_state():
+    assert fingerprint(Amount(1, "USD")) != fingerprint(Amount(1, "EUR"))
+    assert fingerprint(Amount(1, "USD")) == fingerprint(Amount(1, "USD"))
+    first, second = Tagged([1]), Tagged([1])
+    second.tag = "x"
+    assert fingerprint(first) != fingerprint(second)

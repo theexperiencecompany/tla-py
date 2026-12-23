@@ -467,7 +467,11 @@ class Environment:
         return tuple(stand_in.key() for stand_in in self.stand_ins)
 
     def show(self) -> dict[str, object]:
-        return {stand_in.name: stand_in.show() for stand_in in self.stand_ins if not isinstance(stand_in, OpaqueObject)}
+        return {
+            stand_in.name: stand_in.show()
+            for stand_in in self.stand_ins
+            if stand_in.name and not isinstance(stand_in, OpaqueObject)
+        }
 
     def next_deadline(self) -> float | None:
         later = [moment for stand_in in self.stand_ins for moment in stand_in.deadlines() if moment > clock.now()]

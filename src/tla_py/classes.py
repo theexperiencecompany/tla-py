@@ -20,6 +20,7 @@ from tla_py.domains import UnlistableTypeError, list_values
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import Action, Model, Property, parameter_domains
+from tla_py.outside import tracking_only_here
 from tla_py.properties import KIND_ATTRIBUTE, Declarations, PropertyKind
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE
 from tla_py.tracking import track
@@ -173,11 +174,12 @@ def check_class(model: Model, unkeyable: tuple[type[BaseException], ...], **sett
         codes = _codes(cls)
         before = _class_data(cls)
         failure: BaseException | None = None
-        with guarded(codes) as guard:
+        with tracking_only_here(model.module, model.untouched), guarded(codes) as guard:
             try:
                 tracked, _ = track(model)
                 if not guard.reason:
-                    result = check(tracked, **settings)
+                    with tracked.untouched.watching():
+                        result = check(tracked, **settings)
                     tracked.untouched.verify()
             except RefusedCallError:
                 pass

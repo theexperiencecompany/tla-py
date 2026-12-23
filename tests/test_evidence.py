@@ -1,10 +1,12 @@
 """What tla-py works out about a parameter no type hint describes."""
 
+import contextlib
 from pathlib import Path
 
 import pytest
 
 from tla_py.model import Model, load_model
+from tla_py.trials import GuessRefusedError
 
 SOURCE = '''
 import os
@@ -170,11 +172,72 @@ def test_both_sides_of_a_bound_are_tried_within_the_hint_s_own(tmp_path: Path):
     assert 101 not in tried
 
 
-def test_what_nothing_describes_is_left_out_and_what_was_worked_out_is_said(model: Model):
-    assert dict(model.skipped) == {
-        "nothing": "its parameter where has no type hint, and nothing else says what it takes"
-    }
+def test_what_was_worked_out_is_said(model: Model):
     assert model.notes["route"] == ("request takes Request, going by how the code uses it",)
+
+
+def tried(tmp_path: Path, source: str) -> Model:
+    path = tmp_path / "trials.py"
+    path.write_text(source)
+    return load_model(path)
+
+
+LEARNS = """
+import json
+import operator
+
+class Reply:
+    def __init__(self) -> None:
+        self.status = 200
+
+def _hidden(name):
+    return operator.attrgetter(name)
+
+def lacks_an_attribute(reply):
+    return _hidden("status")(reply)
+
+def lacks_a_key(row):
+    return operator.itemgetter("id")(row) and row.items()
+
+def wrong_type(size):
+    return operator.lshift(size, 2)
+
+def always_fails(thing):
+    return [][3] if thing is not None else [][4]
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"), [("lacks_an_attribute", "Reply"), ("lacks_a_key", "dict"), ("wrong_type", "int")]
+)
+def test_how_a_call_fails_corrects_the_guess(tmp_path: Path, name: str, expected: str):
+    assert types_tried(tried(tmp_path, LEARNS), name) == [{expected}]
+
+
+def test_a_key_the_code_can_not_do_without_is_always_there(tmp_path: Path):
+    model = tried(tmp_path, LEARNS)
+    (action,) = (action for action in model.actions if action.name == "lacks_a_key")
+    assert all("id" in row for (row,) in action.argument_lists)
+
+
+def test_a_function_no_guess_suits_is_left_out_with_the_reason(tmp_path: Path):
+    model = tried(tmp_path, LEARNS)
+    assert "always_fails" not in {action.name for action in model.actions}
+    reason = dict(model.skipped)["always_fails"]
+    assert reason == "the inputs tla-py worked out for it end in IndexError: list index out of range"
+
+
+def test_a_guess_never_reaches_outside(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = "import os\n\ndef write(name):\n    open(name.strip() or 'made', 'w')\n\n"
+    source += "def sometimes(name, really=False):\n    if name == 'b' and really:\n        os.mkdir('made')\n"
+    model = tried(tmp_path, source)
+    assert dict(model.skipped)["write"] == "it writes a file"
+    for action in model.actions:
+        for arguments in action.argument_lists:
+            with contextlib.suppress(GuessRefusedError):
+                action.call(arguments)
+    assert not (tmp_path / "made").exists()
 
 
 def test_a_type_only_a_checker_imports_is_the_type(tmp_path: Path):

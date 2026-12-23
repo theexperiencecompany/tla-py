@@ -1,6 +1,5 @@
 """Classes checked as they are, and the guard that keeps the methods tla-py calls from doing harm."""
 
-import os
 import shlex
 import signal
 from pathlib import Path
@@ -196,7 +195,7 @@ class Wide:
 
 class Untyped:
     def __init__(self, size) -> None:
-        os.fspath(size)
+        self.size = size.no_such_thing.at_all
 
 
 def test_a_typed_constructor_lists_the_objects_it_accepts():

@@ -15,7 +15,7 @@ from typing import get_args, get_origin
 
 from tla_py.docstrings import documented_types
 from tla_py.hints import UnresolvedHint, type_hints
-from tla_py.usage import Annotated, Use, attribute_names, uses_of
+from tla_py.usage import Annotated, Use, attribute_names, merge, uses_of
 
 # One value of each built-in type, commonest first; two of str, since only some hold a number.
 EXAMPLES: tuple[tuple[object, tuple[object, ...]], ...] = (
@@ -37,6 +37,7 @@ BARE = {
     collections.abc.Iterable: list,
     collections.abc.Mapping: dict,
 }
+_UNIONS = (typing.Union, types.UnionType)
 SAYS_NOTHING = (typing.Any, object, collections.abc.Callable)
 # The most types one parameter is tried with, and how deep a value inside a value is worked out.
 MAX_TYPES = 2
@@ -64,25 +65,49 @@ class ToldApart:
     values: tuple[object, ...]
 
 
-def hints_with_evidence(function: types.FunctionType) -> dict[str, object]:
-    """Each parameter's hint with the values the code tells apart; without one, what the rest of the code points to."""
-    hints = type_hints(function)
+@dataclass
+class Evidence:
+    """Everything known about one function's parameters; the uses grow as calls with a guess fail."""
+
+    function: types.FunctionType
+    declared: dict[str, object]
+    documented: dict[str, object]
+    defaults: dict[str, object]
+    uses: dict[str, Use]
+    guessed: frozenset[str]
+
+    def hints(self) -> dict[str, object]:
+        """Each parameter's hint with the values the code tells apart; without one, what the code points to."""
+        hints = dict(self.declared)
+        for name, use in self.uses.items():
+            if name in self.guessed:
+                hint = self.declared.get(name)
+                found = _worked_out(hint, self.documented.get(name), self.defaults.get(name), use, self.function)
+                if found is not None:
+                    hints[name] = found
+            elif name in hints and not isinstance(hints[name], UnresolvedHint):
+                hints[name] = _telling_apart(hints[name], use)
+        return hints
+
+
+@functools.lru_cache(maxsize=20_000)
+def evidence_of(function: types.FunctionType) -> Evidence:
+    """What is known about a function's parameters: one object per function, so what is learned stays learned."""
+    declared = type_hints(function)
     code = function.__code__
     names = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
-    missing = [name for name in names if not _says_enough(hints.get(name))]
-    uses = uses_of(function)
-    for name, use in uses.items():
-        if name in hints and name not in missing and not isinstance(hints[name], UnresolvedHint):
-            hints[name] = _telling_apart(hints[name], use)
-    if not missing:
-        return hints
-    documented = documented_types(function)
-    defaults = _defaults(function)
-    for name in missing:
-        found = _worked_out(name, hints.get(name), documented.get(name), defaults, uses.get(name), function)
-        if found is not None:
-            hints[name] = found
-    return hints
+    uses: dict[str, Use] = {}
+    # A copy each: what one caller teaches about a shared helper is not known of the helper itself.
+    for name, use in uses_of(function).items():
+        uses[name] = Use()
+        merge(uses[name], use)
+    guessed = frozenset(name for name in names if name in uses and not _says_enough(declared.get(name)))
+    documented = documented_types(function) if guessed else {}
+    return Evidence(function, declared, documented, _defaults(function), uses, guessed)
+
+
+def hints_with_evidence(function: types.FunctionType) -> dict[str, object]:
+    return evidence_of(function).hints()
 
 
 def _telling_apart(hint: object, use: Use) -> object:
@@ -105,32 +130,25 @@ def _says_enough(hint: object) -> bool:
 
 
 def _worked_out(
-    name: str,
-    hint: object,
-    documented: object,
-    defaults: dict[str, object],
-    use: Use | None,
-    function: types.FunctionType,
+    hint: object, documented: object, default: object, use: Use, function: types.FunctionType
 ) -> OneOf | None:
+    if documented is not None and _says_enough(documented) and not _is_rejected(documented, use):
+        return OneOf((_telling_apart(documented, use),), "its documentation")
     kind = _bare(hint) or _bare(documented)
-    if documented is not None and _says_enough(documented):
-        told = _telling_apart(documented, use) if use is not None else documented
-        return OneOf((told,), "its documentation")
-    if use is None:
-        return None
     if kind is not None:
         return OneOf((_container(kind, use, function, 0),), "how the code uses it")
-    default = defaults.get(name)
-    if isinstance(default, bool | int | float | str | bytes):
+    if isinstance(default, bool | int | float | str | bytes) and type(default) not in use.rejected:
         return OneOf((_telling_apart(type(default), use),), "its default")
-    stated = _stated(use)
-    if stated:
-        return OneOf(
-            tuple(_telling_apart(hint, use) for hint in stated[:MAX_TYPES]),
-            "the checks and hints of the code it reaches",
-        )
+    if stated := _stated(use):
+        return OneOf(stated, "the checks and hints of the code it reaches")
     possible = _possible(use, function, 0)
     return OneOf(possible, "how the code uses it") if possible else None
+
+
+def _is_rejected(hint: object, use: Use) -> bool:
+    """Whether calls showed that no value of a hint suits: each type it names was tried and ruled out."""
+    kinds = {get_origin(part) or part for part in (get_args(hint) if get_origin(hint) in _UNIONS else (hint,))}
+    return bool(use.rejected) and kinds - {type(None)} <= use.rejected
 
 
 def _stated(use: Use) -> tuple[object, ...]:
@@ -138,22 +156,22 @@ def _stated(use: Use) -> tuple[object, ...]:
     found: list[object] = []
     for stated in use.types:
         hint = type_hints(stated.function).get(stated.name) if isinstance(stated, Annotated) else stated
-        if hint is type(None) or not _says_enough(hint):
+        if hint is type(None) or not _says_enough(hint) or _is_rejected(hint, use):
             continue
         if hint not in found:
             found.append(hint)
-    return tuple(found)
+    return tuple(_telling_apart(hint, use) for hint in found[:MAX_TYPES])
 
 
 def _possible(use: Use, function: types.FunctionType, deep: int) -> tuple[object, ...]:
     """The types whose values can do everything the code does with this one."""
     if deep > MAX_DEEP:
         return (str,)
-    if use.is_unused:
-        # Nothing depends on it, unless it goes where tla-py can't follow.
-        return () if use.escapes else (str,)
     if stated := _stated(use):
-        return tuple(_telling_apart(hint, use) for hint in stated[:MAX_TYPES])
+        return stated
+    if use.is_unused:
+        # Nothing here says; the calls will, one type after another.
+        return tuple(kind for kind, _ in EXAMPLES if kind not in use.rejected)[:1]
     wanted = [type(value) for value in use.literals if value is not None and not isinstance(value, bool)]
     found: list[object] = []
     for kind, examples in EXAMPLES:
@@ -162,14 +180,21 @@ def _possible(use: Use, function: types.FunctionType, deep: int) -> tuple[object
         if kind is bytes and found:
             # Whatever text can do bytes can too: only code that wants bytes says so.
             continue
-        if any(_can(example, use) for example in examples):
+        works = [example for example in examples if _can(example, use)]
+        if kind is str and works == ["1"]:
+            # Text, but only text that spells a number.
+            found.append(typing.Literal["0", "1", "10"])
+        elif works:
             found.append(_container(kind, use, function, deep) if kind in (list, dict) else _telling_apart(kind, use))
     if not found and not use.keys and use.attributes:
-        found += _classes_with(frozenset(use.attributes), function.__module__.partition(".")[0])
+        package = function.__module__.partition(".")[0]
+        found += [cls for cls in _classes_with(frozenset(use.attributes), package) if cls not in use.rejected]
     return tuple(found[:MAX_TYPES])
 
 
 def _can(example: object, use: Use) -> bool:
+    if type(example) in use.rejected:
+        return False
     if use.keys and not isinstance(example, dict):
         return False
     if not all(hasattr(type(example), name) for name in use.attributes):
@@ -193,8 +218,9 @@ def _can(example: object, use: Use) -> bool:
 def _container(kind: type, use: Use, function: types.FunctionType, deep: int) -> object:
     """A list, set, tuple or dict type with what the code does with its contents."""
     if kind is dict and use.keys:
-        # Every key may be missing: which are required is what the code is checked for.
+        # Every key may be missing until a call shows the code can't do without it.
         fields = {key: _part(inner, function, deep) for key, inner in use.keys.items()}
+        fields = {key: typing.Required[part] if key in use.required else part for key, part in fields.items()}
         return typing.TypedDict("Shape", fields, total=False)  # type: ignore[operator]
     part = _part(use.items, function, deep) if use.items is not None else str
     if kind is dict:

@@ -1,7 +1,5 @@
 """What a search finds, shared by the sync and async engines and by the TLC reader."""
 
-import ast
-import functools
 import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -10,6 +8,7 @@ from pathlib import Path
 
 from tla_py.guard import CALL_ERRORS
 from tla_py.model import Model, State
+from tla_py.raising import raise_lines
 from tla_py.realcode import ENVIRONMENT_ATTRIBUTE
 
 INITIAL_LABEL = "<Initial predicate>"
@@ -117,22 +116,7 @@ def is_user_throw(error: BaseException, model: Model) -> bool:
         return frame.lineno in model.raise_lines
     if not hasattr(model.module, ENVIRONMENT_ATTRIBUTE):
         return False
-    return getattr(error, "__tla_injected__", False) is True or frame.lineno in _raise_lines(frame.filename)
-
-
-@functools.cache
-def _raise_lines(filename: str) -> frozenset[int]:
-    """The lines a raise statement covers in a source file; none for a file that can't be read."""
-    try:
-        tree = ast.parse(Path(filename).read_text(), filename=filename)
-    except (OSError, SyntaxError, ValueError):
-        return frozenset()
-    return frozenset(
-        line
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Raise)
-        for line in range(node.lineno, (node.end_lineno or node.lineno) + 1)
-    )
+    return getattr(error, "__tla_injected__", False) is True or frame.lineno in raise_lines(frame.filename)
 
 
 def describe_error(error: BaseException, model: Model) -> str:

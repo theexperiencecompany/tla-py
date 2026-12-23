@@ -6,6 +6,7 @@ functions of the project it is passed to.
 """
 
 import ast
+import dis
 import functools
 import inspect
 import operator
@@ -39,6 +40,9 @@ class Use:
     literals: list[object] = field(default_factory=list)
     # Types an isinstance check names, and the hints of the parameters it is passed to.
     types: list[object] = field(default_factory=list)
+    # What failed calls taught: keys that must be there, and types it can't be.
+    required: set[str] = field(default_factory=set)
+    rejected: set[type] = field(default_factory=set)
     # Handed to code that can't be read: what is known may not be all it needs.
     escapes: bool = False
 
@@ -448,6 +452,8 @@ def merge(into: Use, other: Use, seen: frozenset[int] = frozenset()) -> None:
     into.literals += [value for value in other.literals if value not in into.literals]
     into.types += [value for value in other.types if value not in into.types]
     into.escapes |= other.escapes
+    into.required |= other.required
+    into.rejected |= other.rejected
     for name, use in list(other.attributes.items()):
         merge(into.attribute(name), use, seen)
     for name, use in list(other.keys.items()):
@@ -480,4 +486,4 @@ def attribute_names(cls: type) -> Iterator[str]:
         yield from getattr(base, "__annotations__", {})
         for method in list(vars(base).values()):
             if isinstance(method, types.FunctionType):
-                yield from method.__code__.co_names
+                yield from (item.argval for item in dis.get_instructions(method) if item.opname == "STORE_ATTR")

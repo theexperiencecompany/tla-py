@@ -31,10 +31,12 @@ from pathlib import Path
 from tla_py.classes import class_models
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import Action, Model, load_model
+from tla_py.raising import is_raised_by_statement
+from tla_py.trials import GuessRefusedError
 
 CALLS = 24
 STATES = 4
-LOAD_SECONDS = 20.0
+LOAD_SECONDS = 40.0
 CALL_SECONDS = 0.5
 SOURCES = ("how the code uses it", "the checks and hints of the code it reaches", "its default", "its documentation")
 CUT_SHORT = "the file crashed or hung the run"
@@ -115,7 +117,6 @@ def spread(items: Sequence[object], count: int) -> list[object]:
 
 
 def call_all(model: Model, lines: Lines, score: Score) -> None:
-    raising = _raise_lines()
     for action in model.actions:
         score.counts["called"] += 1
         # The weakest thing said about any of its parameters is what the call goes by.
@@ -123,7 +124,7 @@ def call_all(model: Model, lines: Lines, score: Score) -> None:
         source = next((source for source in SOURCES if f"going by {source}" in said), "its hints")
         for state in spread(model.initial_states, STATES):
             for arguments in spread(action.argument_lists, CALLS // STATES if len(model.initial_states) > 1 else CALLS):
-                ending = _call(model, state, action, arguments, lines, raising)  # type: ignore[arg-type]
+                ending = _call(model, state, action, arguments, lines)  # type: ignore[arg-type]
                 score.counts[f"calls {ending}"] += 1
                 score.counts[f"  {ending}, going by {source}"] += 1
                 if ending in ("returned", "raised"):
@@ -138,7 +139,6 @@ def _call(
     action: Action,
     arguments: tuple[object, ...],
     lines: Lines,
-    raising: Callable[[BaseException], bool],
 ) -> str:
     try:
         model.restore(state)
@@ -146,39 +146,13 @@ def _call(
             result = action.call(arguments)
             if inspect.iscoroutine(result):
                 asyncio.run(result)
-    except RefusedCallError:
+    except (RefusedCallError, GuessRefusedError):
         return "refused"
     except CALL_ERRORS as error:
-        return "raised" if raising(error) else "crashed"
+        return "raised" if is_raised_by_statement(error) else "crashed"
     except BaseException:  # noqa: BLE001 - a stranger's code may raise anything
         return "refused"
     return "returned"
-
-
-def _raise_lines() -> Callable[[BaseException], bool]:
-    """Whether a raise statement, and not Python itself, raised an error."""
-    known: dict[str, set[int]] = {}
-
-    def is_raised(error: BaseException) -> bool:
-        if isinstance(error, SystemExit):
-            return True
-        trace = error.__traceback__
-        while trace is not None and trace.tb_next is not None:
-            trace = trace.tb_next
-        if trace is None:
-            return False
-        name = trace.tb_frame.f_code.co_filename
-        if name not in known:
-            try:
-                tree = ast.parse(Path(name).read_text())
-            except (OSError, SyntaxError, ValueError):
-                known[name] = set()
-            else:
-                raises = [node for node in ast.walk(tree) if isinstance(node, ast.Raise)]
-                known[name] = {line for node in raises for line in range(node.lineno, (node.end_lineno or 0) + 1)}
-        return trace.tb_lineno in known[name]
-
-    return is_raised
 
 
 def why_shape(reason: str) -> str:

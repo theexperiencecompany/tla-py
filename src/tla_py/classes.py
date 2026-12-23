@@ -15,11 +15,10 @@ import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-from tla_py.checker import check
-from tla_py.domains import UnlistableTypeError, list_values
+from tla_py.domains import Making, UnlistableTypeError, list_values
 from tla_py.fingerprint import HEAP_TYPE, UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
-from tla_py.model import Action, Model, Property, parameter_domains
+from tla_py.model import Action, Model, ModelError, Property, State, parameter_domains
 from tla_py.outside import tracking_only_here
 from tla_py.properties import KIND_ATTRIBUTE, Declarations, PropertyKind
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE
@@ -29,6 +28,8 @@ from tla_py.verdict import Result
 
 # Objects often hold a counter or a list that grows forever; a class stops here unless --max-states says otherwise.
 CLASS_MAX_STATES = 20_000
+# To make all of a class's objects and read its methods.
+READING_SECONDS = 20.0
 
 
 class UncheckableClassError(Exception):
@@ -43,19 +44,26 @@ class ClassModels:
     unchecked: tuple[tuple[str, str], ...]
 
 
-def class_models(model: Model) -> ClassModels:
-    """Read every public class the file defines as a model of its own."""
+def class_models(model: Model, only: str | None = None) -> ClassModels:
+    """Read every public class the file defines, or only the named one, as a model of its own."""
     models: list[Model] = []
     unchecked: list[tuple[str, str]] = []
     for cls in _classes(model.module):
+        if only not in (None, cls.__name__):
+            continue
         try:
-            models.append(_class_model(model, cls))
+            with _as_it_was(model, cls), guarded({}), time_limit(seconds=READING_SECONDS):
+                models.append(_class_model(model, cls))
         except UncheckableClassError as error:
             unchecked.append((cls.__name__, str(error)))
-        except CALL_ERRORS as error:
+        except (*CALL_ERRORS, RefusedCallError) as error:
             # Its metaclass, __getattr__ or __deepcopy__ ran and raised: that costs this class, not the file.
             unchecked.append((cls.__name__, f"reading it raised {type(error).__name__}: {error}"))
     return ClassModels(tuple(models), tuple(unchecked))
+
+
+def has_classes(model: Model) -> bool:
+    return any(True for _ in _classes(model.module))
 
 
 def marks_its_methods(model: Model) -> bool:
@@ -98,17 +106,9 @@ def _class_model(model: Model, cls: type) -> Model:
     if inspect.isabstract(cls) or getattr(cls, "_is_protocol", False):
         raise UncheckableClassError("it is abstract, so no object of it exists")
     notes: list[str] = []
-    try:
-        objects = list_values(cls, notes)
-    except UnlistableTypeError as error:
-        raise UncheckableClassError(f"tla-py can't make one: {error}") from error
-    try:
-        fingerprint(copy.deepcopy(objects[0]))
-    except (UnsupportedValueError, TypeError) as error:
-        raise UncheckableClassError(f"tla-py can't copy and compare its objects: {error}") from error
-
     held = _free_name(model.module, cls)
-    setattr(model.module, held, objects[0])
+    states = _states_with_one(model, cls, held, notes)
+    setattr(model.module, held, states[0][held])
     actions: list[Action] = []
     properties: list[Property] = []
     skipped: list[tuple[str, str]] = []
@@ -144,17 +144,64 @@ def _class_model(model: Model, cls: type) -> Model:
         checked_class=cls.__name__,
         state_names=(*model.state_names, held),
         shown_names=(held,),
-        initial_states=tuple(
-            {**copy.deepcopy(state), held: made} for state in model.initial_states for made in objects
-        ),
+        initial_states=tuple(states),
         actions=tuple(actions),
         properties=tuple(properties),
         skipped=tuple(skipped),
         notes=method_notes,
         targets={},
         unmarked_rules=(),
-        declarations=Declarations(),
+        declarations=Declarations(invariants=frozenset(rule.name for rule in properties)),
     )
+
+
+def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> list[State]:
+    """Every distinct state right after making an object: the object may share the module's state, or change it."""
+    states: dict[object, State] = {}
+    before = _class_data(cls)
+
+    def after(made: object) -> None:
+        if changed := _changed(before, _class_data(cls)):
+            raise UncheckableClassError(f"making one changes {changed}, which every object shares")
+        try:
+            # One deepcopy, so what the object and the module share stays shared.
+            state = copy.deepcopy({**model.snapshot(), held: made})
+            states.setdefault(fingerprint(state), state)
+        except (UnsupportedValueError, TypeError) as error:
+            raise UncheckableClassError(f"tla-py can't copy and compare its objects: {error}") from error
+
+    for initial in model.initial_states:
+        try:
+            list_values(cls, notes, Making(lambda initial=initial: model.restore(initial), after))
+        except UnlistableTypeError as error:
+            raise UncheckableClassError(f"tla-py can't make one: {error}") from error
+    if not states:
+        raise UncheckableClassError("tla-py can't make one with its constructor")
+    notes[:] = dict.fromkeys(notes)
+    return list(states.values())
+
+
+@contextlib.contextmanager
+def _as_it_was(model: Model, cls: type) -> Iterator[None]:
+    """Put back what the block changes in the module, the class and the project's other files."""
+    module, bases = model.module, _own_bases(cls)
+    names = (*model.state_names, *(name for name, _ in model.untracked))
+    bound = {name: vars(module)[name] for name in names if name in vars(module)}
+    attributes = {base: dict(vars(base)) for base in bases}
+    tracked = [value for name, value in bound.items() if name in model.state_names]
+    contents = Snapshot([*tracked, *(value for held in attributes.values() for value in held.values())])
+    try:
+        with tracking_only_here(module, model.untouched):
+            yield
+    finally:
+        contents.restore()
+        for name in names:
+            if name in bound:
+                setattr(module, name, bound[name])
+            elif name in vars(module):
+                delattr(module, name)
+        for base, held in attributes.items():
+            _put_back(base, held)
 
 
 @dataclass(frozen=True)
@@ -166,38 +213,37 @@ class ClassResult:
     left_out: tuple[tuple[str, str], ...]
 
 
-def check_class(model: Model, unkeyable: tuple[type[BaseException], ...], **settings: object) -> ClassResult:
-    """Check one class; a method that would reach outside the program or that never returns is left out by name.
+def check_class(
+    model: Model, run: Callable[[Model], Result], unkeyable: tuple[type[BaseException], ...]
+) -> ClassResult:
+    """Check or replay one class with run; a method that reaches outside or never returns is left out by name.
 
     unkeyable are the errors that mean tla-py can't follow what a call did; they too cost only that method.
     """
     left_out: list[tuple[str, str]] = []
     cls = getattr(model.module, model.checked_class)
     while True:
-        codes = _codes(cls)
         before = _class_data(cls)
-        shared = Snapshot(value for base in _own_bases(cls) for value in vars(base).values())
-        attributes = {base: dict(vars(base)) for base in _own_bases(cls)}
         untracked = {name: getattr(model.module, name, None) for name, _ in model.untracked}
         failure: BaseException | None = None
-        with tracking_only_here(model.module, model.untouched), guarded(codes) as guard:
+        with _as_it_was(model, cls), guarded(_codes(cls)) as guard:
             try:
                 tracked, _ = track(model)
                 if not guard.reason:
                     with tracked.untouched.watching():
-                        result = check(tracked, **settings)
+                        result = run(tracked)
                     tracked.untouched.verify()
             except RefusedCallError:
                 pass
+            except ModelError as error:
+                raise UncheckableClassError(str(error)) from error
             except unkeyable as error:
                 failure = error
-        after = _class_data(cls)
-        if changed := [name for name in {**before, **after} if before.get(name) != after.get(name)]:
-            shared.restore()
-            for base, held in attributes.items():
-                _put_back(base, held)
-            raise UncheckableClassError(f"its calls change {changed[0]}, which every object shares")
-        if replaced := [name for name, value in untracked.items() if getattr(model.module, name, None) is not value]:
+            changed = _changed(before, _class_data(cls))
+            replaced = [name for name, value in untracked.items() if getattr(model.module, name, None) is not value]
+        if changed:
+            raise UncheckableClassError(f"its calls change {changed}, which every object shares")
+        if replaced:
             raise UncheckableClassError(f"its calls change {replaced[0]}, which tla-py can't track")
         if not guard.reason and failure is None:
             return ClassResult(tracked, result, tuple(left_out))
@@ -209,6 +255,11 @@ def check_class(model: Model, unkeyable: tuple[type[BaseException], ...], **sett
         if not remaining:
             raise UncheckableClassError("; ".join(f"{name}: {why}" for name, why in left_out))
         model = dataclasses.replace(model, actions=remaining)
+
+
+def _changed(before: dict[str, object], after: dict[str, object]) -> str:
+    """The first of a class's own attributes that differs, or an empty string."""
+    return next((name for name in {**before, **after} if before.get(name) != after.get(name)), "")
 
 
 def _codes(cls: type) -> dict[types.CodeType, str]:

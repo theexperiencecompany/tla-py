@@ -159,14 +159,23 @@ class _Field:
     has_default: bool
 
 
-def list_values(hint: object, notes: list[str] | None = None) -> list[object]:
+@dataclass(frozen=True)
+class Making:
+    """What to do right before and after each object of one class is made, but not each part it is made of."""
+
+    before: Callable[[], None]
+    after: Callable[[object], None]
+
+
+def list_values(hint: object, notes: list[str] | None = None, making: Making | None = None) -> list[object]:
     """Return every value tla-py tries for a type hint; notes collects how a value list was narrowed."""
-    return _Lister(notes if notes is not None else []).values(hint, Constraints(), ())
+    return _Lister(notes if notes is not None else [], making).values(hint, Constraints(), ())
 
 
 class _Lister:
-    def __init__(self, notes: list[str]) -> None:
+    def __init__(self, notes: list[str], making: Making | None = None) -> None:
         self.notes = notes
+        self.making = making
 
     def values(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
         if get_origin(hint) is Annotated:
@@ -300,19 +309,31 @@ class _Lister:
                 f"its widest field is {fields[widest].name} with {len(domains[widest]):,} values"
             )
         built: list[object] = []
-        rejected: Exception | None = None
+        rejected: BaseException | None = None
         for combination in combinations:
             arguments = {
                 field.name: value for field, value in zip(fields, combination, strict=True) if value is not OMITTED
             }
+            is_watched = self.making is not None and len(expanding) == 1
+            if is_watched:
+                self.making.before()  # type: ignore[union-attr]
             try:
-                # A validator may change an argument in place; the next combination must see the original.
-                built.append(build(copy.deepcopy(arguments)))
-            except (ValueError, TypeError) as error:
+                with guarded({}), time_limit():
+                    # A validator may change an argument in place; the next combination must see the original.
+                    made = build(copy.deepcopy(arguments))
+            except RefusedCallError as error:
+                raise UnlistableTypeError(f"{_name(hint)}, whose constructor tla-py stopped: {error}") from error
+            except CALL_ERRORS as error:
                 # The class's own validation rejects this combination, so no caller can pass it.
                 rejected = error
+                continue
+            built.append(made)
+            if is_watched:
+                self.making.after(made)  # type: ignore[union-attr]
         if not built:
-            raise UnlistableTypeError(f"{_name(hint)}, which rejects every combination tla-py tried: {rejected}")
+            raise UnlistableTypeError(
+                f"{_name(hint)}, which rejects every combination tla-py tried: {type(rejected).__name__}: {rejected}"
+            )
         return _dedupe(built) if any(field.has_default for field in fields) else built
 
 
@@ -445,17 +466,8 @@ def _constructor_fields(cls: type) -> tuple[list[_Field], Callable[[dict[str, ob
     if not all(isinstance(made, types.FunctionType) for made in constructors):
         return None
 
-    def build(arguments: dict[str, object]) -> object:
-        try:
-            with guarded({}), time_limit():
-                return cls(**arguments)
-        except RefusedCallError as error:
-            raise UnlistableTypeError(f"{_name(cls)}, whose constructor tla-py stopped: {error}") from error
-        except CALL_ERRORS as error:
-            raise ValueError(f"{type(error).__name__}: {error}") from error
-
     if not constructors:
-        return [], build
+        return [], lambda _: cls()
     if len(constructors) > 1:
         return None
     constructor = constructors[0]
@@ -474,7 +486,7 @@ def _constructor_fields(cls: type) -> tuple[list[_Field], Callable[[dict[str, ob
     if any(parameter.kind is inspect.Parameter.POSITIONAL_ONLY for parameter in parameters):
         return None
 
-    return fields, build
+    return fields, lambda arguments: cls(**arguments)
 
 
 def _pydantic_fields(model: type) -> tuple[list[_Field], Callable[[dict[str, object]], object]]:

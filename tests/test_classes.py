@@ -1,11 +1,14 @@
 """Classes checked as they are, and the guard that keeps the methods tla-py calls from doing harm."""
 
+import shlex
+import signal
 from pathlib import Path
 
 import pytest
 
 from tla_py.cli import main
 from tla_py.domains import UnlistableTypeError, list_values
+from tla_py.guard import guarded, time_limit
 
 TICKETS = """
 import asyncio
@@ -262,3 +265,132 @@ def test_an_option_about_tla_is_not_ignored_for_a_class(run, options: list[str])
     code, out = run(TICKETS.format(mark="@tla.invariant"), *options)
     assert code == 3
     assert "tla-py checks classes by running the Python directly" in out
+
+
+WRITES_WHEN_MADE = """
+from dataclasses import dataclass
+
+@dataclass
+class Log:
+    loud: bool = False
+
+    def __post_init__(self) -> None:
+        open("made", "w")
+
+    def go(self) -> None: ...
+
+def use(log: Log) -> None: ...
+"""
+
+
+@pytest.mark.parametrize("options", [[], ["--class", "Log"], ["--crashes"]])
+def test_making_a_record_reaches_nothing_outside(run, tmp_path, options: list[str]):
+    _, out = run(WRITES_WHEN_MADE, *options)
+    assert "whose constructor tla-py stopped: it writes a file" in out
+    assert not (tmp_path / "made").exists()
+
+
+def test_only_the_chosen_class_is_made(run):
+    source = 'class Loud:\n    def __init__(self) -> None:\n        print("LOUD")\n    def go(self) -> None: ...\n\n'
+    source += "class Quiet:\n    def go(self) -> None: ...\n"
+    code, out = run(source, "--class", "Quiet")
+    assert (code, "LOUD" in out) == (0, False)
+    assert "LOUD" not in run(source, "--engine", "tlc")[1]
+
+
+SHARES_THE_MODULE_S_LIST = """
+import tla_py as tla
+
+items: list[int] = []
+made = 0
+
+class Basket:
+    def __init__(self) -> None:
+        global made
+        made += 1
+        self.items = items
+
+    def add(self) -> None:
+        if not self.items:
+            self.items.append(1)
+
+    @tla.invariant
+    def shares(self) -> bool:
+        return self.items is items and made == 1
+"""
+
+
+def test_an_object_and_the_module_state_it_was_made_with_stay_one(run):
+    code, out = run(SHARES_THE_MODULE_S_LIST)
+    assert code == 0, out
+    assert "2 distinct states" in out
+
+
+def test_a_marked_invariant_that_changes_another_file_costs_its_class(run, tmp_path):
+    (tmp_path / "store.py").write_text("flag = False\n")
+    code, out = run(
+        "import store\nimport tla_py as tla\n\nclass Bad:\n    def go(self) -> None: ...\n"
+        "    @tla.invariant\n    def never(self):\n        store.flag = True\n        return False\n\n"
+        "class Good:\n    def go(self) -> None: ...\n"
+    )
+    assert "doesn't check the class Bad: Bad.never is declared invariant but changes store.flag" in out
+    assert "class Good: 1 starting objects" in out
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    ("body", "rule"),
+    [
+        (
+            "    def __init__(self) -> None:\n        self.seen.append(1)\n    def go(self) -> None: ...\n",
+            "Base.seen == []",
+        ),
+        ("    def go(self) -> None:\n        global lock\n        lock = None\n", "lock is not None"),
+    ],
+    ids=["constructor", "untracked"],
+)
+def test_a_refused_class_leaves_nothing_behind(run, body: str, rule: str):
+    code, out = run(
+        "import threading\nimport tla_py as tla\n\nlock = threading.Lock()\n\nclass Base:\n    seen: list[int] = []\n\n"
+        f"class First(Base):\n{body}\nclass Second:\n    def go(self) -> None: ...\n"
+        f"    @tla.invariant\n    def fine(self) -> bool:\n        return {rule}\n"
+    )
+    assert "doesn't check the class First" in out
+    assert "class Second: 1 starting objects, 1 methods, 1 invariants" in out
+    assert code == 0, out
+
+
+def test_an_async_method_that_never_yields_is_left_out(run):
+    code, out = run(
+        "class Spins:\n    async def spin(self) -> None:\n        while True:\n            pass\n"
+        "    async def go(self) -> None: ...\n"
+    )
+    assert "tla-py calls no Spins.spin: it didn't return within 2 seconds" in out
+    assert code == 0
+
+
+def test_the_printed_replay_of_a_crash_reproduces_it(run):
+    source = "class Refuses:\n    def go(self) -> None:\n        raise ValueError('no')\n"
+    code, out = run(source, "--crashes")
+    command = shlex.split(next(line for line in out.splitlines() if line.startswith("Replay it: ")))
+    assert command[2:4] == ["tla-py", "model.py"]
+    replayed, shown = run(source, *command[4:])
+    assert (code, replayed) == (12, 12), shown
+
+
+def test_a_replay_of_functions_is_not_replayed_on_classes(run):
+    source = "import tla_py as tla\n\nn = 0\n\nasync def up() -> None:\n    global n\n    n = 1\n\n"
+    source += "def low() -> bool:\n    return n < 1\n\nclass Door:\n    @tla.action\n    def go(self) -> None: ...\n"
+    code, out = run(source, "--replay", "init 0; start up 0")
+    assert code == 12, out
+    assert "can't replay" not in out
+
+
+def test_a_time_limit_keeps_the_timer_it_interrupts():
+    signal.setitimer(signal.ITIMER_REAL, 60)
+    try:
+        with guarded({}), time_limit():
+            pass
+        assert 50 < signal.getitimer(signal.ITIMER_REAL)[0] <= 60
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)

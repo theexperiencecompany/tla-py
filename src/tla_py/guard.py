@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import threading
+import time
 import types
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -93,7 +94,10 @@ def _is_write(arguments: tuple[object, ...]) -> bool:
 
 @contextlib.contextmanager
 def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
-    """Refuse outside effects while the block runs; an audit hook can't be removed, so it is only switched off."""
+    """Refuse outside effects while the block runs; an audit hook can't be removed, so it is only switched off.
+
+    Python announces opening a file, not each write: a file opened before the block can still be written to.
+    """
     global _active, _is_installed
     if not _is_installed:
         sys.addaudithook(_audit)
@@ -112,7 +116,7 @@ def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
 def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
     """Refuse a call that hasn't returned in time; elsewhere than a Unix main thread nothing can interrupt it."""
     guard = _active
-    if guard is not None:
+    if guard is not None and name:
         guard.last = name
     can_interrupt = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
     if guard is None or not can_interrupt:
@@ -123,9 +127,15 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
         guard.refuse(f"it didn't return within {seconds:g} seconds")
 
     previous = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
+    started = time.monotonic()
+    left, interval = signal.setitimer(signal.ITIMER_REAL, seconds)
+    if left and left < seconds:
+        signal.setitimer(signal.ITIMER_REAL, left)
     try:
         yield
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+        if left:
+            # The timer this one interrupted goes on, due at once if its time has passed.
+            signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - started), 1e-6), interval)

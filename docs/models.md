@@ -94,7 +94,7 @@ State can also live in another file of your project. When your model's calls cha
 tla-py calls every public function that changes the state, with every value its arguments can take, in every order. These functions are the actions.
 
 - A call that changes nothing, like the early `return` in `withdraw`, doesn't count as a step. That's how you say *when* an action is allowed.
-- If your code raises its own exception, the call is refused, as if it never happened. `--strict-throws` reports these too.
+- If your code raises its own exception, or calls `sys.exit()`, the call is refused, as if it never happened. An `async` call keeps what it changed before that point, because other calls may have seen it. `--strict-throws` reports these too.
 - If Python itself raises one (`KeyError`, `TypeError`, …), that's a bug and the check fails.
 
 ## Rules: what must always be true
@@ -159,7 +159,7 @@ class Tickets:
 - **Methods:** every public one, or only those marked `@tla.action` when any is.
 - **Rules:** only methods marked `@tla.invariant`, because `is_open()` is an answer and not a promise. With none, the run looks for calls that crash, and says so.
 - **Values:** the constructor and the methods need type hints, like any function. A class with a typed constructor can also be the type of a parameter.
-- **Safety:** tla-py leaves out, by name, a method that would write files, use the network, start a process or a thread, or not return within 2 seconds (Windows has no such timer). The same goes for a constructor.
+- **Safety:** tla-py leaves out, by name, a method that would write files, use the network, start a process or a thread, or not return within 2 seconds (Windows has no such timer). It can't stop writes to a file the module opened when it was imported. The same goes for a constructor.
 - **Limits:** a class is checked by running the Python, and stops at 20,000 states unless `--max-states` says otherwise. State kept on the class itself, which every object shares, isn't tracked: a class whose calls change it is refused.
 
 ## Which values tla-py tries

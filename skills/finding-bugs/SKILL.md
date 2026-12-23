@@ -11,7 +11,7 @@ description: >
 # Finding bugs with tla-py
 
 Follow `docs/finding-bugs.md` in the tla-py repo
-(https://theexperiencecompany.github.io/tla-py/finding-bugs/) exactly. The short version:
+(https://tla-py.com/finding-bugs/) exactly. The short version:
 
 1. `grep -rnE "^(async )?def [a-z]" <folder>` lists the functions. Check every one, in file
    order; don't pick the ones you suspect.

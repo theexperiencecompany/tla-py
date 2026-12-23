@@ -22,7 +22,7 @@ Or paste this prompt into your coding agent:
 <div class="tp-prompt" markdown>
 
 ```text
-Read https://theexperiencecompany.github.io/tla-py/llms.txt, then use tla-py to formally verify the Python code in this project. Show me each violation with the steps that cause it, and ask before you change any code.
+Read https://tla-py.com/llms.txt, then use tla-py to formally verify the Python code in this project. Show me each violation with the steps that cause it, and ask before you change any code.
 ```
 
 </div>

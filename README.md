@@ -2,7 +2,7 @@
 
 **Find the bugs your Python tests miss.**
 
-[Website](https://theexperiencecompany.github.io/tla-py/) · [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/) · [Bugs found](https://theexperiencecompany.github.io/tla-py/bugs/)
+[Website](https://tla-py.com/) · [Quickstart](https://tla-py.com/quickstart/) · [Bugs found](https://tla-py.com/bugs/)
 
 tla-py is formal verification for Python. A test checks one situation you thought of. tla-py checks all of them: every input, every order of calls, every moment two things run at once. When a rule you wrote can break, it shows you the shortest list of steps that breaks it.
 
@@ -19,7 +19,7 @@ No Java? `pip install 'tla-python[manyan]'`, and the same command checks with [M
 
 Or give your coding agent this:
 
-> Read https://theexperiencecompany.github.io/tla-py/llms.txt, then use tla-py to formally verify the Python code in this project. Show me each violation with the steps that cause it, and ask before you change any code.
+> Read https://tla-py.com/llms.txt, then use tla-py to formally verify the Python code in this project. Show me each violation with the steps that cause it, and ask before you change any code.
 
 ## How it works
 
@@ -80,6 +80,6 @@ State 5: <buy() resumes [task 2]>
 
 Both buyers saw one ticket left, so it was sold twice. A test that calls `buy()` twice in a row never shows this.
 
-Read more: [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/) · [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/) · [Python support](https://theexperiencecompany.github.io/tla-py/python-support/) · [Parity with TLA-ts](https://theexperiencecompany.github.io/tla-py/parity/)
+Read more: [Quickstart](https://tla-py.com/quickstart/) · [Finding bugs](https://tla-py.com/finding-bugs/) · [Python support](https://tla-py.com/python-support/) · [Parity with TLA-ts](https://tla-py.com/parity/)
 
 tla-py is the Python counterpart of [TLA-ts](https://github.com/aidenybai/tla-ts). It also checks TLA+ specs and proofs if you already write them. MIT licence. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).

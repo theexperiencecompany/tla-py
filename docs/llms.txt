@@ -118,13 +118,13 @@ Exit codes:
 
 ## Docs
 
-- [Quickstart](https://theexperiencecompany.github.io/tla-py/quickstart/)
-- [Writing models](https://theexperiencecompany.github.io/tla-py/models/)
-- [Properties](https://theexperiencecompany.github.io/tla-py/properties/): `@tla.eventually`, `leads_to`, fairness, constraints
-- [Async and real code](https://theexperiencecompany.github.io/tla-py/async-and-real-code/)
-- [Finding bugs](https://theexperiencecompany.github.io/tla-py/finding-bugs/): the method for scanning a codebase, alone or with agents
-- [Command line](https://theexperiencecompany.github.io/tla-py/cli/)
-- [Python API](https://theexperiencecompany.github.io/tla-py/api/)
-- [How it works](https://theexperiencecompany.github.io/tla-py/how-it-works/)
-- [Python support](https://theexperiencecompany.github.io/tla-py/python-support/)
+- [Quickstart](https://tla-py.com/quickstart/)
+- [Writing models](https://tla-py.com/models/)
+- [Properties](https://tla-py.com/properties/): `@tla.eventually`, `leads_to`, fairness, constraints
+- [Async and real code](https://tla-py.com/async-and-real-code/)
+- [Finding bugs](https://tla-py.com/finding-bugs/): the method for scanning a codebase, alone or with agents
+- [Command line](https://tla-py.com/cli/)
+- [Python API](https://tla-py.com/api/)
+- [How it works](https://tla-py.com/how-it-works/)
+- [Python support](https://tla-py.com/python-support/)
 - [Source](https://github.com/theexperiencecompany/tla-py)

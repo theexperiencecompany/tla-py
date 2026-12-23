@@ -21,10 +21,11 @@ import sys
 import types
 import typing
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
+from tla_py.evidence import OneOf, hints_with_evidence
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.hints import UnresolvedHint, type_hints
@@ -223,6 +224,8 @@ class _Lister:
     def _plain(
         self, hint: object, expanding: tuple[object, ...], lengths: range = range(MAX_LENGTH + 1)
     ) -> list[object]:
+        if isinstance(hint, OneOf):
+            return self._one_of(hint, expanding)
         scalar = _scalar(hint)
         if scalar is not None:
             return scalar
@@ -245,22 +248,33 @@ class _Lister:
         elif origin in SET_ORIGINS:
             origin = set
         if origin is list:
-            return [list(items) for items in _sequences(self.values(args[0], Constraints(), expanding), lengths, hint)]
+            return [
+                list(items) for items in self._sequences(self.values(args[0], Constraints(), expanding), lengths, hint)
+            ]
         if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
-            return [tuple(items) for items in _sequences(self.values(args[0], Constraints(), expanding), lengths, hint)]
+            return [
+                tuple(items) for items in self._sequences(self.values(args[0], Constraints(), expanding), lengths, hint)
+            ]
         if origin is tuple:
             parts = [self.values(arg, Constraints(), expanding) for arg in args]
-            _check_width(math.prod(len(part) for part in parts), hint)
-            return [tuple(items) for items in itertools.product(*parts)]
+            return [tuple(items) for items in itertools.product(*self._thinned(parts, hint))]
         if origin in (set, frozenset):
-            return [origin(items) for items in _subsets(self.values(args[0], Constraints(), expanding), lengths, hint)]
+            members = self._fitting(
+                self.values(args[0], Constraints(), expanding),
+                lambda size: sum(math.comb(size, length) for length in lengths),
+                hint,
+            )
+            return [origin(items) for items in _subsets(members, lengths)]
         if origin is dict:
             keys = self.values(args[0], Constraints(), expanding)
             items = self.values(args[1], Constraints(), expanding)
-            _check_width(sum(math.comb(len(keys), size) * len(items) ** size for size in lengths), hint)
+            keys = self._fitting(keys, lambda size: sum(math.comb(size, length) for length in lengths), hint)
+            items = self._fitting(
+                items, lambda size: sum(math.comb(len(keys), length) * size**length for length in lengths), hint
+            )
             return [
                 dict(zip(chosen_keys, chosen, strict=True))
-                for chosen_keys in _subsets(keys, lengths, hint)
+                for chosen_keys in _subsets(keys, lengths)
                 for chosen in itertools.product(items, repeat=len(chosen_keys))
             ]
         if isinstance(hint, type) and issubclass(hint, enum.Enum):
@@ -274,6 +288,38 @@ class _Lister:
         if hasattr(hint, "__get_pydantic_core_schema__"):
             return _validated_scalars(hint)
         raise UnlistableTypeError(f"{_name(hint)}, whose values tla-py can't list")
+
+    def _sequences(self, values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
+        values = self._fitting(values, lambda size: sum(size**length for length in lengths), hint)
+        for length in lengths:
+            yield from itertools.product(values, repeat=length)
+
+    def _fitting(self, values: list[object], count: Callable[[int], int], hint: object) -> list[object]:
+        """As many of the values, spread evenly, as make no more than MAX_VALUES containers."""
+        size = len(values)
+        while size > 1 and count(size) > MAX_VALUES:
+            size -= max(1, size // 8)
+        if size < len(values):
+            self.notes.append(f"{_name(hint)} holds only {size} of the {len(values):,} values it could")
+        return list(spread(values, size))
+
+    def _thinned(self, domains: list[list[object]], hint: object) -> list[tuple[object, ...]]:
+        narrowed = thinned(domains)
+        if any(len(one) < len(other) for one, other in zip(narrowed, domains, strict=True)):
+            self.notes.append(f"{_name(hint)} takes only some of the values its parts could, spread evenly")
+        return narrowed
+
+    def _one_of(self, hint: OneOf, expanding: tuple[object, ...]) -> list[object]:
+        values: list[object] = []
+        reasons: list[str] = []
+        for possible in hint.hints:
+            try:
+                values += self.values(possible, Constraints(), expanding)
+            except UnlistableTypeError as error:
+                reasons.append(str(error))
+        if not values:
+            raise UnlistableTypeError("; ".join(reasons))
+        return _dedupe(values)
 
     def _type_variable(self, hint: TypeVar, expanding: tuple[object, ...]) -> list[object]:
         if hint.__constraints__:
@@ -298,16 +344,11 @@ class _Lister:
                 domain = []
             domains.append([*domain, OMITTED] if field.has_default else domain)
         combinations: Iterable[tuple[object, ...]] = itertools.product(*domains)
-        count = math.prod(len(domain) for domain in domains)
-        if count > MAX_VALUES and any(field.has_default for field in fields):
-            count, combinations = _one_default_at_a_time(fields, domains)
-            self.notes.append(f"{_name(hint)}'s defaults are varied one at a time: together they have too many values")
-        if count > MAX_VALUES:
-            widest = max(range(len(fields)), key=lambda index: len(domains[index]))
-            raise UnlistableTypeError(
-                f"{_name(hint)}, whose fields make {count:,} combinations, over the {MAX_VALUES:,} limit; "
-                f"its widest field is {fields[widest].name} with {len(domains[widest]):,} values"
-            )
+        if math.prod(len(domain) for domain in domains) > MAX_VALUES:
+            combinations = itertools.product(*self._thinned(domains, hint))
+            if any(field.has_default for field in fields):
+                one_each = _one_default_at_a_time(fields, domains)
+                combinations = itertools.chain(one_each, combinations)
         built: list[object] = []
         rejected: BaseException | None = None
         for combination in combinations:
@@ -337,22 +378,14 @@ class _Lister:
         return _dedupe(built) if any(field.has_default for field in fields) else built
 
 
-def _one_default_at_a_time(
-    fields: list[_Field], domains: list[list[object]]
-) -> tuple[int, Iterator[tuple[object, ...]]]:
-    """Every combination of the required fields, each with at most one other field away from its default."""
-    required = [[OMITTED] if field.has_default else domain for field, domain in zip(fields, domains, strict=True)]
-    varied = [index for index, field in enumerate(fields) if field.has_default]
-    count = math.prod(map(len, required)) * (1 + sum(len(domains[index]) - 1 for index in varied))
-
-    def combinations() -> Iterator[tuple[object, ...]]:
-        for base in itertools.product(*required):
-            yield base
-            for index in varied:
-                for value in domains[index][:-1]:
-                    yield (*base[:index], value, *base[index + 1 :])
-
-    return count, combinations()
+def _one_default_at_a_time(fields: list[_Field], domains: list[list[object]]) -> Iterator[tuple[object, ...]]:
+    """Every value of each field with a default, the others at theirs and each required field at its first value."""
+    base = tuple(OMITTED if field.has_default else domain[0] for field, domain in zip(fields, domains, strict=True))
+    yield base
+    for index, field in enumerate(fields):
+        if field.has_default:
+            for value in domains[index][:-1]:
+                yield (*base[:index], value, *base[index + 1 :])
 
 
 def _scalar(hint: object) -> list[object] | None:
@@ -471,7 +504,7 @@ def _constructor_fields(cls: type) -> tuple[list[_Field], Callable[[dict[str, ob
     if len(constructors) > 1:
         return None
     constructor = constructors[0]
-    hints = type_hints(inspect.unwrap(constructor))
+    hints = hints_with_evidence(inspect.unwrap(constructor))
     _, *parameters = inspect.signature(constructor).parameters.values()
     fields = [
         _Field(
@@ -510,9 +543,22 @@ def _name(hint: object) -> str:
     return getattr(hint, "__name__", None) or repr(hint)
 
 
-def _check_width(count: int, hint: object) -> None:
-    if count > MAX_VALUES:
-        raise UnlistableTypeError(f"{_name(hint)}, which has {count:,} values, over the {MAX_VALUES:,} limit")
+def thinned(domains: Sequence[Sequence[object]]) -> list[tuple[object, ...]]:
+    """The domains with the widest cut down, values spread evenly, until every combination of them can be tried."""
+    sizes = [len(domain) for domain in domains]
+    while math.prod(sizes) > MAX_VALUES:
+        widest = max(range(len(sizes)), key=sizes.__getitem__)
+        sizes[widest] -= max(1, sizes[widest] // 8)
+    return [spread(domain, size) for domain, size in zip(domains, sizes, strict=True)]
+
+
+def spread(values: Sequence[object], count: int) -> tuple[object, ...]:
+    """At most count of the values, evenly over the whole list, the first and the last among them."""
+    if len(values) <= count:
+        return tuple(values)
+    if count == 1:
+        return (values[0],)
+    return tuple(values[index * (len(values) - 1) // (count - 1)] for index in range(count))
 
 
 def _dedupe(values: Iterable[object]) -> list[object]:
@@ -550,14 +596,7 @@ def _key(value: object) -> object:
     return key
 
 
-def _sequences(values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
-    _check_width(sum(len(values) ** length for length in lengths), hint)
-    for length in lengths:
-        yield from itertools.product(values, repeat=length)
-
-
-def _subsets(values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
-    _check_width(sum(math.comb(len(values), length) for length in lengths), hint)
+def _subsets(values: Sequence[object], lengths: range) -> Iterator[tuple[object, ...]]:
     for length in lengths:
         if length <= len(values):
             yield from itertools.combinations(values, length)

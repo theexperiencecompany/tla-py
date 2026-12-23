@@ -87,11 +87,13 @@ def test_a_model_that_contains_itself_is_refused_by_name():
         list_values(Node)
 
 
-def test_a_model_too_wide_names_its_widest_field():
-    with pytest.raises(
-        UnlistableTypeError, match=r"Wide, whose fields make 64,000,000 combinations.*widest field is a"
-    ):
-        list_values(Wide)
+def test_a_model_too_wide_is_tried_with_values_spread_over_every_field():
+    notes: list[str] = []
+    made = list_values(Wide, notes)
+    assert 1_000 < len(made) <= 10_000
+    assert notes == ["Wide takes only some of the values its parts could, spread evenly"]
+    widest = {len(value) for item in made for value in vars(item).values()}
+    assert {0, 3} <= widest
 
 
 def test_typeddict_optional_keys_may_be_absent_and_annotated_bounds_apply():
@@ -313,14 +315,14 @@ def test_an_augmented_global_whose_value_changes_it_is_refused(tmp_path: Path):
         translate(model, **SETTINGS)
 
 
-def test_a_function_with_too_many_argument_lists_names_its_widest_parameter(tmp_path: Path):
+def test_a_function_with_too_many_argument_lists_is_called_with_some_of_them(tmp_path: Path):
     model = load_model(
         _write(tmp_path, "wide_args", "def step(flags: list[bool], counts: list[int], on: bool) -> None:\n    pass\n")
     )
-    assert dict(model.skipped)["step"] == (
-        "its parameters make 12,000 argument lists, over the 10,000 limit; "
-        "its widest parameter is counts with 400 values"
-    )
+    (step,) = model.actions
+    assert 5_000 < len(step.argument_lists) <= 10_000
+    assert ([True, True, True], [3, 3, 3], True) in step.argument_lists
+    assert model.notes["step"][0].endswith("of the 12,000 argument lists its parameters make, spread evenly")
 
 
 def test_a_set_of_objects_reached_after_a_step_is_a_reported_limit(tmp_path: Path, capsys):

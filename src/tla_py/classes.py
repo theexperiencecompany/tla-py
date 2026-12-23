@@ -93,7 +93,8 @@ def _methods(cls: type) -> Iterator[tuple[str, object]]:
     """The public methods Python code defines, inherited ones included, in the order the classes define them."""
     seen: set[str] = set()
     for base in cls.__mro__:
-        for name, value in vars(base).items():
+        # A copy: reading a method's hints gives its class an __annotations__ while the caller goes through these.
+        for name, value in list(vars(base).items()):
             if name in seen or name.startswith("_"):
                 continue
             seen.add(name)

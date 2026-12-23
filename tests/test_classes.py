@@ -1,5 +1,6 @@
 """Classes checked as they are, and the guard that keeps the methods tla-py calls from doing harm."""
 
+import os
 import shlex
 import signal
 from pathlib import Path
@@ -194,7 +195,8 @@ class Wide:
 
 
 class Untyped:
-    def __init__(self, size) -> None: ...
+    def __init__(self, size) -> None:
+        os.fspath(size)
 
 
 def test_a_typed_constructor_lists_the_objects_it_accepts():
@@ -206,8 +208,8 @@ def test_a_constructor_with_too_many_combinations_varies_one_default_at_a_time()
     made = {wide.values for wide in list_values(Wide, notes)}
     assert (0, 0, 0, 0, 0, -3) in made
     assert (3, 0, 0, 0, 0, 0) in made
-    assert (3, 3, 0, 0, 0, 0) not in made
-    assert "varied one at a time" in notes[0]
+    assert any(0 not in values for values in made)
+    assert notes == ["Wide takes only some of the values its parts could, spread evenly"]
 
 
 def test_a_constructor_without_hints_is_named():

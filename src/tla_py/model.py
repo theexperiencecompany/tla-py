@@ -16,8 +16,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
-from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values
+from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values, thinned
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
+from tla_py.evidence import OneOf, hints_with_evidence
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.hints import UnresolvedHint, type_hints
 from tla_py.outside import Outside
@@ -443,7 +444,7 @@ def parameter_domains(
     definition: object, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
 ) -> list[tuple[object, ...]]:
     """List each parameter's values; *args and **kwargs get tuples and dicts of their annotated type."""
-    hints = type_hints(definition)
+    hints = hints_with_evidence(definition) if isinstance(definition, types.FunctionType) else type_hints(definition)
     domains: list[tuple[object, ...]] = []
     for name, parameter in parameters.items():
         has_default = parameter.default is not inspect.Parameter.empty
@@ -460,10 +461,12 @@ def parameter_domains(
         is_variadic = parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
         try:
             if hint is None:
-                raise UnlistableTypeError(f"its parameter {name} has no type hint, so tla-py can't list its values")
+                raise UnlistableTypeError(f"its parameter {name} has no type hint, and nothing else says what it takes")
             if isinstance(hint, UnresolvedHint):
                 raise UnlistableTypeError(f"its parameter {name} is a {hint}, which the running module doesn't define")
             values = list_values(hint, notes)
+            if isinstance(hint, OneOf):
+                notes.append(f"{name} takes {hint!r}, going by {hint.source}")
         except UnlistableTypeError as error:
             if not (has_default or is_variadic):
                 raise
@@ -475,11 +478,9 @@ def parameter_domains(
         domains.append(tuple(values))
     count = math.prod(len(domain) for domain in domains)
     if count > MAX_VALUES:
-        widest = max(range(len(domains)), key=lambda index: len(domains[index]))
-        raise UnlistableTypeError(
-            f"its parameters make {count:,} argument lists, over the {MAX_VALUES:,} limit; "
-            f"its widest parameter is {list(parameters)[widest]} with {len(domains[widest]):,} values"
-        )
+        domains = thinned(domains)
+        tried = math.prod(len(domain) for domain in domains)
+        notes.append(f"with {tried:,} of the {count:,} argument lists its parameters make, spread evenly")
     return domains
 
 

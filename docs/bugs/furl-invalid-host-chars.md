@@ -19,6 +19,8 @@ issue: gruns/furl#230
 
 <span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [gruns/furl#232](https://github.com/gruns/furl/pull/232) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+8</span> <span class="fix-del">−1</span>
 
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [gruns/furl#234](https://github.com/gruns/furl/pull/234) <span class="gh-muted">· open · by</span> [@OnlineBunker](https://github.com/OnlineBunker) <span class="gh-muted">·</span> <span class="fix-add">+33</span> <span class="fix-del">−2</span>
+
 </div>
 
 ??? note pr-diff "Diff of #232"
@@ -58,6 +60,80 @@ issue: gruns/furl#230
     ```
 
     [Full diff on GitHub](https://github.com/gruns/furl/pull/232.diff)
+
+??? note pr-diff "Diff of #234"
+
+    ```diff
+    diff --git a/furl/furl.py b/furl/furl.py
+    index cd6d710..47d5835 100644
+    --- a/furl/furl.py
+    +++ b/furl/furl.py
+    @@ -202,7 +202,9 @@ def quote_fn(s, dont_quote):
+     #   scheme      = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+     #
+     PERCENT_REGEX = r'\%[a-fA-F\d][a-fA-F\d]'
+    -INVALID_HOST_CHARS = '!@#$%^&\'\"*()+=:;/'
+    +# RFC 3986 does not allow a space or a backslash in a host, and neither is
+    +# part of a reg-name or an IP literal.
+    +INVALID_HOST_CHARS = '!@#$%^&\'\"*()+=:;/ \\'
+     
+     
+     @static_vars(regex=re.compile(
+    @@ -1528,10 +1530,12 @@ def netloc(self, netloc):
+             else:
+                 host = netloc
+     
+    +        # An empty port is valid per RFC 3986 (port = *DIGIT) and means the
+    +        # scheme's default port, so it is handled like an absent port.
+             # Avoid side effects by assigning self.port before self.host so
+             # that if an exception is raised when assigning self.port,
+             # self.host isn't updated.
+    -        self.port = port  # Raises ValueError on invalid port.
+    +        self.port = port if port else None  # Raises ValueError on bad ports.
+             self.host = host
+             self.username = None if username is None else unquote(username)
+             self.password = None if password is None else unquote(password)
+    diff --git a/tests/test_furl.py b/tests/test_furl.py
+    index bc268c8..e37261f 100644
+    --- a/tests/test_furl.py
+    +++ b/tests/test_furl.py
+    @@ -1740,6 +1740,33 @@ def test_origin(self):
+             with self.assertRaises(ValueError):
+                 f.origin = 'http://pump2pump.org:777777777777'
+     
+    +    def test_invalid_host_characters(self):
+    +        # RFC 3986 allows neither a space nor a backslash in a host
+    +        for bad in ('http://exa mple.com/', 'http://exa\\mple.com/'):
+    +            with self.assertRaises(ValueError):
+    +                furl.furl(bad)
+    +
+    +        # ordinary hosts are untouched
+    +        assert furl.furl('http://example.com/').host == 'example.com'
+    +        assert furl.furl('http://127.0.0.1:3000/').host == '127.0.0.1'
+    +
+    +    def test_empty_port(self):
+    +        # RFC 3986 defines port as *DIGIT, so an empty port is valid and
+    +        # means the scheme's default port.
+    +        f = furl.furl('http://www.pumps.com:/path')
+    +        assert f.host == 'www.pumps.com'
+    +        assert f.port == 80
+    +        assert f.url == 'http://www.pumps.com/path'
+    +
+    +        f = furl.furl('undefined://www.pumps.com:/path')
+    +        assert f.port is None
+    +        assert f.url == 'undefined://www.pumps.com/path'
+    +
+    +        # An explicit port is untouched.
+    +        assert furl.furl('http://www.pumps.com:9000/').url == (
+    +            'http://www.pumps.com:9000/'
+    +        )
+    +
+         def test_ports(self):
+             # Default port values.
+             assert furl.furl('http://www.pumps.com/').port == 80
+    ```
+
+    [Full diff on GitHub](https://github.com/gruns/furl/pull/234.diff)
 
 <!-- status:end -->
 

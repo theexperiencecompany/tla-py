@@ -18,9 +18,60 @@ issue: python/cpython#164133
 
 <span class="gh-open">:octicons-issue-opened-16:</span> Issue [python/cpython#164133](https://github.com/python/cpython/issues/164133) <span class="gh-muted">· open</span>
 
-<span class="gh-muted">:octicons-git-pull-request-16: No pull request fixes this yet</span>
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [python/cpython#164137](https://github.com/python/cpython/pull/164137) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+16</span> <span class="fix-del">−0</span>
 
 </div>
+
+??? note pr-diff "Diff of #164137"
+
+    ```diff
+    diff --git a/Lib/mimetypes.py b/Lib/mimetypes.py
+    index d5d892f870869d..9f34f0a81142db 100644
+    --- a/Lib/mimetypes.py
+    +++ b/Lib/mimetypes.py
+    @@ -114,6 +114,11 @@ def add_type(self, type, ext, strict=True):
+     
+             if not type:
+                 return
+    +        old_type = self.types_map[strict].get(ext)
+    +        if old_type is not None and old_type != type:
+    +            old_exts = self.types_map_inv[strict].get(old_type)
+    +            if old_exts and ext in old_exts:
+    +                old_exts.remove(ext)
+             self.types_map[strict][ext] = type
+             exts = self.types_map_inv[strict].setdefault(type, [])
+             if ext not in exts:
+    diff --git a/Lib/test/test_mimetypes.py b/Lib/test/test_mimetypes.py
+    index 20435a5d7e89c6..d27986e303da02 100644
+    --- a/Lib/test/test_mimetypes.py
+    +++ b/Lib/test/test_mimetypes.py
+    @@ -376,6 +376,13 @@ def test_added_types_case_sensitive_preferred(self):
+                 ("text/x-test-lowercase-non-strict", None),
+             )
+     
+    +    def test_add_type_replaces_extension(self):
+    +        self.db.add_type("application/x-custom", ".txt")
+    +        self.assertEqual(self.db.guess_extension("application/x-custom"), ".txt")
+    +        ext = self.db.guess_extension("text/plain")
+    +        self.assertNotEqual(ext, ".txt")
+    +        self.assertEqual(self.db.guess_file_type(f"file{ext}")[0], "text/plain")
+    +
+         def test_default_data(self):
+             eq = self.assertEqual
+             eq(self.db.guess_file_type("foo.html"), ("text/html", None))
+    diff --git a/Misc/NEWS.d/next/Library/2026-12-21-02-54-11.gh-issue-164133.-FU_I8.rst b/Misc/NEWS.d/next/Library/2026-12-21-02-54-11.gh-issue-164133.-FU_I8.rst
+    new file mode 100644
+    index 00000000000000..c7a96a13ebab62
+    --- /dev/null
+    +++ b/Misc/NEWS.d/next/Library/2026-12-21-02-54-11.gh-issue-164133.-FU_I8.rst
+    @@ -0,0 +1,4 @@
+    +Fix :meth:`mimetypes.MimeTypes.add_type` to remove a replaced extension from
+    +the previous type's list of extensions, so
+    +:meth:`mimetypes.MimeTypes.guess_extension` no longer returns an extension
+    +that maps to another type.
+    ```
+
+    [Full diff on GitHub](https://github.com/python/cpython/pull/164137.diff)
 
 <!-- status:end -->
 

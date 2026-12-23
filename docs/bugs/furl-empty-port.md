@@ -19,6 +19,8 @@ issue: gruns/furl#229
 
 <span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [gruns/furl#231](https://github.com/gruns/furl/pull/231) <span class="gh-muted">· open · by</span> [@Hugohong258](https://github.com/Hugohong258) <span class="gh-muted">·</span> <span class="fix-add">+16</span> <span class="fix-del">−1</span>
 
+<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [gruns/furl#233](https://github.com/gruns/furl/pull/233) <span class="gh-muted">· open · by</span> [@OnlineBunker](https://github.com/OnlineBunker) <span class="gh-muted">·</span> <span class="fix-add">+20</span> <span class="fix-del">−1</span>
+
 </div>
 
 ??? note pr-diff "Diff of #231"
@@ -66,6 +68,59 @@ issue: gruns/furl#229
     ```
 
     [Full diff on GitHub](https://github.com/gruns/furl/pull/231.diff)
+
+??? note pr-diff "Diff of #233"
+
+    ```diff
+    diff --git a/furl/furl.py b/furl/furl.py
+    index cd6d710..faddd31 100644
+    --- a/furl/furl.py
+    +++ b/furl/furl.py
+    @@ -1528,10 +1528,12 @@ def netloc(self, netloc):
+             else:
+                 host = netloc
+     
+    +        # An empty port is valid per RFC 3986 (port = *DIGIT) and means the
+    +        # scheme's default port, so it is handled like an absent port.
+             # Avoid side effects by assigning self.port before self.host so
+             # that if an exception is raised when assigning self.port,
+             # self.host isn't updated.
+    -        self.port = port  # Raises ValueError on invalid port.
+    +        self.port = port if port else None  # Raises ValueError on bad ports.
+             self.host = host
+             self.username = None if username is None else unquote(username)
+             self.password = None if password is None else unquote(password)
+    diff --git a/tests/test_furl.py b/tests/test_furl.py
+    index bc268c8..8ed1cda 100644
+    --- a/tests/test_furl.py
+    +++ b/tests/test_furl.py
+    @@ -1740,6 +1740,23 @@ def test_origin(self):
+             with self.assertRaises(ValueError):
+                 f.origin = 'http://pump2pump.org:777777777777'
+     
+    +    def test_empty_port(self):
+    +        # RFC 3986 defines port as *DIGIT, so an empty port is valid and
+    +        # means the scheme's default port.
+    +        f = furl.furl('http://www.pumps.com:/path')
+    +        assert f.host == 'www.pumps.com'
+    +        assert f.port == 80
+    +        assert f.url == 'http://www.pumps.com/path'
+    +
+    +        f = furl.furl('undefined://www.pumps.com:/path')
+    +        assert f.port is None
+    +        assert f.url == 'undefined://www.pumps.com/path'
+    +
+    +        # An explicit port is untouched.
+    +        assert furl.furl('http://www.pumps.com:9000/').url == (
+    +            'http://www.pumps.com:9000/'
+    +        )
+    +
+         def test_ports(self):
+             # Default port values.
+             assert furl.furl('http://www.pumps.com/').port == 80
+    ```
+
+    [Full diff on GitHub](https://github.com/gruns/furl/pull/233.diff)
 
 <!-- status:end -->
 

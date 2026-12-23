@@ -12,6 +12,9 @@ function setupBugTable(root) {
     for (const row of group.querySelectorAll(".tp-child")) row.hidden = !open;
   };
 
+  const inCategory = (row) =>
+    category === "all" || (category === "fixed" ? row.dataset.fixed === "true" : row.dataset.cat === category);
+
   const apply = () => {
     const query = search.value.trim().toLowerCase();
     const filtering = category !== "all" || query !== "";
@@ -19,7 +22,7 @@ function setupBugTable(root) {
     for (const group of root.querySelectorAll(".tp-group")) {
       const rows = [...group.querySelectorAll(".tp-bug")];
       const matches = rows.filter(
-        (row) => (category === "all" || row.dataset.cat === category) && row.dataset.search.includes(query),
+        (row) => inCategory(row) && row.dataset.search.includes(query),
       );
       group.hidden = matches.length === 0;
       shown += matches.length;

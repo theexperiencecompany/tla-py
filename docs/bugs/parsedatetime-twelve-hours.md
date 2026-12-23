@@ -16,9 +16,9 @@ issue: bear/parsedatetime#308
 <!-- status:start -->
 <div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-issue-opened-16:</span> Issue [bear/parsedatetime#308](https://github.com/bear/parsedatetime/issues/308) <span class="gh-muted">· open</span>
+<span class="gh-merged">:octicons-issue-closed-16:</span> Issue [bear/parsedatetime#308](https://github.com/bear/parsedatetime/issues/308) <span class="gh-muted">· closed</span>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [bear/parsedatetime#310](https://github.com/bear/parsedatetime/pull/310) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+9</span> <span class="fix-del">−0</span>
+<span class="gh-merged">:octicons-git-merge-16:</span> Pull request [bear/parsedatetime#310](https://github.com/bear/parsedatetime/pull/310) <span class="gh-muted">· merged · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+9</span> <span class="fix-del">−0</span>
 
 </div>
 

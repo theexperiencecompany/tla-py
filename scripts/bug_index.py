@@ -3,7 +3,8 @@
 
 Reads each docs/bugs/<slug>.md frontmatter (library, stars, downloads, fix, category, logo,
 featured), its title and first paragraph, plus docs/bugs/status.json from scripts/bug_status.py,
-and rewrites the blocks between the bugs markers. Needs no network, so a new page shows up on the
+and rewrites the blocks between the bugs markers. A page with `withdrawn: <reason>` in its
+frontmatter leaves the table and every count, and goes on the withdrawn list with its reason. Needs no network, so a new page shows up on the
 next build. Exits non-zero, naming the page, when a page lacks a field the table needs.
 """
 
@@ -19,7 +20,7 @@ BUGS = DOCS / "bugs"
 ICONS = DOCS / "assets" / "icons"
 LOGOS = DOCS / "assets" / "logos"
 STATUS_FILE = BUGS / "status.json"
-START, END = "<!-- bugs:start -->", "<!-- bugs:end -->"
+BUGS_BLOCK, WITHDRAWN_BLOCK = "bugs", "withdrawn"
 CATEGORIES = ("correctness", "security", "performance", "crash")
 DEFAULT_LOGO = "pypi"
 CARD_SENTENCES = 2
@@ -40,7 +41,15 @@ class Bug:
     category: str
     logo: str
     featured: bool
+    withdrawn: str
     status: dict | None
+
+    @property
+    def fixed(self) -> bool:
+        """Fixed upstream: a pull request merged, or the maintainers closed the issue as completed."""
+        if not self.status:
+            return False
+        return self.status["issue"]["state"] == "closed" or any(pr["state"] == "merged" for pr in self.status["prs"])
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -90,6 +99,7 @@ def load(page: Path, statuses: dict) -> Bug:
         category=meta["category"],
         logo=logo,
         featured=meta.get("featured") == "true",
+        withdrawn=meta.get("withdrawn", ""),
         status=statuses.get(page.stem),
     )
 
@@ -159,7 +169,7 @@ def bug_row(bug: Bug, href: str, child: bool) -> str:
     nums = "<td></td><td></td>" if child else numbers(bug)
     return (
         f'<tr class="tp-bug{" tp-child" if child else ""}" data-href="{href}{bug.slug}/" '
-        f'data-cat="{bug.category}" data-search="{search}"{" hidden" if child else ""}>'
+        f'data-cat="{bug.category}" data-fixed="{str(bug.fixed).lower()}" data-search="{search}"{" hidden" if child else ""}>'
         f'{first}<td class="tp-title"><a href="{href}{bug.slug}/" title="{html.escape(bug.title.replace("`", ""))}">'
         f"{inline_code(bug.title)}</a></td>"
         f'{nums}<td class="tp-num tp-fix">{fix_badge(bug)}</td><td class="tp-status">{status_cell(bug)}</td></tr>'
@@ -183,12 +193,14 @@ def by_library(bugs: list[Bug]) -> list[list[Bug]]:
     groups: dict[str, list[Bug]] = {}
     for bug in bugs:
         groups.setdefault(bug.library, []).append(bug)
-    return sorted(groups.values(), key=lambda g: (-g[0].stars, g[0].library))
+    return sorted(groups.values(), key=lambda g: (not any(b.fixed for b in g), -g[0].stars, g[0].library))
 
 
 def filters(bugs: list[Bug]) -> str:
     counts = {cat: sum(b.category == cat for b in bugs) for cat in CATEGORIES}
     pills = [f'<button class="tp-pill" data-filter="all" aria-pressed="true">All <span>{len(bugs)}</span></button>']
+    if fixed := sum(b.fixed for b in bugs):
+        pills.append(f'<button class="tp-pill" data-filter="fixed" aria-pressed="false">Fixed upstream <span>{fixed}</span></button>')
     pills += [
         f'<button class="tp-pill" data-filter="{cat}" aria-pressed="false">{cat.capitalize()} <span>{n}</span></button>'
         for cat, n in sorted(counts.items(), key=lambda kv: -kv[1])
@@ -239,28 +251,37 @@ def cards(bugs: list[Bug]) -> str:
     return f'<div class="tp-cards">{items}</div>\n\n[View {more} more bugs](bugs/index.md){{ .tp-more }}'
 
 
-def replace_block(path: Path, block: str) -> None:
+def withdrawn_list(bugs: list[Bug]) -> str:
+    return "\n".join(f"- **{b.library}**: [{b.title}]({b.slug}.md). {b.withdrawn}" for b in bugs)
+
+
+def replace_block(path: Path, name: str, block: str) -> None:
     text = path.read_text()
-    if START not in text:
-        raise ValueError(f"{path.relative_to(DOCS)} has no {START} marker")
-    pattern = f"{re.escape(START)}.*?{re.escape(END)}"
-    path.write_text(re.sub(pattern, lambda _: f"{START}\n{block}\n{END}", text, count=1, flags=re.S))
+    start, end = f"<!-- {name}:start -->", f"<!-- {name}:end -->"
+    if start not in text:
+        raise ValueError(f"{path.relative_to(DOCS)} has no {start} marker")
+    pattern = f"{re.escape(start)}.*?{re.escape(end)}"
+    path.write_text(re.sub(pattern, lambda _: f"{start}\n{block}\n{end}", text, count=1, flags=re.S))
 
 
 def main() -> int:
     statuses = json.loads(STATUS_FILE.read_text()) if STATUS_FILE.exists() else {}
     try:
-        bugs = [load(page, statuses) for page in sorted(BUGS.glob("*.md")) if page.name != "index.md"]
+        pages = [load(page, statuses) for page in sorted(BUGS.glob("*.md")) if page.name != "index.md"]
     except ValueError as err:
         print(f"bug index failed: {err}", file=sys.stderr)
         return 1
-    replace_block(BUGS / "index.md", table(bugs))
+    bugs = [bug for bug in pages if not bug.withdrawn]
+    withdrawn = [bug for bug in pages if bug.withdrawn]
+    replace_block(BUGS / "index.md", BUGS_BLOCK, table(bugs))
+    replace_block(BUGS / "index.md", WITHDRAWN_BLOCK, withdrawn_list(withdrawn))
     count = f'<span class="tp-count">{len(bugs)}</span>'
     replace_block(
         DOCS / "index.md",
+        BUGS_BLOCK,
         f"## Bugs found {count} {{ #bugs-found }}\n\ntla-py found these bugs in Python libraries.\n\n" + cards(bugs),
     )
-    print(f"indexed {len(bugs)} bugs")
+    print(f"indexed {len(bugs)} bugs, {len(withdrawn)} withdrawn")
     return 0
 
 

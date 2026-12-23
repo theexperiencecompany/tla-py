@@ -16,9 +16,9 @@ issue: bear/parsedatetime#309
 <!-- status:start -->
 <div class="bug-status-block" markdown>
 
-<span class="gh-open">:octicons-issue-opened-16:</span> Issue [bear/parsedatetime#309](https://github.com/bear/parsedatetime/issues/309) <span class="gh-muted">· open</span>
+<span class="gh-merged">:octicons-issue-closed-16:</span> Issue [bear/parsedatetime#309](https://github.com/bear/parsedatetime/issues/309) <span class="gh-muted">· closed</span>
 
-<span class="gh-open">:octicons-git-pull-request-16:</span> Pull request [bear/parsedatetime#311](https://github.com/bear/parsedatetime/pull/311) <span class="gh-muted">· open · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+7</span> <span class="fix-del">−1</span>
+<span class="gh-merged">:octicons-git-merge-16:</span> Pull request [bear/parsedatetime#311](https://github.com/bear/parsedatetime/pull/311) <span class="gh-muted">· merged · by</span> [@aryanranderiya](https://github.com/aryanranderiya) <span class="gh-muted">·</span> <span class="fix-add">+7</span> <span class="fix-del">−1</span>
 
 </div>
 
@@ -26,10 +26,10 @@ issue: bear/parsedatetime#309
 
     ```diff
     diff --git a/parsedatetime/__init__.py b/parsedatetime/__init__.py
-    index e5ce5e9..ab0e80c 100644
+    index 504a376..6e226d0 100644
     --- a/parsedatetime/__init__.py
     +++ b/parsedatetime/__init__.py
-    @@ -2526,7 +2526,7 @@ def _buildOffsets(offsetDict, localeData, indexStart):
+    @@ -2605,7 +2605,7 @@ def _buildOffsets(offsetDict, localeData, indexStart):
                                              {months}|{shortmonths}
                                          )\b
                                          |

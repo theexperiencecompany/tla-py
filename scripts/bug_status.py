@@ -131,7 +131,7 @@ def render_block(repo: str, issue: dict, prs: list[dict]) -> str:
             f'{muted(f"· {pr_state(pr)} · by")} [@{login}](https://github.com/{login}) {muted("·")} '
             f'<span class="fix-add">+{pr["additions"]}</span> <span class="fix-del">\u2212{pr["deletions"]}</span>'
         )
-    if not prs:
+    if not prs and issue_state(issue) != "not_planned":
         lines.append(muted(":octicons-git-pull-request-16: No pull request fixes this yet"))
     block = '<div class="bug-status-block" markdown>\n\n' + "\n\n".join(lines) + "\n\n</div>\n"
     return "\n".join([block, *(render_diff(pr) for pr in prs)])

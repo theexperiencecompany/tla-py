@@ -43,6 +43,7 @@ def fingerprint_each(values: list[object], hook: Hook | None = None) -> tuple[ob
     return tuple(walk.key(value) for value in values)
 
 
+BUILT_IN = frozenset({bool, int, float, complex, str, bytes, list, dict, set, tuple, frozenset, deque})
 # CPython's Py_TPFLAGS_HEAPTYPE: set on every class a class statement creates.
 HEAP_TYPE = 1 << 9
 
@@ -61,17 +62,37 @@ def instance_fields(value: object) -> dict[str, object]:
     """An object's attributes; a Pydantic model's private and extra attributes too, when it has any."""
     if hasattr(value, "__dict__"):
         fields = dict(vars(value))
+        # A class with __slots__ under one without them keeps some attributes in each; Pydantic's own come below.
+        fields |= {
+            name: getattr(value, name) for name in instance_slots(value) if name[:2] != "__" and hasattr(value, name)
+        }
     elif dataclasses.is_dataclass(value):
         fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
     else:
         # __slots__ alone: the slots that hold a value, in the order the classes name them.
-        names = [name for base in type(value).__mro__ for name in _slots(base)]
-        fields = {name: getattr(value, name) for name in names if hasattr(value, name)}
+        fields = {name: getattr(value, name) for name in instance_slots(value) if hasattr(value, name)}
     for name in PYDANTIC_EXTRAS:
         extra = getattr(value, name, None)
         if extra:
             fields[name] = extra
     return fields
+
+
+def instance_slots(value: object) -> list[str]:
+    """The slots the value's classes name, whether or not each holds a value; a private one by its real name."""
+    return [
+        f"_{base.__name__.lstrip('_')}{name}" if name.startswith("__") and not name.endswith("__") else name
+        for base in type(value).__mro__
+        for name in _slots(base)
+        if name not in ("__dict__", "__weakref__")
+    ]
+
+
+def _added_attributes(value: object) -> dict[str, object]:
+    """What an object of a class derived from a built-in value or container holds beside that value."""
+    if type(value) in BUILT_IN or isinstance(value, enum.Enum) or not isinstance(value, tuple(BUILT_IN)):
+        return {}
+    return instance_fields(value) if hasattr(value, "__dict__") or any(map(_slots, type(value).__mro__)) else {}
 
 
 def _slots(cls: type) -> tuple[str, ...]:
@@ -87,6 +108,17 @@ class _Walk:
         self.held: list[object] = []
 
     def key(self, value: object) -> object:
+        attributes = _added_attributes(value)
+        if not attributes:
+            return self._key(value)
+        if id(value) in self.numbers:
+            return ("ref", self.numbers[id(value)])
+        keyed = self._key(value)
+        if id(value) not in self.numbers:
+            self._number(value)
+        return (keyed, tuple((name, self.key(attributes[name])) for name in sorted(attributes)))
+
+    def _key(self, value: object) -> object:
         if self.hook is not None and (hooked := self.hook(value)) is not None:
             return hooked
         if isinstance(value, float | complex) and not isinstance(value, enum.Enum):

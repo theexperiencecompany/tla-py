@@ -1,0 +1,94 @@
+"""Put a graph of objects back as it was, in place, so every name and object that shares one still does."""
+
+import enum
+import types
+from collections import OrderedDict, deque
+from collections.abc import Callable, Iterable
+
+from tla_py.fingerprint import instance_slots
+
+
+class Snapshot:
+    """What every changeable object reachable from some values held when this was made.
+
+    It keeps the objects themselves and not copies: restoring refills each one, so what was shared stays shared
+    and an object made since is simply no longer reachable.
+    """
+
+    def __init__(self, roots: Iterable[object]) -> None:
+        self.nodes: dict[int, object] = {}
+        self._refills: list[Callable[[], None]] = []
+        pending = list(roots)
+        while pending:
+            value = pending.pop()
+            if id(value) in self.nodes or isinstance(value, type | types.ModuleType | enum.Enum) or callable(value):
+                continue
+            children, refills = _contents(value)
+            if children or refills:
+                self.nodes[id(value)] = value
+                self._refills += refills
+                pending += children
+
+    def restore(self) -> None:
+        for refill in self._refills:
+            refill()
+
+
+def _contents(value: object) -> tuple[list[object], list[Callable[[], None]]]:
+    """The objects a value holds, and how to make it hold exactly those again."""
+    children: list[object] = []
+    refills: list[Callable[[], None]] = []
+    if isinstance(value, dict):
+        pairs = list(value.items())
+        children += [item for pair in pairs for item in pair]
+        refills.append(lambda: _refill_dict(value, pairs))
+    elif isinstance(value, list | bytearray):
+        items = list(value)
+        children += items
+        base = list if isinstance(value, list) else bytearray
+        refills.append(lambda: base.__setitem__(value, slice(None), items))  # type: ignore[arg-type, index]
+    elif isinstance(value, set):
+        members = set(value)
+        children += members
+        refills.append(lambda: _refill(set, value, members))
+    elif isinstance(value, deque):
+        entries = list(value)
+        children += entries
+        refills.append(lambda: _refill(deque, value, entries))
+    elif isinstance(value, tuple | frozenset):
+        children += value
+    # The attributes themselves, past any __setattr__ of the class: a frozen or validating one must go back too.
+    attributes = getattr(value, "__dict__", None)
+    if isinstance(attributes, dict):
+        held = dict(attributes)
+        children += held.values()
+        refills.append(lambda: _refill(dict, attributes, held))
+    slots = instance_slots(value)
+    if slots:
+        filled = {name: getattr(value, name) for name in slots if hasattr(value, name)}
+        children += filled.values()
+        refills.append(lambda: _refill_slots(value, slots, filled))
+    return children, refills
+
+
+def _refill(base: type[set] | type[deque] | type[dict], value: object, held: object) -> None:
+    """Empty and fill a container with its built-in type's own methods, whatever its class overrides."""
+    base.clear(value)  # type: ignore[arg-type]
+    fill = base.extend if base is deque else base.update  # type: ignore[union-attr]
+    fill(value, held)  # type: ignore[arg-type]
+
+
+def _refill_dict(value: dict[object, object], pairs: list[tuple[object, object]]) -> None:
+    # An OrderedDict keeps its order beside the dict, which only its own methods update.
+    base = OrderedDict if isinstance(value, OrderedDict) else dict
+    base.clear(value)  # type: ignore[arg-type]
+    for key, item in pairs:
+        base.__setitem__(value, key, item)  # type: ignore[index]
+
+
+def _refill_slots(value: object, slots: list[str], filled: dict[str, object]) -> None:
+    for name in slots:
+        if name in filled:
+            object.__setattr__(value, name, filled[name])
+        elif hasattr(value, name):
+            object.__delattr__(value, name)

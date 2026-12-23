@@ -16,8 +16,8 @@ from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
-from tla_py.model import Model, load_model
-from tla_py.outside import UntrackedStateError
+from tla_py.model import Model, ModelError, load_model
+from tla_py.outside import UntrackedStateError, forgetting_imports
 from tla_py.realcode import EnvironmentDeclarationError
 from tla_py.release_cache import ReleaseError
 from tla_py.replay import ScheduleError, replay
@@ -27,7 +27,7 @@ from tla_py.tlc_options import TlcOption, TlcOptionError, for_python_model
 from tla_py.tlc_run import TlcLaunchError, find_java, java_identity
 from tla_py.tracking import track
 from tla_py.translate import TranslationError, translate
-from tla_py.verdict import INITIAL_LABEL, Outcome, Result
+from tla_py.verdict import INITIAL_LABEL, ModelBehaviorError, Outcome, Result
 
 EXIT_COMMAND_LINE = 1
 EXIT_UNTRANSLATABLE = 3
@@ -67,9 +67,13 @@ class _Stop(Exception):
 def check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
     """Check one Python model; return its exit code."""
     try:
-        return _check_model(path.resolve(), options, tlc_options)
+        with forgetting_imports():
+            return _check_model(path.resolve(), options, tlc_options)
     except _Stop as stop:
         return stop.code
+    except (ModelError, ModelBehaviorError) as error:
+        print(f"tla-py can't check {path.name}: {error}")
+        return EXIT_UNTRANSLATABLE
 
 
 def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
@@ -138,6 +142,10 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         engine = "python"
     if engine in ("tlc", "manyan") and uses_real_code_features(model):
         why = "keeps state in other files" if tracked else "declares an environment or max_calls"
+        if options.engine or options.emit_tla:
+            print(f"tla-py can't check {path.name} with {_CHECKER_NAMES[engine]}: it {why}.")
+            print("Run it with --engine python to check it by running the Python directly.")
+            return EXIT_UNTRANSLATABLE
         print(
             f"This model {why}, which the TLA+ translation doesn't cover: checking it by running the Python directly."
         )
@@ -169,7 +177,7 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
         )
     except (TranslationError, TranslationGapError) as error:
         print(f"tla-py can't check {path.name} with {_CHECKER_NAMES[engine]}: {error}")
-        if options.engine is None and not tlc_options:
+        if options.engine is None and not tlc_options and not options.emit_tla:
             print("Checking it by running the Python directly instead.")
             return run_the_python()
         print("Run it with --engine python to check it by running the Python directly.")
@@ -233,7 +241,8 @@ def _check_directly(model: Model, settings: dict[str, object]) -> Result:
     # Discarded replays leave coroutines the code made to await later; the collector would warn about each.
     warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
     try:
-        result = check(model, **settings)
+        with model.untouched.watching():
+            result = check(model, **settings)
         model.untouched.verify()
         return result
     except UNCHECKABLE as error:

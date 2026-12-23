@@ -97,13 +97,13 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     if options.only_class or options.crashes or not has_functions or marks_its_methods(model):
         found = class_models(model)
         if options.only_class:
-            return _check_classes(model, found, options)
+            return _check_classes(model, found, options, tlc_options)
         if found.models or found.unchecked:
             codes = []
             if has_functions:
                 with tracking_only_here(model.module, model.untouched):
                     codes.append(_check_functions(model, options, tlc_options, tlc_settings))
-            codes.append(_check_classes(model, found, options, is_all=not has_functions))
+            codes.append(_check_classes(model, found, options, tlc_options, is_all=not has_functions))
             return next((code for code in codes if code), 0)
     return _check_functions(model, options, tlc_options, tlc_settings)
 
@@ -113,10 +113,12 @@ def _rules(model: Model) -> tuple[object, ...]:
     return (*model.properties, *declared.temporal, *declared.step_rules)
 
 
-def _check_classes(model: Model, found: ClassModels, options: argparse.Namespace, *, is_all: bool = True) -> int:
+def _check_classes(
+    model: Model, found: ClassModels, options: argparse.Namespace, tlc_options: list[TlcOption], *, is_all: bool = True
+) -> int:
     """Check each class on its own; is_all says nothing else in the file was checked, so one class must be."""
-    if options.engine in ("tlc", "manyan"):
-        print("tla-py checks classes by running the Python directly; --engine tlc and manyan check only functions")
+    if options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
+        print("tla-py checks classes by running the Python directly; options about TLA+ and TLC work only on functions")
         return EXIT_UNTRANSLATABLE if is_all else 0
     models = [item for item in found.models if options.only_class in (None, item.checked_class)]
     unchecked = [(name, why) for name, why in found.unchecked if options.only_class in (None, name)]

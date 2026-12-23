@@ -32,11 +32,12 @@ HARMFUL = {
     "it uses the network": 'socket.create_connection(("127.0.0.1", 1))',
     "it starts or signals a process": 'subprocess.run(["true"])',
     "it changes the process's environment or folder": 'os.environ["TLA_PY_TEST"] = "1"',
+    "it starts a thread": "threading.Thread(target=print).start()",
     "it opens a database file": 'sqlite3.connect("made")',
     "it didn't return within 2 seconds": "exec('while True: pass')",
 }
 COUNTER = """
-import os, socket, sqlite3, subprocess
+import os, socket, sqlite3, subprocess, threading
 
 class Counter:
     def __init__(self) -> None:
@@ -232,3 +233,32 @@ def test_a_method_that_replaces_what_tla_py_can_not_track_is_refused(run):
     )
     assert code == 3
     assert "doesn't check the class Locks: its calls change lock, which tla-py can't track" in out
+
+
+def test_in_a_class_that_marks_its_actions_only_those_are_called(run):
+    code, out = run(
+        "import tla_py as tla\n\nclass Door:\n    def __init__(self) -> None:\n        self.is_open = False\n"
+        "    @tla.action\n    def open(self) -> None:\n        self.is_open = True\n"
+        "    def helper(self) -> None:\n        self.missing.attribute\n"
+    )
+    assert code == 0
+    assert "class Door: 1 starting objects, 1 methods" in out
+
+
+def test_state_a_base_class_shares_is_refused_and_put_back(run):
+    code, out = run(
+        "import tla_py as tla\n\nclass Base:\n    seen: list[int] = []\n\nclass Adds(Base):\n"
+        "    def add(self) -> None:\n        self.seen.append(1)\n\nclass Reads(Base):\n"
+        "    def read(self) -> None: ...\n\n    @tla.invariant\n    def empty(self) -> bool:\n"
+        "        return self.seen == []\n"
+    )
+    assert "doesn't check the class Adds: its calls change Base.seen, which every object shares" in out
+    assert "class Reads: 1 starting objects, 1 methods, 1 invariants" in out
+    assert code == 0
+
+
+@pytest.mark.parametrize("options", [["--emit-tla", "out"], ["-simulate", "-depth", "5"]])
+def test_an_option_about_tla_is_not_ignored_for_a_class(run, options: list[str]):
+    code, out = run(TICKETS.format(mark="@tla.invariant"), *options)
+    assert code == 3
+    assert "tla-py checks classes by running the Python directly" in out

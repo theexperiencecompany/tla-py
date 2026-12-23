@@ -17,12 +17,13 @@ from dataclasses import dataclass
 
 from tla_py.checker import check
 from tla_py.domains import UnlistableTypeError, list_values
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.fingerprint import HEAP_TYPE, UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import Action, Model, Property, parameter_domains
 from tla_py.outside import tracking_only_here
 from tla_py.properties import KIND_ATTRIBUTE, Declarations, PropertyKind
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE
+from tla_py.snapshot import Snapshot
 from tla_py.tracking import track
 from tla_py.verdict import Result
 
@@ -112,6 +113,7 @@ def _class_model(model: Model, cls: type) -> Model:
     properties: list[Property] = []
     skipped: list[tuple[str, str]] = []
     method_notes = {cls.__name__: tuple(notes)} if notes else {}
+    marks_actions = any(getattr(item, KIND_ATTRIBUTE, None) is PropertyKind.ACTION for _, item in _methods(cls))
     for name, definition in _methods(cls):
         shown = f"{cls.__name__}.{name}"
         call = _call_on(model.module, held, name, shown, definition)
@@ -120,6 +122,8 @@ def _class_model(model: Model, cls: type) -> Model:
             if parameters or inspect.iscoroutinefunction(definition):
                 raise UncheckableClassError(f"{name} is declared invariant, but it takes a parameter or is async")
             properties.append(Property(shown, call))
+            continue
+        if marks_actions and getattr(definition, KIND_ATTRIBUTE, None) is not PropertyKind.ACTION:
             continue
         found: list[str] = []
         try:
@@ -172,6 +176,8 @@ def check_class(model: Model, unkeyable: tuple[type[BaseException], ...], **sett
     while True:
         codes = _codes(cls)
         before = _class_data(cls)
+        shared = Snapshot(value for base in _own_bases(cls) for value in vars(base).values())
+        attributes = {base: dict(vars(base)) for base in _own_bases(cls)}
         untracked = {name: getattr(model.module, name, None) for name, _ in model.untracked}
         failure: BaseException | None = None
         with tracking_only_here(model.module, model.untouched), guarded(codes) as guard:
@@ -185,8 +191,12 @@ def check_class(model: Model, unkeyable: tuple[type[BaseException], ...], **sett
                 pass
             except unkeyable as error:
                 failure = error
-        if changed := [name for name, key in _class_data(cls).items() if before.get(name) != key]:
-            raise UncheckableClassError(f"its calls change {cls.__name__}.{changed[0]}, which every object shares")
+        after = _class_data(cls)
+        if changed := [name for name in {**before, **after} if before.get(name) != after.get(name)]:
+            shared.restore()
+            for base, held in attributes.items():
+                _put_back(base, held)
+            raise UncheckableClassError(f"its calls change {changed[0]}, which every object shares")
         if replaced := [name for name, value in untracked.items() if getattr(model.module, name, None) is not value]:
             raise UncheckableClassError(f"its calls change {replaced[0]}, which tla-py can't track")
         if not guard.reason and failure is None:
@@ -211,11 +221,25 @@ def _codes(cls: type) -> dict[types.CodeType, str]:
 def _class_data(cls: type) -> dict[str, object]:
     """The class's own attributes by content: one object's call that changes them would reach into every other path."""
     found: dict[str, object] = {}
-    for name, value in vars(cls).items():
-        if not name.startswith("__") and not callable(value):
-            with contextlib.suppress(UnsupportedValueError, TypeError):
-                found[name] = fingerprint(value)
+    for base in _own_bases(cls):
+        for name, value in vars(base).items():
+            if not name.startswith("__") and not callable(value):
+                with contextlib.suppress(UnsupportedValueError, TypeError):
+                    found[f"{base.__name__}.{name}"] = fingerprint(value)
     return found
+
+
+def _own_bases(cls: type) -> list[type]:
+    """The class and the ones it derives from that Python code wrote, which alone can be changed."""
+    return [base for base in cls.__mro__ if base.__flags__ & HEAP_TYPE]
+
+
+def _put_back(cls: type, held: dict[str, object]) -> None:
+    for name in [name for name in vars(cls) if name not in held]:
+        delattr(cls, name)
+    for name, value in held.items():
+        if vars(cls).get(name) is not value:
+            setattr(cls, name, value)
 
 
 def _call_on(module: types.ModuleType, held: str, name: str, shown: str, definition: object) -> Callable[..., object]:

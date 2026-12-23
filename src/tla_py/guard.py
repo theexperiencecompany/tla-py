@@ -32,6 +32,8 @@ _EFFECTS = {
         "os.startfile", "os.kill", "os.killpg", "signal.pthread_kill", "pty.spawn",
     ),
     "it changes the process's environment or folder": ("os.putenv", "os.unsetenv", "os.chdir"),
+    # It would go on after the guard is gone.
+    "it starts a thread": ("_thread.start_new_thread", "_thread.start_joinable_thread"),
     "it waits for input": ("builtins.input",),
 }  # fmt: skip
 _REASONS = {event: reason for reason, events in _EFFECTS.items() for event in events}

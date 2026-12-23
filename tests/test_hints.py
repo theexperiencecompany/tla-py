@@ -85,3 +85,80 @@ def test_an_unresolved_hint_costs_no_inherited_field(tmp_path: Path):
     path.write_text(INHERITED)
     (action,) = load_model(path).actions
     assert [order.count for (order,) in action.argument_lists] == [False, True]
+
+
+def test_a_class_s_own_names_resolve_beside_an_unresolved_hint(tmp_path: Path):
+    path = tmp_path / "orders.py"
+    path.write_text(
+        "from dataclasses import dataclass\n\n@dataclass\nclass Order:\n    Flag = bool\n    count: 'Flag'\n"
+        "    price: 'Missing' = None\n\ndef take(order: Order) -> None: ...\n"
+    )
+    (action,) = load_model(path).actions
+    assert [order.count for (order,) in action.argument_lists] == [False, True]
+
+
+BUILDS = """
+from dataclasses import dataclass
+
+made = 0
+
+@dataclass
+class Item:
+    good: bool
+
+    def __post_init__(self) -> None:
+        global made
+        made += 1
+
+item: Item
+
+def use(other: Item) -> None: ...
+
+def none_made() -> bool:
+    return made == 0
+"""
+
+
+def test_listing_values_does_not_change_the_first_state(tmp_path: Path):
+    path = tmp_path / "builds.py"
+    path.write_text(BUILDS)
+    assert [state["made"] for state in load_model(path).initial_states] == [0, 0]
+
+
+UNTRACKED = """
+import threading
+from io import BytesIO, IOBase
+
+stream: IOBase
+lock = threading.Lock()
+on = False
+
+def _open() -> None:
+    global stream
+    stream = BytesIO()
+
+def create(closed: bool) -> None:
+    _open()
+
+def replace() -> None:
+    global lock
+    lock = threading.Lock()
+
+def flip() -> None:
+    global on
+    on = not on
+
+def is_unset() -> bool:
+    return "stream" not in globals()
+"""
+
+
+def test_a_function_that_writes_what_tla_py_can_not_track_is_left_out_by_name(tmp_path: Path):
+    path = tmp_path / "streams.py"
+    path.write_text(UNTRACKED)
+    model = load_model(path)
+    assert [action.name for action in model.actions] == ["flip"]
+    skipped = dict(model.skipped)
+    assert skipped.keys() == {"create", "replace"}
+    assert skipped["create"].startswith("it writes stream, which tla-py can't track as state")
+    assert skipped["replace"].startswith("it writes lock, which tla-py can't track as state")

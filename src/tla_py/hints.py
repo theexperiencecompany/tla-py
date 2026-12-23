@@ -34,7 +34,10 @@ def _resolve(owner: object, name: str, hint: object) -> object:
     if isinstance(owner, types.ModuleType):
         namespace = vars(owner)
     else:
-        namespace = getattr(owner, "__globals__", None) or vars(sys.modules[owner.__module__])
+        module = getattr(owner, "__globals__", None) or vars(sys.modules[owner.__module__])
+        parameters = {parameter.__name__: parameter for parameter in getattr(owner, "__type_params__", ())}
+        # As typing.get_type_hints looks names up: the module's first, then the class's own.
+        namespace = {**(vars(owner) if isinstance(owner, type) else {}), **parameters, **module}
 
     def holder() -> None: ...
 

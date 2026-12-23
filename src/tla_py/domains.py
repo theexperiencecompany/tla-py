@@ -417,6 +417,8 @@ class _Lister:
                 # The class's own validation rejects this combination, so no caller can pass it.
                 rejected = error
                 continue
+            if not built:
+                _check_copies(made)
             built.append(made)
             if is_watched:
                 self.making.after(made)  # type: ignore[union-attr]
@@ -523,6 +525,15 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
         fields = [_Field(name, hints[name], Constraints(), name in defaults) for name in hint._fields]
         return fields, lambda arguments: hint(**arguments)
     return _constructor_fields(hint)
+
+
+def _check_copies(made: object) -> None:
+    """Refuse a type whose objects can't be copied: each call gets a copy of its arguments."""
+    try:
+        copy.deepcopy(made)
+    except CALL_ERRORS as error:
+        name = type(made).__name__
+        raise UnlistableTypeError(f"{name}, whose objects can't be copied: {type(error).__name__}: {error}") from error
 
 
 def _is_plain_class(hint: object) -> bool:

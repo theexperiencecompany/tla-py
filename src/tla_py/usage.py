@@ -483,7 +483,8 @@ def attribute_names(cls: type) -> Iterator[str]:
     """Every attribute an object of the class may have: the class's, and the ones its methods set."""
     yield from dir(cls)
     for base in cls.__mro__:
-        yield from getattr(base, "__annotations__", {})
+        # From the class itself: a built-in one answers with a descriptor.
+        yield from vars(base).get("__annotations__", {})
         for method in list(vars(base).values()):
             if isinstance(method, types.FunctionType):
                 yield from (item.argval for item in dis.get_instructions(method) if item.opname == "STORE_ATTR")

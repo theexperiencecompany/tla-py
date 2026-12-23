@@ -18,6 +18,7 @@ from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
 from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.guard import CALL_ERRORS
 from tla_py.hints import type_hints
 from tla_py.outside import Outside
 from tla_py.properties import KIND_ATTRIBUTE, DeclarationError, Declarations, PropertyKind, read_declarations
@@ -408,6 +409,9 @@ def _untrackable(value: object) -> str:
         fingerprint(copy.deepcopy(value))
     except (UnsupportedValueError, TypeError) as error:
         return str(error)
+    except CALL_ERRORS as error:
+        # Its own __deepcopy__ or __getattr__ ran.
+        return f"copying it raised {type(error).__name__}: {error}"
     return ""
 
 

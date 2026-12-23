@@ -151,7 +151,7 @@ class Good:
 def test_a_class_whose_own_code_raises_costs_only_itself(run):
     code, out = run(ONE_BAD_CLASS)
     assert code == 0
-    assert "doesn't check the class Bad: reading it raised KeyError: 'fields'" in out
+    assert "doesn't check the class Bad: tla-py can't make one: Bad, whose objects can't be copied: KeyError" in out
     assert "class Good: 1 starting objects" in out
 
 

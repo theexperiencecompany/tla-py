@@ -7,6 +7,7 @@ import typing
 
 from tla_py.domains import KEYWORD_NAMES, UnlistableTypeError, combined, list_values
 from tla_py.evidence import OneOf, hints_with_evidence
+from tla_py.guard import CALL_ERRORS
 from tla_py.hints import UnresolvedHint, type_hints
 
 
@@ -14,6 +15,18 @@ def parameter_domains(
     definition: object, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
 ) -> list[tuple[object, ...]]:
     """List each parameter's values; *args and **kwargs get tuples and dicts of their annotated type."""
+    try:
+        return _domains(definition, parameters, notes)
+    except CALL_ERRORS as error:
+        if isinstance(error, UnlistableTypeError):
+            raise
+        # Copying or comparing a value ran the code of its class.
+        raise UnlistableTypeError(f"listing its values raised {type(error).__name__}: {str(error)[:80]}") from error
+
+
+def _domains(
+    definition: object, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
+) -> list[tuple[object, ...]]:
     hints = hints_with_evidence(definition) if isinstance(definition, types.FunctionType) else type_hints(definition)
     domains: list[tuple[object, ...]] = []
     for name, parameter in parameters.items():

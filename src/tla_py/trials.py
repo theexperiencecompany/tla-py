@@ -116,7 +116,11 @@ def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:
     """Call with a few of the argument lists; a str instead of an ending says the calls had to stop."""
     for argument_list in spread(action.argument_lists, CALLS):
         model.restore(model.initial_states[0])
-        arguments = copy.deepcopy(argument_list)
+        try:
+            arguments = copy.deepcopy(argument_list)
+        except CALL_ERRORS as error:
+            yield f"tla-py can't copy the inputs it worked out for it: {error}"
+            return
         try:
             with guarded({}), time_limit(seconds=CALL_SECONDS):
                 result = action.call_with(arguments)

@@ -1,6 +1,7 @@
 """What tla-py works out about a parameter no type hint describes."""
 
 import contextlib
+import os
 from pathlib import Path
 
 import pytest
@@ -250,3 +251,62 @@ def test_a_type_only_a_checker_imports_is_the_type(tmp_path: Path):
         "    from shapes import Shape\n\ndef draw(shape: Shape) -> None: ...\n"
     )
     assert types_tried(load_model(path), "draw") == [{"Shape"}]
+
+
+CLOSES = """
+import os
+
+def reads(path):
+    with open(path) as file:
+        return file.read()
+
+def closes(number):
+    os.close(number + 0)
+"""
+
+
+def test_a_guess_never_closes_the_program_s_own_files(tmp_path: Path):
+    before = [os.fstat(number).st_ino for number in range(3)]
+    model = tried(tmp_path, CLOSES)
+    for action in model.actions:
+        for arguments in action.argument_lists:
+            with contextlib.suppress(GuessRefusedError, OSError, TypeError):
+                action.call(arguments)
+    assert [os.fstat(number).st_ino for number in range(3)] == before
+
+
+ODD = """
+import threading
+
+class Refuses:
+    def __deepcopy__(self, memo):
+        raise RuntimeError("not this one")
+
+class Locked:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def ping(self) -> None: ...
+
+class Slotted(Exception):
+    __slots__ = ("code",)
+
+schema = Refuses()
+count = 0
+
+def takes_odd(odd: Refuses) -> None: ...
+
+def pings(locked):
+    locked.ping()
+
+def fine(by: bool) -> None:
+    global count
+    count = min(count + by, 2)
+"""
+
+
+def test_an_odd_value_type_or_function_costs_only_itself(tmp_path: Path):
+    model = tried(tmp_path, ODD)
+    assert {action.name for action in model.actions} == {"fine"}
+    assert dict(model.untracked) == {"schema": "copying it raised RuntimeError: not this one"}
+    assert dict(model.skipped).keys() == {"takes_odd", "pings"}

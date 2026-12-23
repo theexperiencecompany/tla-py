@@ -12,6 +12,7 @@ import ast
 import asyncio
 import collections
 import contextlib
+import fcntl
 import hashlib
 import importlib.metadata
 import inspect
@@ -227,7 +228,8 @@ def _deadline(seconds: float) -> Iterator[None]:
 
 def main() -> None:
     warnings.simplefilter("ignore")
-    out = os.fdopen(os.dup(1), "w")
+    # Under a high number, where no guess tried on some package's os.close() finds it.
+    out = os.fdopen(fcntl.fcntl(1, fcntl.F_DUPFD, 200), "w")
     # Some packages write to the descriptor itself, past sys.stdout.
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 

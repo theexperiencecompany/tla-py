@@ -138,8 +138,10 @@ def _spec_header(file: str, tlc_options: list[TlcOption]) -> str:
 
 def _run_tests(files: list[Path], tests: list[str]) -> Recorded:
     recorded = record(files, tests)
-    failed = f" ({recorded.failed} failed)" if recorded.failed else ""
-    print(f"Ran {recorded.ran:,} tests{failed} to see what they call the code with.", flush=True)
+    failed = [f"{recorded.failed} failed"] * bool(recorded.failed)
+    failed += [f"{recorded.unloaded} files of tests couldn't be loaded"] * bool(recorded.unloaded)
+    said = f" ({', '.join(failed)})" if failed else ""
+    print(f"Ran {recorded.ran:,} tests{said} to see what they call the code with.", flush=True)
     return recorded
 
 

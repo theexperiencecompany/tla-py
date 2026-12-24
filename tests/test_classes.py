@@ -2,6 +2,7 @@
 
 import shlex
 import signal
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -416,3 +417,13 @@ def test_a_constructor_that_closes_its_file_costs_only_those_objects(run):
     )
     assert code == 0
     assert "class Reads: 1 starting objects" in out
+
+
+def test_work_handed_to_a_thread_that_ran_before_is_guarded_too(tmp_path: Path):
+    target = tmp_path / "out"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(int).result()
+        with guarded({}) as guard, pytest.raises(BaseException, match="it writes a file"):
+            pool.submit(target.write_text, "x").result()
+    assert guard.reason == "it writes a file"
+    assert not target.exists()

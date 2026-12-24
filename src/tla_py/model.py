@@ -221,8 +221,16 @@ def load_model(path: Path, recorded: "Recorded | None" = None) -> Model:
             continue
         targets[name] = target
         parameters = inspect.signature(target.call).parameters
-        is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
-        if not is_rule and (reason := _why_not_a_rule(name, target, declarations, writes.get(name, frozenset()))):
+        if recorded is None:
+            is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
+        else:
+            # A project's own code: is_windows() is an answer and not a promise, so only a mark makes a rule.
+            is_rule = name in declarations.invariants
+        if (
+            recorded is None
+            and not is_rule
+            and (reason := _why_not_a_rule(name, target, declarations, writes.get(name, frozenset())))
+        ):
             unmarked_rules.append((name, reason))
         if is_rule is None:
             continue

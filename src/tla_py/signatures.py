@@ -93,8 +93,9 @@ def arguments_of(
 ) -> tuple[tuple[object, ...], ...]:
     """Every argument list the domains make, or when there are too many to try a sample, with those seen in it."""
     lists, is_every = combined(domains, SEEN_LISTS if seen else MAX_VALUES)
-    if not is_every:
+    if seen:
         lists = distinct([*spread(seen, SEEN_LISTS // 4), *lists])
+    if not is_every:
         count = math.prod(len(domain) for domain in domains)
         notes.append(f"with {len(lists):,} of the {count:,} argument lists its parameters make, a sample")
     return tuple(lists)

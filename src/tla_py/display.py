@@ -5,6 +5,16 @@ from tla_py.fingerprint import instance_fields, is_instance
 _CONTAINERS = (list, tuple, set, frozenset, dict)
 
 
+# A call with a whole document in it would fill the screen; the replay command names the call exactly.
+SHOWN = 300
+
+
+def shortened(text: str) -> str:
+    """The text on one line, its middle left out when it is long."""
+    text = " ".join(text.split())
+    return text if len(text) <= SHOWN else f"{text[: SHOWN * 2 // 3]} ... {text[-SHOWN // 3 :]}"
+
+
 def show(value: object) -> str:
     """repr(value), with each object whose class defines no __repr__ as Class(name=value, ...).
 

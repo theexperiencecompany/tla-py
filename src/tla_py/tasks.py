@@ -1,4 +1,4 @@
-"""Breadth-first search over the interleavings of async calls, running the real coroutines.
+"""A live run of async calls: the real coroutines, stepped one at a time in the order a schedule gives.
 
 The code runs on real asyncio, on tla-py's own event loop (loop.py): every task it creates, an
 action's or one a framework starts with create_task, gather or a TaskGroup, is a task the search
@@ -15,7 +15,6 @@ import asyncio
 import contextlib
 import copy
 import ctypes
-import dataclasses
 import enum
 import functools
 import gc
@@ -23,19 +22,15 @@ import inspect
 import os
 import sys
 import sysconfig
-import time
 import types
-import warnings
-from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from tla_py import determinism
 from tla_py.determinism import CLOCK_EPOCH, clock, streams
 from tla_py.fingerprint import UnsupportedValueError, fingerprint, fingerprint_each
 from tla_py.guard import CALL_ERRORS
-from tla_py.liveness import Tracker, Unit
 from tla_py.loop import CheckedLoop
 from tla_py.model import Action, Model, State
 from tla_py.realcode import (
@@ -48,17 +43,9 @@ from tla_py.realcode import (
     is_injected,
 )
 from tla_py.realcode import step as io_step
+from tla_py.schedule import Call, Fire, Resume, Settle, Start, Tick, Transition
 from tla_py.task_keys import StateWalk
-from tla_py.verdict import (
-    INITIAL_LABEL,
-    ModelBehaviorError,
-    Outcome,
-    Result,
-    Step,
-    describe_error,
-    evaluate_properties,
-    is_user_throw,
-)
+from tla_py.verdict import ModelBehaviorError, describe_error, is_user_throw
 
 ASYNCIO_DIRECTORY = os.path.dirname(asyncio.__file__)
 LIBRARY_DIRECTORIES = tuple({sysconfig.get_paths()["stdlib"], sysconfig.get_paths()["purelib"]})
@@ -160,52 +147,6 @@ class PrimitiveState:
     def __repr__(self) -> str:
         waiting = f", task {', '.join(map(str, self.waiters))} waiting" if self.waiters else ""
         return f"<{self.kind} {self.value!r}{waiting}>"
-
-
-@dataclass(frozen=True)
-class Start:
-    action: Action
-    arguments: tuple[object, ...]
-    choices: tuple[int, ...] = ()
-
-
-@dataclass(frozen=True)
-class Resume:
-    slot: int
-    choices: tuple[int, ...] = ()
-
-
-@dataclass(frozen=True)
-class Call:
-    action: Action
-    arguments: tuple[object, ...]
-    choices: tuple[int, ...] = ()
-
-
-@dataclass(frozen=True)
-class Settle:
-    """The I/O request a task waits on is answered: the stand-in runs it, or it fails."""
-
-    slot: int
-    choices: tuple[int, ...] = ()
-
-
-@dataclass(frozen=True)
-class Tick:
-    """Logical time passes to the next moment a stand-in changes by itself, such as a key expiring."""
-
-    choices: tuple[int, ...] = ()
-
-
-@dataclass(frozen=True)
-class Fire:
-    """Logical time passes to the next timer (asyncio.timeout, wait_for, call_later), which fires."""
-
-    index: int = 0
-    choices: tuple[int, ...] = ()
-
-
-Transition = Start | Resume | Call | Settle | Tick | Fire
 
 
 class Applied(enum.Enum):
@@ -320,12 +261,16 @@ class Run:
         """Rebuild the configuration a schedule reaches; every step of it was a real step when it was recorded."""
         run = cls(model, loop, max_tasks, **settings)  # type: ignore[arg-type]
         run.reset(initial)
-        for transition in schedule:
-            # A recorded step never failed; a task that ended with its own error did step.
-            outcome = run.apply(transition, is_strict_throws=False)
-            if outcome is not Applied.STEPPED:
-                run.close()
-                raise ModelBehaviorError(f"replaying a recorded schedule gave {outcome} at {transition}; is it random?")
+        # Put on once for the whole schedule, not again at each step.
+        with determinism.applied():
+            for transition in schedule:
+                # A recorded step never failed; a task that ended with its own error did step.
+                outcome = run.apply(transition, is_strict_throws=False)
+                if outcome is not Applied.STEPPED:
+                    run.close()
+                    raise ModelBehaviorError(
+                        f"replaying a recorded schedule gave {outcome} at {transition}; is it random?"
+                    )
         return run
 
     def reset(self, initial: int) -> None:
@@ -441,6 +386,13 @@ class Run:
             (code := _code_of(frame)) is not None and _is_own_code(code.co_filename, self.own_code) for frame in frames
         )
 
+    def position(self, transition: Transition) -> tuple[tuple[object, int], ...]:
+        """The code, frame by frame, at which the task a transition steps stands; empty when it is in none."""
+        slot = transition.slot if isinstance(transition, Resume | Settle) else self.last_slot
+        task = None if slot is None else self._task_at(slot)
+        frames = [] if task is None else self._frames(task)
+        return tuple((_code_of(frame), _frame_of(frame).f_lasti) for frame in frames)  # type: ignore[union-attr]
+
     def label(self, transition: Transition) -> str:
         """The label a trace shows for a transition from this configuration."""
         match transition:
@@ -468,19 +420,19 @@ class Run:
         raise TypeError(f"not a transition: {transition!r}")
 
     def _timer_label(self, timer: asyncio.TimerHandle) -> str:
-        callback = timer._callback  # type: ignore[attr-defined]
-        owner = getattr(callback, "__self__", None)
-        waiting = getattr(owner, "_task", None)
-        target = self._by_task.get(id(waiting)) if isinstance(waiting, asyncio.Task) else None
-        what = getattr(callback, "__qualname__", "a timer").replace("._on_timeout", "").lower()
+        what = getattr(timer._callback, "__qualname__", "a timer").replace("._on_timeout", "").lower()  # type: ignore[attr-defined]
+        target = self._timed(timer)
         whose = f" [task {target.number}]" if target is not None else ""
         return f"time passes to +{timer.when() - CLOCK_EPOCH:g}s: {what} fires{whose}"
 
     def _timer_action(self, timer: asyncio.TimerHandle) -> str:
-        owner = getattr(timer._callback, "__self__", None)  # type: ignore[attr-defined]
-        waiting = getattr(owner, "_task", None)
-        target = self._by_task.get(id(waiting)) if isinstance(waiting, asyncio.Task) else None
+        target = self._timed(timer)
         return TICK_NAME if target is None else target.action.name
+
+    def _timed(self, timer: asyncio.TimerHandle) -> _Task | None:
+        """The task a timeout is for."""
+        waiting = getattr(getattr(timer._callback, "__self__", None), "_task", None)  # type: ignore[attr-defined]
+        return self._by_task.get(id(waiting)) if isinstance(waiting, asyncio.Task) else None
 
     def _calls_left(self, action: Action) -> int | None:
         limit = getattr(action.function, MAX_CALLS_ATTRIBUTE, None)
@@ -819,6 +771,35 @@ class Run:
         compact = _compact(self.core_key())
         return compact if not self.calls else (compact, tuple(sorted(self.calls.items())))
 
+    def has_drawn_or_forked(self) -> bool:
+        """Whether the code drew a random number or created a task: both are named by how many tasks ran before."""
+        return bool(self.children or streams.positions())
+
+    def unkeyed(self, *, with_names: bool) -> object:
+        """What the key leaves out, as two runs almost never differ in it, though a later step may depend on it.
+
+        The order asyncio would run library tasks in, when each timer is due, and, with_names, how many tasks ran
+        and in which order: random streams and the numbers of the tasks the code creates come from that.
+        """
+        position = {id(handle): index for index, handle in enumerate(self.loop._ready)}  # type: ignore[attr-defined]
+        library = [
+            (position[id(handle)], task.number)
+            for task in self.live()
+            if (handle := self.loop.ready_handle(task.task)) is not None and not self._runs_own_code(task)
+        ]
+        order = tuple(number for _, number in sorted(library))
+        waiters = self._waiter_slots()
+        sleeps = tuple(sorted((when, waiters.get(id(future), 0)) for when, future in self.loop.sleeps()))
+        timers = tuple(
+            (timer.when(), None if (task := self._timed(timer)) is None else task.number)
+            for timer in self.loop.timers()
+        )
+        if not with_names:
+            return (order, sleeps, timers)
+        created = tuple((task.name, task.task.order) for task in self.live())  # type: ignore[attr-defined]
+        children = tuple(child.name for child in self.children)
+        return (order, sleeps, timers, created, children, self.loop.created, tuple(sorted(self.runs.items())))
+
     def _hook(self, item: object) -> object | None:
         return _value_hook(item, self.model, self.environment)
 
@@ -890,8 +871,6 @@ class Run:
 
 
 TICK_NAME = "<clock>"
-# How often a long search says how far it got, as TLC does.
-PROGRESS_SECONDS = 60
 MAX_CLOSE_ATTEMPTS = 1_000
 CRASH = "crash"
 UNRETRIEVED = "unretrieved"
@@ -1104,307 +1083,6 @@ def _value_hook(item: object, model: Model, environment: Environment | None) -> 
     return None
 
 
-# ------------------------------------------------------------------------ search
-
-
-@dataclass(frozen=True)
-class _Node:
-    parent: object
-    label: str
-    state: State
-    depth: int
-    initial: int
-    schedule: tuple[Transition, ...]
-
-
-@dataclass
-class _Search:
-    model: Model
-    loop: CheckedLoop
-    max_tasks: int
-    is_strict_throws: bool
-    max_faults: int = 1
-    max_clock_steps: int = 1
-    crashes: bool = False
-    expected: tuple[type[BaseException], ...] = ()
-    every_order: bool = False
-    seen: dict[object, _Node] = field(default_factory=dict)
-    queue: deque[object] = field(default_factory=deque)
-    stepped: set[str] = field(default_factory=set)
-    generated: int = 0
-    tracker: Tracker = field(init=False)
-    outside: set[object] = field(default_factory=set)
-
-    def __post_init__(self) -> None:
-        self.tracker = Tracker(self.model)
-
-    def replay(self, node: _Node, extra: tuple[Transition, ...] = ()) -> Run:
-        return self.replay_schedule(node.initial, node.schedule + extra)
-
-    def replay_schedule(self, initial: int, schedule: tuple[Transition, ...]) -> Run:
-        return Run.replay(
-            self.model,
-            self.loop,
-            self.max_tasks,
-            initial,
-            schedule,
-            max_faults=self.max_faults,
-            max_clock_steps=self.max_clock_steps,
-            crashes=self.crashes,
-            expected=self.expected,
-            every_order=self.every_order,
-        )
-
-    def fresh(self, node: _Node, key: object) -> Run:
-        """Replay a node to expand it, and fail loud when the replay doesn't reach the state it recorded."""
-        run = self.replay(node)
-        if run.key() != key:
-            run.close()
-            raise ReplayDivergedError(
-                "replaying the schedule " + format_schedule(node.initial, node.schedule) + " reached a different "
-                f"state than recording it did{self.divergence(node, key)}. Code under check keeps state tla-py "
-                "doesn't restore (declare it with tla_py.state(...)) or depends on something outside the model "
-                "that tla-py doesn't make deterministic (I/O not declared with tla_py.environment(...), a "
-                "module-level counter or cache)"
-            )
-        return run
-
-    def divergence(self, node: _Node, key: object) -> str:
-        """Where a replay first leaves its recording: the step, what differs, and the code each task was at."""
-        keys = [key]
-        current = node.parent
-        while current is not None:
-            keys.append(current)
-            current = self.seen[current].parent
-        keys.reverse()
-        for length in range(len(node.schedule) + 1):
-            run = self.replay_schedule(node.initial, node.schedule[:length])
-            try:
-                if run.key() == keys[length]:
-                    continue
-                recorded = keys[length][0] if run.calls else keys[length]  # type: ignore[index]
-                parts = _differing_parts(_compact(run.core_key()), recorded, run)
-                taken = format_schedule(node.initial, node.schedule[length - 1 : length]).split(SCHEDULE_SEPARATOR)[-1]
-                step = "in its initial state" if length == 0 else f", first after step {length} ({taken})"
-                return f" {step}: {parts}".replace(" ,", ",")
-            finally:
-                run.close()
-        return ""
-
-    def finish(
-        self, outcome: Outcome, message: str = "", trace: list[Step] | None = None, at: _Node | None = None
-    ) -> Result:
-        silent = tuple(action.name for action in self.model.actions if action.name not in self.stepped)
-        depth = max((node.depth for node in self.seen.values()), default=0)
-        replay = format_schedule(at.initial, at.schedule) if at is not None else ""
-        return Result(
-            outcome, message, trace or [], self.generated, len(self.seen), depth, len(self.queue), silent, replay
-        )
-
-    def trace_from(self, node: _Node) -> list[Step]:
-        steps = [Step(node.label, node.state)]
-        current: object = node.parent
-        while current is not None:
-            parent = self.seen[current]
-            steps.append(Step(parent.label, parent.state))
-            current = parent.parent
-        return steps[::-1]
-
-    def add(self, key: object, node: _Node, run: Run) -> Result | None:
-        """Check a new state's invariants; search on from it when every constraint holds, as TLC does."""
-        is_inside = self.tracker.in_model() if self.tracker.declarations.constraints else True
-        if is_inside:
-            self.seen[key] = node
-        failure = evaluate_properties(
-            self.model, run.state_key(), run.state_key, lambda: None, is_strict_throws=self.is_strict_throws
-        )
-        if failure:
-            return self.finish(failure[0], failure[1], self.trace_from(node), at=node)
-        if not is_inside:
-            self.outside.add(key)
-            return None
-        self.tracker.record_state(key, is_initial=node.parent is None)
-        self.queue.append(key)
-        return None
-
-
-def check_async(
-    model: Model,
-    *,
-    is_strict_throws: bool,
-    should_check_deadlock: bool,
-    max_states: int,
-    max_tasks: int,
-    max_faults: int = 1,
-    max_clock_steps: int = 1,
-    crashes: bool = False,
-    expected: tuple[type[BaseException], ...] = (),
-    every_order: bool = False,
-) -> Result:
-    """Start every async action with every argument list, and resume every task, from every reachable state."""
-    environment = environment_of(model.module)
-    if environment is not None:
-        environment.capture()
-    loop = CheckedLoop()
-    try:
-        with warnings.catch_warnings():
-            # A discarded replay drops coroutines the code made to await later; that is no warning about the code.
-            warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
-            return _search(
-                _Search(
-                    model,
-                    loop,
-                    max_tasks,
-                    is_strict_throws,
-                    max_faults,
-                    max_clock_steps,
-                    crashes,
-                    expected,
-                    every_order,
-                ),
-                should_check_deadlock=should_check_deadlock,
-                max_states=max_states,
-            )
-    finally:
-        loop.close()
-        # Leave the module and its stand-ins as loading found them, so loading it again starts from the same state.
-        model.restore(model.initial_states[0])
-        if environment is not None:
-            environment.restore()
-
-
-def _outcomes(
-    search: _Search, node: _Node, transition: Transition, spare: list[Run]
-) -> Iterator[tuple[Transition, Run, Applied | Failed]]:
-    """Take a transition once per combination of outcomes at the I/O calls it makes, each on a fresh replay.
-
-    The first run picks the first outcome (the call succeeds) everywhere; each later one changes one
-    choice of an earlier run and keeps the choices before it, so every combination is tried once. A run
-    of the node nothing has stepped yet (spare) is used before replaying another.
-    """
-    pending: list[tuple[int, ...]] = [()]
-    while pending:
-        choices = pending.pop()
-        attempt = dataclasses.replace(transition, choices=choices)
-        run = spare.pop() if spare else search.replay(node)
-        try:
-            outcome = run.apply(attempt, is_strict_throws=search.is_strict_throws)
-        except BaseException:
-            run.close()
-            raise
-        taken = tuple(choices[index] if index < len(choices) else 0 for index in range(len(run.options)))
-        for position in range(len(choices), len(run.options)):
-            pending.extend((*taken[:position], other) for other in range(1, run.options[position]))
-        yield dataclasses.replace(transition, choices=taken), run, outcome
-
-
-def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) -> Result:
-    model = search.model
-    for index in range(len(model.initial_states)):
-        node = _Node(None, INITIAL_LABEL, {}, 1, index, ())
-        run = search.replay(node)
-        try:
-            search.generated += 1
-            key = run.key()
-            if key not in search.seen and key not in search.outside:
-                node = _Node(None, INITIAL_LABEL, run.globals(), 1, index, ())
-                if failed := search.add(key, node, run):
-                    return failed
-        finally:
-            run.close()
-
-    started = time.monotonic()
-    reported = started
-    while search.queue:
-        if time.monotonic() - reported >= PROGRESS_SECONDS:
-            reported = time.monotonic()
-            print(
-                f"Progress ({reported - started:.0f}s): {search.generated:,} states generated, {len(search.seen):,} "
-                f"distinct, {len(search.queue):,} on queue, depth {search.seen[search.queue[0]].depth}.",
-                file=sys.stderr,
-                flush=True,
-            )
-        key = search.queue.popleft()
-        node = search.seen[key]
-        run = search.fresh(node, key)
-        transitions = run.enabled()
-        spare = [run]
-        has_successor = False
-        for base, label, action_name in transitions:
-            for transition, run, outcome in _outcomes(search, node, base, spare):
-                try:
-                    if isinstance(outcome, Failed):
-                        message = describe_failure(outcome, model)
-                        trace = [*search.trace_from(node), Step(label + run.step_note(), {})]
-                        result = search.finish(Outcome.EXCEPTION, message, trace)
-                        result.replay = format_schedule(node.initial, (*node.schedule, transition))
-                        result.error = outcome.error
-                        return result
-                    if outcome is not Applied.STEPPED:
-                        continue
-                    after_key = run.key()
-                    search.generated += 1
-                    if after_key == key:
-                        continue
-                    has_successor = True
-                    search.stepped.add(action_name)
-                    child = _Node(
-                        key,
-                        label + run.step_note(),
-                        run.globals(),
-                        node.depth + 1,
-                        node.initial,
-                        (*node.schedule, transition),
-                    )
-                    if after_key not in search.seen and after_key not in search.outside:
-                        if failed := search.add(after_key, child, run):
-                            return failed
-                        if len(search.seen) >= max_states:
-                            return search.finish(
-                                Outcome.BOUND,
-                                f"Stopped after {max_states:,} distinct states; the search is incomplete.",
-                            )
-                    tracker = search.tracker
-                    if tracker.checks_steps:
-                        broken = tracker.step_rule_failure(node.state, run.key, after_key)
-                        if broken is not None:
-                            result = search.finish(
-                                Outcome.STEP_RULE, broken[1], [*search.trace_from(node), Step(child.label, child.state)]
-                            )
-                            result.property_name = broken[0]
-                            result.replay = format_schedule(child.initial, child.schedule)
-                            return result
-                    tracker.record_step(
-                        key,
-                        after_key,
-                        unit=_fair_unit(tracker, base, action_name),
-                        label=child.label,
-                        transition=transition,
-                        is_kept=after_key in search.seen,
-                    )
-                finally:
-                    run.close()
-        for unused in spare:
-            unused.close()
-        if should_check_deadlock and not has_successor:
-            return search.finish(Outcome.DEADLOCK, "Deadlock reached.", search.trace_from(node), at=node)
-    return _liveness(search)
-
-
-def _fair_unit(tracker: Tracker, transition: Transition, action_name: str) -> Unit | None:
-    """The fair action a transition takes, as the TLA+ translation quantifies its fairness."""
-    match transition:
-        case Call(action=action, arguments=arguments):
-            return tracker.unit("call", action.name, arguments)
-        case Start(action=action, arguments=arguments):
-            return tracker.unit("start", action.name, arguments)
-        case Resume(slot=slot):
-            return tracker.unit("resume", action_name, slot)
-        case Settle(slot=slot):
-            return tracker.unit("settle", action_name, slot)
-    return None
-
-
 def describe_failure(failed: Failed, model: Model) -> str:
     """The message of a reported error; in crash mode it says the model doesn't expect it."""
     described = describe_error(failed.error, model)
@@ -1423,8 +1101,9 @@ def _compact(core: tuple[object, ...]) -> tuple[object, ...]:
     return (tuple(map(hash, module)), *map(hash, rest))  # type: ignore[call-overload]
 
 
-def _differing_parts(replayed: object, recorded: object, run: Run) -> str:
-    """Name the parts of two compact keys that differ: module variables, tasks (and where each is), stand-ins."""
+def differing_parts(run: Run, recorded: object) -> str:
+    """Name the parts of a run's key that differ from a recorded one: module variables, tasks, stand-ins."""
+    replayed = _compact(run.core_key())
     names = run.model.state_names
     found: list[str] = []
     replayed_parts = replayed if isinstance(replayed, tuple) else (replayed,)
@@ -1450,103 +1129,3 @@ def _where(run: Run, task: _Task) -> str:
     frame = _frame_of(frames[-1])
     code = _code_of(frames[-1])
     return f"{code.co_filename.rsplit('/', 1)[-1]}:{frame.f_lineno}" if frame and code else "its start"  # type: ignore[union-attr]
-
-
-def _liveness(search: _Search) -> Result:
-    """After the whole state graph is built: the first liveness property a fair behaviour violates."""
-    tracker = search.tracker
-    found = tracker.find_violation()
-    if found is None:
-        result = search.finish(Outcome.PASSED)
-        result.graph = tracker.graph
-        result.states = [node.state for node in search.seen.values()]
-        return result
-    temporal, path, back_to = found
-    trace = tracker.lasso_steps(path, lambda key: search.seen[key].state)
-    result = search.finish(Outcome.TEMPORAL, f"Temporal property {temporal.name} was violated.", trace)
-    result.lasso = tracker.lasso(path, back_to)
-    result.property_name = temporal.name
-    result.graph = tracker.graph
-    start = search.seen[path[0]]
-    result.replay = format_schedule(start.initial, tuple(tracker.transitions(path, back_to)))  # type: ignore[arg-type]
-    return result
-
-
-SCHEDULE_SEPARATOR = "; "
-
-
-def format_schedule(initial: int, schedule: tuple[Transition, ...]) -> str:
-    """Write a schedule as text that --replay reads back: one token per transition."""
-    tokens = [f"init {initial}"]
-    for transition in schedule:
-        match transition:
-            case Start(action=action, arguments=arguments) | Call(action=action, arguments=arguments):
-                verb = "start" if isinstance(transition, Start) else "call"
-                written = f"{verb} {action.name} {action.argument_lists.index(arguments)}"
-            case Resume(slot=slot):
-                written = f"resume {slot}"
-            case Settle(slot=slot):
-                written = f"settle {slot}"
-            case Tick():
-                written = "tick"
-            case Fire(index=index):
-                written = f"fire {index}"
-        if transition.choices:
-            written += " !" + ",".join(map(str, transition.choices))
-        tokens.append(written)
-    return SCHEDULE_SEPARATOR.join(tokens)
-
-
-def parse_schedule(model: Model, text: str) -> tuple[int, tuple[Transition, ...]]:
-    """Read a schedule format_schedule wrote, against the same model."""
-    actions = {action.name: action for action in model.actions}
-    initial = 0
-    transitions: list[Transition] = []
-    for raw in text.split(";"):
-        token = raw.strip()
-        if not token:
-            continue
-        words, _, picked = token.partition(" !")
-        choices = tuple(int(choice) for choice in picked.split(",")) if picked else ()
-        verb, *rest = words.split()
-        if verb == "init":
-            initial = int(rest[0])
-        elif verb in ("start", "call"):
-            action = actions.get(rest[0])
-            if action is None:
-                raise ValueError(f"the schedule names {rest[0]}, which is not an action of {model.path.name}")
-            arguments = action.argument_lists[int(rest[1])]
-            kind = Start if verb == "start" else Call
-            transitions.append(kind(action, arguments, choices))
-        elif verb == "resume":
-            transitions.append(Resume(int(rest[0]), choices))
-        elif verb == "settle":
-            transitions.append(Settle(int(rest[0]), choices))
-        elif verb == "tick":
-            transitions.append(Tick(choices))
-        elif verb == "fire":
-            transitions.append(Fire(int(rest[0]) if rest else 0, choices))
-        else:
-            raise ValueError(f"can't read {token!r} as a step of a schedule")
-    return initial, tuple(transitions)
-
-
-def replay_labels(
-    model: Model, max_tasks: int, initial: int, transitions: list[Transition], *, is_strict_throws: bool
-) -> tuple[list[State], Run, CheckedLoop]:
-    """Run a schedule on the real Python, returning the module state after each transition.
-
-    The caller closes the returned run and loop. A transition that doesn't step raises ModelBehaviorError.
-    """
-    loop = CheckedLoop()
-    run = Run(model, loop, max_tasks)
-    run.reset(initial)
-    states = [run.globals()]
-    for transition in transitions:
-        outcome = run.apply(transition, is_strict_throws=is_strict_throws)
-        if outcome is not Applied.STEPPED:
-            run.close()
-            loop.close()
-            raise ModelBehaviorError(f"{transition} gave {outcome} on the real Python")
-        states.append(run.globals())
-    return states, run, loop

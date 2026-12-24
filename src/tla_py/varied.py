@@ -8,6 +8,7 @@ import contextlib
 import random
 import re
 import sys
+import time
 import types
 from collections.abc import Callable, Iterator, Sequence
 
@@ -16,10 +17,17 @@ from tla_py.outside import is_project_file
 # sys.monitoring gives 0 to 2 and 5 to debuggers, coverage, profilers and optimizers; the recorder has 4.
 TOOL = 3
 LINE = sys.monitoring.events.LINE
-# How many changes of one function's inputs are tried, how many in a row may show nothing new, and how many are kept.
+# How many changes of one function's inputs are tried, at least and for each call they start from; how many in a row may
+# show nothing new; and how many are kept.
 TRIED = 1_000
+TRIED_EACH = 40
 FRUITLESS = 300
+FRUITLESS_EACH = 12
 KEPT = 30
+# How many calls are made again with one argument emptied, which is what code forgets most.
+EMPTIED = 24
+# Calls that wait, for a timeout say, may not hold a function's turn up longer than this.
+VARY_SECONDS = 5.0
 WORDS = re.compile(r"\w+|\s+|[^\w\s]")
 PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
 MARKS = (" ", "\t", "\n", "\\", "/", ".", ",", "%", "'", '"', "-", "(", ")", "0", "é", "\ufeff")
@@ -28,6 +36,10 @@ INTEGERS = (0, -1, 1, 10, 1_000)
 FLOATS = (0.0, -0.0, 1e-7, 0.1, 1e21)
 
 Arguments = tuple[object, ...]
+
+
+class UnusableError(Exception):
+    """Raised by the call given to variations for one that can't be made at all: it is neither kept nor changed."""
 
 
 def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments], object | None]) -> list[Arguments]:
@@ -41,7 +53,10 @@ def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments],
 
     def is_news(arguments: Arguments) -> bool:
         lines.clear()
-        failure = call(arguments)
+        try:
+            failure = call(arguments)
+        except UnusableError:
+            return False
         if not lines and failure in failures:
             return False
         failures.add(failure)
@@ -51,9 +66,15 @@ def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments],
     with _new_lines() as lines:
         for arguments in seen:
             is_news(arguments)
-        most, fruitless = len(pool) + KEPT, 0
-        for _ in range(TRIED if any(map(_can_vary, pool)) else 0):
-            if fruitless == FRUITLESS or len(pool) == most:
+        most, ends = len(pool) + KEPT, time.monotonic() + VARY_SECONDS
+        for arguments in pool[:EMPTIED]:
+            for position, value in enumerate(arguments):
+                if type(value) in EMPTY and value:
+                    is_news((*arguments[:position], type(value)(), *arguments[position + 1 :]))
+        tries, patience = max(TRIED, TRIED_EACH * len(pool)), max(FRUITLESS, FRUITLESS_EACH * len(pool))
+        fruitless = 0
+        for _ in range(tries if any(map(_can_vary, pool)) else 0):
+            if fruitless == patience or len(pool) >= most or time.monotonic() > ends:
                 break
             fruitless = 0 if is_news(_changed(choose.choice(pool), pool, choose)) else fruitless + 1
     return pool
@@ -180,4 +201,5 @@ def _vary_items(
 
 
 _HOLDERS = (list, tuple, dict, set, frozenset)
+EMPTY = frozenset({str, bytes, int, float, *_HOLDERS})
 _CHANGES = (bool, int, float, str, bytes, *_HOLDERS)

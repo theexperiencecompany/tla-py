@@ -38,12 +38,12 @@ def test_too_small():
 def project(tmp_path: Path):
     """Write files, run tla-py on them in a process of its own, as pytest can't run inside pytest."""
 
-    def run(files: dict[str, str], *arguments: str) -> tuple[int, str]:
+    def run(files: dict[str, str], *arguments: str, first: str = "") -> tuple[int, str]:
         for name, text in files.items():
             path = tmp_path / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        command = [sys.executable, "-c", "from tla_py.cli import main; main()", *arguments]
+        command = [sys.executable, "-c", f"{first}\nfrom tla_py.cli import main; main()", *arguments]
         ended = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=60)  # noqa: S603
         return ended.returncode, ended.stdout + ended.stderr
 
@@ -92,14 +92,17 @@ def test_only_the_calls_that_reach_outside_are_left_out(project):
         "def test_written(tmp_path):\n    assert save('b', tmp_path / 'x') == 'b'\n"
     )
     _, out = project({"store.py": code, "test_store.py": tests}, "store.py", "--tests", "test_store.py")
-    assert "without 2 of its argument lists: it writes a file" in out
+    assert "calls like the ones its tests make: it writes a file" in out
     assert "called 1 of store.py" in out
     # What is left is still varied: an empty text.
     assert "after save('', None)" in out
 
 
 def test_the_tests_leave_no_trace_in_the_code_under_check(project):
-    code = "names = []\n\ndef add(name):\n    names.append(name)\n\ndef few() -> bool:\n    return len(names) < 4\n"
+    code = (
+        "import tla_py as tla\n\nnames = []\n\ndef add(name):\n    names.append(name)\n\n"
+        "@tla.invariant\ndef few() -> bool:\n    return len(names) < 4\n"
+    )
     tests = (
         "import book\ndef test_add():\n    for n in range(9):\n        book.add('ab'[n % 2])\n    assert book.names\n"
     )
@@ -234,3 +237,226 @@ def test_more_failing_places_than_are_shown_are_counted(project):
     _, out = project({"pick.py": code, "test_pick.py": tests}, "pick.py", "--tests", "test_pick.py")
     assert out.count("IndexError: list index out of range at pick.py") == 5
     assert "and 3 more places where calls fail" in out
+
+
+def test_a_search_that_takes_too_long_stops_and_says_so(project):
+    files = {
+        "meter.py": (
+            "class Meter:\n    def __init__(self):\n        self.seen = 0\n\n"
+            "    def tick(self):\n        self.seen += sum(range(400_000)) > 0\n"
+        ),
+        "test_meter.py": "from meter import Meter\ndef test_it():\n    Meter().tick()\n",
+    }
+    soon = "from tla_py import doubts; doubts.SEARCH_SECONDS = 0.2"
+    _, out = project(files, "meter.py", "--tests", "test_meter.py", first=soon)
+    assert "tla-py stopped looking for crashes after 0.2 seconds: there may be more." in out
+
+
+def test_tests_that_run_threads_of_their_own_are_recorded(project):
+    code = (
+        "class Counter:\n    def __init__(self):\n        self.n = 0\n\n    def up(self, by):\n        self.n += by\n"
+    )
+    tests = (
+        "import os, threading\nfrom counter import Counter\n\n"
+        "def test_threads(tmp_path):\n    counter = Counter()\n\n"
+        "    def work(name):\n        for n in range(200):\n            counter.up(1)\n"
+        "            (tmp_path / f'{name}{n}').write_text('x')\n\n"
+        "    threads = [threading.Thread(target=work, args=(name,)) for name in 'abcd']\n"
+        "    for thread in threads:\n        thread.start()\n    for thread in threads:\n        thread.join()\n"
+        "    assert len(os.listdir(tmp_path)) == 800\n\n"
+        "def test_folder(tmp_path):\n    os.chdir(tmp_path)\n"
+    )
+    _, out = project({"counter.py": code, "test_counter.py": tests}, "counter.py", "--tests", "test_counter.py")
+    assert "Ran 2 tests to see what they call the code with." in out
+    assert "failed" not in out.partition("Ran 2")[0] and "(1 failed)" not in out
+
+
+def test_an_answer_is_no_rule_and_what_the_code_prints_is_not_shown(project):
+    code = (
+        "def is_windows() -> bool:\n    print('asked')\n    return False\n\n"
+        "def last(row):\n    print(row)\n    return row[-1]\n"
+    )
+    tests = "from ask import is_windows, last\ndef test_it():\n    assert not is_windows() and last([1]) == 1\n"
+    _, out = project({"ask.py": code, "test_ask.py": tests}, "ask.py", "--tests", "test_ask.py")
+    assert "Invariant" not in out
+    assert "asked" not in out
+    assert "IndexError: list index out of range at ask.py:7" in out
+
+
+def test_a_class_named_like_a_built_in_does_not_hide_it(project):
+    code = (
+        "class Bool:\n    def __init__(self, on):\n        self.on = on\n\n"
+        "    def flip(self):\n        self.on = bool(not self.on)\n"
+    )
+    tests = "from flag import Bool\ndef test_it():\n    Bool(True).flip()\n"
+    _, out = project({"flag.py": code, "test_flag.py": tests}, "flag.py", "--tests", "test_flag.py")
+    assert "not callable" not in out
+    assert "called 1 of Bool" in out
+
+
+def test_a_crash_tla_py_itself_causes_is_not_reported(project):
+    code = (
+        "import datetime\n\nseen = []\n\nclass Day(datetime.datetime):\n    note = 'x'\n\n"
+        "def stamp(name):\n    seen.append(name)\n    day = datetime.datetime(2024, 1, 1)\n"
+        "    if type(day) is not type(KNOWN):\n        return day.note\n    return name[0]\n\n"
+        "KNOWN = datetime.datetime(2024, 1, 1)\n"
+    )
+    tests = "from days import stamp\ndef test_it():\n    assert stamp('ab') == 'a'\n"
+    _, out = project({"days.py": code, "test_days.py": tests}, "days.py", "--tests", "test_days.py")
+    assert "has no attribute 'note'" not in out
+    assert "IndexError: string index out of range" in out
+
+
+def test_a_value_python_refuses_as_it_was_passed_is_no_finding(project):
+    code = (
+        "def whole(text):\n    return int(text)\n\n"
+        "def total(text):\n    return sum(int(part) for part in text.split('+'))\n"
+    )
+    tests = "from add import total, whole\ndef test_it():\n    assert whole('12') == 12 and total('1+2') == 3\n"
+    _, out = project({"add.py": code, "test_add.py": tests}, "add.py", "--tests", "test_add.py")
+    assert "at add.py:2" not in out
+    assert "at add.py:5" in out
+
+
+def test_a_crash_breaks_no_rule_and_is_looked_for_apart(project):
+    code = (
+        "import tla_py as tla\n\ntaken = 0\n\ndef first(row: list[int]) -> int:\n    global taken\n"
+        "    taken = min(taken + 1, 2)\n    return row[0]\n\n"
+        "@tla.invariant\ndef never_negative() -> bool:\n    return taken >= 0\n"
+    )
+    tests = "from row import first\ndef test_it():\n    assert first([1]) == 1\n"
+    ended, out = project({"row.py": code, "test_row.py": tests}, "row.py", "--tests", "test_row.py")
+    assert "No error has been found" in out
+    assert "IndexError: list index out of range" in out.partition("Worth a look")[2]
+    assert ended == 0
+
+
+def test_a_call_that_is_stopped_later_leaves_the_others_of_its_function(project):
+    code = (
+        "import tla_py as tla\n\narmed = False\nused = 0\n\ndef arm():\n    global armed\n    armed = True\n\n"
+        "def use(write: bool):\n    global used\n    if armed and write:\n        open('out', 'w')\n"
+        "    if armed:\n        used = min(used + 1, 3)\n\n"
+        "@tla.invariant\ndef used_little() -> bool:\n    return used < 3\n"
+    )
+    tests = "from tool import arm, use\ndef test_it():\n    use(True)\n    arm()\n    use(False)\n"
+    ended, out = project({"tool.py": code, "test_tool.py": tests}, "tool.py", "--tests", "test_tool.py")
+    assert "Invariant used_little is violated" in out
+    assert ended == 12
+
+
+def test_an_object_that_shares_a_list_with_its_module_still_does(project):
+    code = (
+        "import tla_py as tla\n\nitems = []\n\ndef clear():\n    items.clear()\n\n"
+        "class Basket:\n    def __init__(self):\n        self.items = items\n\n"
+        "    def put(self, what):\n        if len(self.items) < 2:\n            self.items.append(what)\n\n"
+        "    @tla.invariant\n    def holds_the_items(self) -> bool:\n        return self.items is items\n"
+    )
+    tests = "from shop import Basket\ndef test_it():\n    Basket().put('a')\n"
+    ended, out = project({"shop.py": code, "test_shop.py": tests}, "shop.py", "--tests", "test_shop.py")
+    assert "holds_the_items is violated" not in out
+    assert ended == 0
+
+
+def test_a_copy_that_never_ends_in_a_thread_of_a_test_does_not_hang_it(project):
+    code = (
+        "class Endless:\n    def __deepcopy__(self, memo):\n        while True:\n            pass\n\n"
+        "def size(thing, count):\n    return [1, 2][count]\n"
+    )
+    tests = (
+        "import threading\nfrom sizes import Endless, size\ndef test_it():\n"
+        "    thread = threading.Thread(target=size, args=(Endless(), 0))\n    thread.start()\n    thread.join()\n"
+        "    assert size('a', 1) == 2\n"
+    )
+    _, out = project({"sizes.py": code, "test_sizes.py": tests}, "sizes.py", "--tests", "test_sizes.py")
+    assert "Ran 1 tests to see" in out
+
+
+def test_a_file_a_test_is_the_first_to_import_is_put_back_too(project):
+    files = {
+        "settings.py": "names = []\n",
+        "tool.py": (
+            "def add(name):\n    import settings\n    settings.names.append(name)\n\n"
+            "class Tool:\n    def __init__(self):\n        self.on = True\n\n"
+            "    def many(self):\n        import settings\n        return [0, 1][len(settings.names)]\n"
+        ),
+        "test_tool.py": (
+            "from tool import Tool, add\ndef test_it():\n    assert Tool().many() == 0\n"
+            "    for name in 'abc':\n        add(name)\n"
+        ),
+    }
+    _, out = project(files, "tool.py", "--tests", "test_tool.py", "--class", "Tool")
+    assert "called 1 of Tool" in out
+    assert "IndexError" not in out
+
+
+def test_tests_that_can_not_be_loaded_are_counted(project):
+    files = {"shelf.py": SHELF, "test_shelf.py": SHELF_TESTS, "test_other.py": "import missing_library\n"}
+    _, out = project(files, "shelf.py", "--tests", "test_shelf.py", "--tests", "test_other.py")
+    assert "Ran 2 tests (1 files of tests couldn't be loaded) to see" in out
+
+
+def test_an_error_in_a_callback_of_a_test_is_no_finding(project):
+    code = (
+        "class Rows:\n    def __init__(self, rows):\n        self.rows = rows\n\n"
+        "    def best(self, key):\n        return max(self.rows, key=key)\n\n"
+        "    def last(self):\n        return self.rows[-1]\n"
+    )
+    tests = (
+        "from rows import Rows\nclass Row:\n    size = 1\n\n"
+        "def test_objects():\n    assert Rows([Row()]).best(lambda row: row.size)\n"
+        "def test_numbers():\n    assert Rows([1, 2]).best(abs) == 2 == Rows([1, 2]).last()\n"
+        "def test_empty():\n    assert Rows([]).rows == []\n    Rows([]).best(len) if Rows([1]).last() == 0 else None\n"
+    )
+    _, out = project({"rows.py": code, "test_rows.py": tests}, "rows.py", "--tests", "test_rows.py")
+    assert "has no attribute 'size'" not in out
+
+
+def test_the_emptiest_object_the_tests_made_is_always_tried(project):
+    code = (
+        "class Rows:\n    def __init__(self, rows):\n        self.rows = rows\n\n    def size(self):\n"
+        "        return len(self.rows)\n\n    def first(self):\n        return self.rows[0]\n"
+    )
+    many = "".join(
+        f"def test_{n}():\n    assert Rows(list(range({n}, 0, -1))).size() == {n}\n" for n in range(90, 0, -1)
+    )
+    tests = f"from rows import Rows\n{many}def test_none():\n    assert Rows([]).size() == 0\n"
+    _, out = project({"rows.py": code, "test_rows.py": tests}, "rows.py", "--tests", "test_rows.py")
+    assert "IndexError: list index out of range" in out
+    assert "after Rows.first()" in out
+
+
+def test_every_argument_is_tried_empty(project):
+    code = (
+        "class Sheet:\n    def __init__(self, rows):\n        self.rows = rows\n\n    @classmethod\n"
+        "    def read(cls, text=None, path=None):\n        return cls((text or path.read_text()).split(','))\n"
+    )
+    tests = "from sheet import Sheet\ndef test_it():\n    assert Sheet.read('a,b').rows == ['a', 'b']\n"
+    ended, out = project({"sheet.py": code, "test_sheet.py": tests}, "sheet.py", "--tests", "test_sheet.py")
+    assert "AttributeError: 'NoneType' object has no attribute 'read_text'" in out
+    assert "after Sheet.read('', None)" in out
+    assert ended == 3
+
+
+def test_a_file_of_functions_and_classes_without_a_rule_has_no_verdict(project):
+    code = "def one():\n    return 1\n\nclass Two:\n    def two(self):\n        return 2\n"
+    tests = "from few import Two, one\ndef test_it():\n    assert one() + Two().two() == 3\n"
+    assert project({"few.py": code, "test_few.py": tests}, "few.py", "--tests", "test_few.py")[0] == 3
+
+
+def test_a_long_argument_is_shown_short(project):
+    tests = "from last import last\ndef test_it():\n    assert last(['word'] * 900, 3) == 'word'\n"
+    code = "def last(words, at):\n    return words[-at]\n"
+    _, out = project({"last.py": code, "test_last.py": tests}, "last.py", "--tests", "test_last.py")
+    assert "IndexError" in out
+    assert max(map(len, out.splitlines())) < 500
+
+
+def test_a_library_refusing_what_the_code_gives_it_is_a_finding(project):
+    code = (
+        "from pathlib import Path\n\ndef read(text: str | None = None, path: str | None = None):\n"
+        "    return text.split() if text else Path(path).read_text().split()\n"
+    )
+    tests = "from words import read\ndef test_it():\n    assert read('a b') == ['a', 'b']\n"
+    _, out = project({"words.py": code, "test_words.py": tests}, "words.py", "--tests", "test_words.py")
+    assert "TypeError: argument should be a str or an os.PathLike" in out
+    assert "after read('', None)" in out

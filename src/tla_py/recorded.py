@@ -51,8 +51,14 @@ class Recorded:
 
     modules: dict[Path, types.ModuleType] = field(default_factory=dict)
     objects: dict[type, list[object]] = field(default_factory=dict)
+    # What each file held in names of its own, the very objects: a recorded object that holds one holds it still.
+    held: dict[types.ModuleType, dict[str, object]] = field(default_factory=dict)
     ran: int = 0
     failed: int = 0
+    # Files of tests that couldn't be loaded.
+    unloaded: int = 0
+    # The files the tests are in: an error raised in one is the test's own, of a callback it passed say.
+    test_files: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -61,6 +67,8 @@ class _Watched:
 
     function: types.FunctionType
     is_method: bool
+    # A constructor: what it leaves is wanted, not what it was given.
+    is_making: bool = False
     calls: list[dict[str, object]] = field(default_factory=list)
     keys: set[object] = field(default_factory=set)
     copies: int = 0
@@ -96,14 +104,17 @@ class _Recorder:
         # The arguments of each call that has not ended, by its frame.
         self.open: dict[int, dict[str, object]] = {}
         self.object_keys: dict[type, set[object]] = {}
+        # Each kept object's size, by its id.
+        self.sizes: dict[int, int] = {}
         self.test = ""
         # Copying runs the code of the values' classes, which may be watched too.
-        self.copying = threading.local()
+        self.is_copying = False
 
     def run(self, tests: Sequence[str]) -> None:
         pytest = importlib.import_module("pytest")
         for module in self.found.modules.values():
             self._watch(module)
+            self.found.held[module] = {name: held for name, held in vars(module).items() if Snapshot([held]).nodes}
         options = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
         # The files under check are imported already; a project that is a pytest plugin itself is warned of that.
         options += ["-W", "ignore::pytest.PytestAssertRewriteWarning"]
@@ -120,10 +131,18 @@ class _Recorder:
             last = "\n".join(f"  {line}" for line in said.getvalue().splitlines()[-SHOWN_LINES:])
             raise TestsError(f"no test ran. pytest said:\n{last}")
         for item in self.watched.values():
-            evidence_of(item.function).seen[:] = item.calls
+            if not item.is_making:
+                evidence_of(item.function).seen[:] = item.calls
+        for made in self.found.objects.values():
+            # From the emptiest to the fullest: a few taken evenly then hold both, where most bugs are.
+            made.sort(key=lambda one: self.sizes[id(one)])
 
     def pytest_runtest_setup(self, item: object) -> None:
-        self.test = getattr(item, "nodeid", "")
+        self.test = item.nodeid  # type: ignore[attr-defined]
+        self.found.test_files.add(str(item.path))  # type: ignore[attr-defined]
+
+    def pytest_collectreport(self, report: object) -> None:
+        self.found.unloaded += report.failed  # type: ignore[attr-defined]
 
     def pytest_runtest_logreport(self, report: object) -> None:
         self.found.ran += report.when == "call"  # type: ignore[attr-defined]
@@ -138,14 +157,15 @@ class _Recorder:
                     self._add(resolve(name, value, module).definition, is_method=False)
         for cls in own_classes(module):
             self.classes.add(cls)
+            self._add(inspect.getattr_static(cls, "__init__", None), is_method=True, is_making=True)
             for name, method in methods_of(cls):
                 # A static method gets no object, and a class method gets the class.
                 is_method = not isinstance(inspect.getattr_static(cls, name), staticmethod | classmethod)
                 self._add(inspect.unwrap(method), is_method=is_method)  # type: ignore[arg-type]
 
-    def _add(self, function: object, *, is_method: bool) -> None:
+    def _add(self, function: object, *, is_method: bool, is_making: bool = False) -> None:
         if isinstance(function, types.FunctionType):
-            self.watched[id(function.__code__)] = _Watched(function, is_method)
+            self.watched[id(function.__code__)] = _Watched(function, is_method, is_making)
 
     @contextlib.contextmanager
     def _listening(self) -> Iterator[None]:
@@ -170,7 +190,8 @@ class _Recorder:
 
     def _starts(self, code: types.CodeType, _offset: int) -> None:
         item = self.watched.get(id(code))
-        if item is None or getattr(self.copying, "is_on", False):
+        if item is None or self.is_copying or threading.current_thread() is not threading.main_thread():
+            # Only the main thread's copies can be stopped when they take too long.
             return
         if item.copies >= COPIED or item.seconds >= COPY_SECONDS:
             sys.monitoring.set_local_events(TOOL, code, 0)
@@ -179,6 +200,9 @@ class _Recorder:
             return
         item.in_test[self.test] += 1
         frame = sys._getframe(1)
+        if item.is_making:
+            self.open[id(frame)] = {}
+            return
         names = code.co_varnames[: _parameter_count(code)]
         held = {name: frame.f_locals[name] for name in names if name in frame.f_locals}
         receiver = held.pop(names[0], None) if item.is_method and names else None
@@ -190,8 +214,14 @@ class _Recorder:
 
     def _returns(self, code: types.CodeType, _offset: int, _result: object) -> None:
         item = self.watched.get(id(code))
-        arguments = self.open.pop(id(sys._getframe(1)), None)
+        frame = sys._getframe(1)
+        arguments = self.open.pop(id(frame), None)
         if item is None or arguments is None:
+            return
+        if item.is_making:
+            made = frame.f_locals.get(code.co_varnames[0])
+            if type(made) in self.classes and not _is_inside_a_call_on(made, frame.f_back):
+                self._keep_object(item, made)
             return
         if self._is_new(item, tuple(arguments.values()), item.keys) is not False:
             item.calls.append(arguments)
@@ -207,8 +237,10 @@ class _Recorder:
         item.copies += 1
         with self._timed(item):
             try:
-                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
-                    return copy.deepcopy(value)
+                # As if copied already: the copy then holds these very objects.
+                shared = {id(it): it for held in self.found.held.values() for it in held.values() if it is not value}
+                with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
+                    return copy.deepcopy(value, shared)
             except (*CALL_ERRORS, RefusedCallError):
                 return None
 
@@ -216,25 +248,26 @@ class _Recorder:
         """Whether no value like this one was kept yet; None when it can't be compared."""
         with self._timed(item):
             try:
-                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
+                with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
                     key = fingerprint(value)
             except (*CALL_ERRORS, RefusedCallError):
                 return None
         if key in keys:
             return False
         keys.add(key)
+        self.sizes[id(value)] = len(repr(key))
         return True
 
     @contextlib.contextmanager
     def _timed(self, item: _Watched) -> Iterator[None]:
         """Count the time against the function's, and watch none of the calls made meanwhile."""
-        started = time.perf_counter()
-        self.copying.is_on = True
+        started = time.process_time()
+        self.is_copying = True
         try:
             yield
         finally:
-            self.copying.is_on = False
-            item.seconds += time.perf_counter() - started
+            self.is_copying = False
+            item.seconds += time.process_time() - started
 
     def _keep_object(self, item: _Watched, receiver: object) -> None:
         made = self._copied(item, receiver)
@@ -283,8 +316,11 @@ def _left_as_they_were(modules: list[types.ModuleType]) -> Iterator[None]:
     classes = {cls: dict(vars(cls)) for cls in bases}
     contents = Snapshot(value for held in (*names, *classes.values()) for value in held.values())
     outside = [Outside.of(module) for module in modules]
+    # The project's files that a test is the first to import, too.
+    imported = Outside()
     try:
-        yield
+        with imported.watching():
+            yield
     finally:
         try:
             contents.restore()
@@ -293,7 +329,7 @@ def _left_as_they_were(modules: list[types.ModuleType]) -> Iterator[None]:
                 vars(module).update(held)
             for cls, held in classes.items():
                 put_back(cls, held)
-            for item in outside:
+            for item in (*outside, imported):
                 item.restore()
         except Exception as error:
             raise TestsError(f"what the tests changed can't be put back: {type(error).__name__}: {error}") from error

@@ -5,12 +5,14 @@ such operations to an audit hook before they happen, so the guard refuses them t
 """
 
 import contextlib
+import io
 import os
 import signal
 import sys
 import threading
 import time
 import types
+import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
@@ -69,12 +71,21 @@ class Guard:
         return found
 
 
+class _InThread(threading.local):
+    """A guard for one thread: a project's tests run threads of their own while tla-py guards the copies it makes."""
+
+    guard: Guard | None = None
+
+
+_in_thread = _InThread()
+# The guard of the whole process: a call under check may hand its work to a thread that ran before.
 _active: Guard | None = None
 _is_installed = False
 
 
 def _audit(event: str, arguments: tuple[object, ...]) -> None:
-    if _active is None:
+    guard = _in_thread.guard or _active
+    if guard is None:
         return
     reason = _REASONS.get(event)
     if event == "open":
@@ -86,7 +97,7 @@ def _audit(event: str, arguments: tuple[object, ...]) -> None:
     elif event == "sqlite3.connect":
         reason = None if arguments[0] == ":memory:" else "it opens a database file"
     if reason is not None:
-        _active.refuse(reason)
+        guard.refuse(reason)
 
 
 def _is_write(arguments: tuple[object, ...]) -> bool:
@@ -116,7 +127,7 @@ def _reopen(copies: Mapping[int, int]) -> None:
 
 
 @contextlib.contextmanager
-def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
+def guarded(names: Mapping[types.CodeType, str], *, only_this_thread: bool = False) -> Iterator[Guard]:
     """Refuse outside effects while the block runs; an audit hook can't be removed, so it is only switched off.
 
     Python announces opening a file, not each write: a file opened before the block can still be written to.
@@ -127,20 +138,45 @@ def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
         _is_installed = True
     # Importing a module inside a call would write its bytecode file.
     writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    previous, _active = _active, Guard(names)
+    previous, guard = _in_thread.guard if only_this_thread else _active, Guard(names)
+    if only_this_thread:
+        _in_thread.guard = guard
+    else:
+        _active = guard
     streams = _standard_streams() if previous is None else {}
     try:
-        yield _active
+        yield guard
     finally:
-        _active = previous
+        if only_this_thread:
+            _in_thread.guard = previous
+        else:
+            _active = previous
         _reopen(streams)
         sys.dont_write_bytecode = writes_bytecode
 
 
 @contextlib.contextmanager
+def tentative() -> Iterator[None]:
+    """Forget a refusal in the block, which runs a call ahead of its turn: it is refused again when it is due."""
+    guard = _active
+    if guard is None:
+        yield
+        return
+    before = (guard.method, guard.reason, guard.last)
+    try:
+        yield
+        if guard.reason and not before[1]:
+            # The code under check swallowed the refusal.
+            raise RefusedCallError(guard.reason)
+    except BaseException:
+        guard.method, guard.reason, guard.last = before
+        raise
+
+
+@contextlib.contextmanager
 def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
     """Refuse a call that hasn't returned in time; elsewhere than a Unix main thread nothing can interrupt it."""
-    guard = _active
+    guard = _in_thread.guard or _active
     if guard is not None and name:
         guard.last = name
     can_interrupt = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
@@ -164,3 +200,12 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
         if left:
             # The timer this one interrupted goes on, due at once if its time has passed.
             signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - started), 1e-6), interval)
+
+
+@contextlib.contextmanager
+def silent() -> Iterator[None]:
+    """Drop what the code under check prints or warns of: it would land in the middle of the report."""
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        yield

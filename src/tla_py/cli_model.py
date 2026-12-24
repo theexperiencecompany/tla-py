@@ -2,6 +2,7 @@
 
 import argparse
 import builtins
+import contextlib
 import importlib
 import shlex
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.classes import (
+    ClassResult,
     UncheckableClassError,
     check_class,
     class_models,
@@ -20,12 +22,12 @@ from tla_py.classes import (
 )
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
-from tla_py.display import show
-from tla_py.doubts import SEARCH_SECONDS, doubts_of, without_guesses, without_refused
+from tla_py.display import shortened, show
+from tla_py.doubts import SEARCH_SECONDS, check_rules, doubts_of, without_guesses
 from tla_py.evidence import Guess
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
-from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, ModelError, load_model
@@ -103,7 +105,8 @@ def _check_model(
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
     try:
-        model = load_model(path, recorded)
+        with contextlib.nullcontext() if recorded is None else silent():
+            model = load_model(path, recorded)
     except ModelError:
         raise
     except CALL_ERRORS as error:
@@ -119,7 +122,10 @@ def _check_model(
     if has_functions:
         with tracking_only_here(model.module, model.untouched):
             codes.append(_check_functions(model, options, tlc_options, tlc_settings))
-    codes.append(_check_classes(model, options, tlc_options, is_all=not has_functions))
+    codes.append(_check_classes(model, options, tlc_options, is_all=not has_functions or recorded is not None))
+    if recorded is not None and 0 in codes:
+        # Functions without a rule say nothing against the classes whose rules held, nor the other way round.
+        codes = [code for code in codes if code != EXIT_UNTRANSLATABLE]
     return next((code for code in codes if code), 0)
 
 
@@ -135,7 +141,8 @@ def _check_classes(
     if options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
         print("tla-py checks classes by running the Python directly; options about TLA+ and TLC work only on functions")
         return EXIT_UNTRANSLATABLE if is_all else 0
-    found = class_models(model, options.only_class)
+    with contextlib.nullcontext() if model.recorded is None else silent():
+        found = class_models(model, options.only_class)
     models, unchecked = found.models, list(found.unchecked)
     if options.only_class and not models and not unchecked:
         print(f"tla-py: {model.path.name} defines no public class {options.only_class} with public methods")
@@ -174,7 +181,10 @@ def _check_class(model: Model, options: argparse.Namespace) -> int | None:
     if certain is not None and (certain.actions or certain.properties):
         _say_notes(certain)
         started = time.monotonic()
-        checked = check_class(certain, run, UNCHECKABLE)
+        if model.recorded is None:
+            checked = check_class(certain, run, UNCHECKABLE)
+        else:
+            checked = ClassResult(*check_rules(certain, lambda whole: check_class(whole, run, UNCHECKABLE).result))
         for method, reason in checked.left_out:
             print(f"tla-py calls no {method}: {reason}")
         rules = len(model.properties)
@@ -236,8 +246,10 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     try:
         doubts = doubts_of(model, run)
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
-        print(f"tla-py calls {what}, but can't follow them: {error}")
+        print(f"tla-py calls {what}, but can't follow them: {shortened(str(error))}")
         return
+    if doubts.unconfirmed:
+        print(f"tla-py left out {doubts.unconfirmed} crashes that plain calls, outside its search, don't repeat.")
     if not doubts.is_complete:
         print(f"tla-py stopped looking for crashes after {SEARCH_SECONDS:g} seconds: there may be more.")
     if not doubts.found:
@@ -248,8 +260,8 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     print(f"Worth a look: tla-py also called {what}. These don't fail the check, as {reason}.")
     for doubt in doubts.found:
         steps = [step.label for step in doubt.result.trace if step.label != INITIAL_LABEL]
-        print(f"  {doubt.result.message}")
-        print(f"    after {', then '.join(steps)}")
+        print(f"  {shortened(doubt.result.message)}")
+        print(f"    after {', then '.join(map(shortened, steps))}")
         for reason in doubt.goes_by:
             if not reason.is_from_tests:
                 print(f"    if {reason}")
@@ -368,7 +380,7 @@ def _check_certain(
         if model.recorded is None:
             result = _check_directly(model, {**settings, **real_code})
         else:
-            checked, result, left_out = without_refused(
+            checked, result, left_out = check_rules(
                 model, lambda rest: _check_directly(rest, {**settings, **real_code})
             )
             for name, reason in left_out:

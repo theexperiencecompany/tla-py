@@ -438,3 +438,13 @@ def test_a_trace_writes_a_shared_object_out_once():
     assert show(node).count("left=") == 41
     pair = Node(None)
     assert show([pair, pair]).endswith("Node(left=None, right=None), " + type(pair).__qualname__ + "(...)]")
+
+
+def test_a_change_a_later_call_undoes_is_still_seen(project):
+    model = (
+        "from typing import Literal\n\nimport settings\n\n"
+        "def set_x(value: Literal[1, 0]) -> None:\n    settings.x = value\n\n"
+        "def is_off() -> bool:\n    return settings.x == 0\n"
+    )
+    result, tracked = checked(project(settings="x = 0\n", model=model))
+    assert (result.outcome, tracked) == (Outcome.INVARIANT, ("settings.x",))

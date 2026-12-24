@@ -4,10 +4,12 @@ import copy
 import sys
 import threading
 import types
+from pathlib import Path
 
 import pytest
 
 from tla_py.fingerprint import fingerprint
+from tla_py.model import load_model
 
 
 @pytest.mark.parametrize("make", [threading.Lock, threading.RLock])
@@ -39,3 +41,12 @@ def test_a_read_only_view_is_what_it_shows():
     assert fingerprint(copied) == fingerprint(view)
     shown["a"].append(2)
     assert fingerprint(copied) != fingerprint(view)
+
+
+def test_a_file_s_own_metric_or_logger_is_no_state(tmp_path: Path):
+    (tmp_path / "shop.py").write_text(
+        "import logging\nimport threading\n\nlog = logging.getLogger('shop')\nsold = 0\n\n"
+        "class Metric:\n    def __init__(self):\n        self.lock, self.total = threading.Lock(), 0\n\n"
+        "metric = Metric()\n\ndef sell() -> None:\n    global sold\n    sold = 1\n    log.info('sold')\n"
+    )
+    assert load_model(tmp_path / "shop.py").state_names == ("sold",)

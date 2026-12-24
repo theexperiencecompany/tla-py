@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tla_py.fingerprint import fingerprint, fingerprint_each, is_instance
+from tla_py.fingerprint import fingerprint_each, is_instance, top_level_key
 from tla_py.realcode import ENVIRONMENT_ATTRIBUTE, Environment, environment_of
 from tla_py.snapshot import Snapshot
 
@@ -292,7 +292,7 @@ def _key(value: object) -> object | None:
         return ("unbound",)
     try:
         copy.deepcopy(value)
-        return fingerprint(value)
+        return top_level_key(value)
     except Exception:  # noqa: BLE001 - copying runs the value's own code
         return None
 

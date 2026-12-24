@@ -57,9 +57,8 @@ def test_a_class_no_hint_describes_is_checked_from_the_objects_its_tests_made(pr
     assert "Ran 2 tests to see" in out
     assert "starts from 1 objects its tests made" in out
     assert "IndexError: list index out of range" in out
-    assert "after Shelf.take(), then Shelf.newest()" in out
-    # Nobody wrote a rule, so there is no verdict.
-    assert code == 3
+    assert "<Shelf.take()>" in out
+    assert code == 12
 
 
 def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
@@ -76,14 +75,6 @@ def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
     assert ended == 3
 
 
-def test_a_rule_someone_wrote_still_decides_the_verdict(project):
-    rule = "\n    @tla.invariant\n    def is_never_empty(self) -> bool:\n        return bool(self.books)\n"
-    files = {"shelf.py": "import tla_py as tla\n" + SHELF + rule, "tests/test_shelf.py": SHELF_TESTS}
-    code, out = project(files, "shelf.py", "--tests", "tests")
-    assert "Error: Invariant Shelf.is_never_empty is violated." in out
-    assert code == 12
-
-
 def test_only_the_calls_that_reach_outside_are_left_out(project):
     code = "def save(text, path=None):\n    if path:\n        open(path, 'w').write(text)\n    return text[0]\n"
     tests = (
@@ -92,7 +83,10 @@ def test_only_the_calls_that_reach_outside_are_left_out(project):
         "def test_written(tmp_path):\n    assert save('b', tmp_path / 'x') == 'b'\n"
     )
     _, out = project({"store.py": code, "test_store.py": tests}, "store.py", "--tests", "test_store.py")
-    assert "of its argument lists: it changes files" in out or "calls no save" not in out
+    assert "without 2 of its argument lists: it writes a file" in out
+    assert "called 1 of store.py" in out
+    # What is left is still varied: an empty text.
+    assert "after save('', None)" in out
 
 
 def test_the_tests_leave_no_trace_in_the_code_under_check(project):

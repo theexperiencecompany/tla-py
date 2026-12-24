@@ -132,6 +132,20 @@ def _slots(cls: type) -> tuple[str, ...]:
     return (slots,) if isinstance(slots, str) else tuple(slots)
 
 
+def top_level_key(value: object) -> object:
+    """The key of a value a file holds in a name of its own.
+
+    One with a lock, a module or a logger in it is there to serve the program, as a metric or a client is, and
+    counting each change to it as a new state would leave no search an end.
+    """
+
+    def refuse(part: object) -> None:
+        if isinstance(part, (*LOCKS, types.ModuleType, types.MappingProxyType, logging.Logger)):
+            raise UnsupportedValueError(f"it holds a {type(part).__name__}, so it is no state of the model")
+
+    return fingerprint(value, refuse)
+
+
 class _Walk:
     def __init__(self, hook: Hook | None) -> None:
         self.hook = hook

@@ -234,19 +234,19 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     else:
         what = f"{len(model.actions)} of {model.checked_class or model.path.name} with what the tests pass, varied"
     try:
-        doubts, is_all = doubts_of(model, run)
+        doubts = doubts_of(model, run)
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
         print(f"tla-py calls {what}, but can't follow them: {error}")
         return
-    if not is_all:
+    if not doubts.is_complete:
         print(f"tla-py stopped looking for crashes after {SEARCH_SECONDS:g} seconds: there may be more.")
-    if not doubts:
+    if not doubts.found:
         advice = "Type hints make them part of the verdict." if model.recorded is None else "A rule makes it a verdict."
         print(f"tla-py also called {what}: nothing to report. {advice}")
         return
     reason = "a guess may be wrong" if model.recorded is None else "no rule or test says they may not happen"
     print(f"Worth a look: tla-py also called {what}. These don't fail the check, as {reason}.")
-    for doubt in doubts:
+    for doubt in doubts.found:
         steps = [step.label for step in doubt.result.trace if step.label != INITIAL_LABEL]
         print(f"  {doubt.result.message}")
         print(f"    after {', then '.join(steps)}")
@@ -255,6 +255,8 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
                 print(f"    if {reason}")
         if doubt.result.replay:
             print(f"    {_replay_command(model, doubt.result, _replay_options(options))}")
+    if doubts.others:
+        print(f"  and {doubts.others} more places where calls fail")
 
 
 def _check_functions(

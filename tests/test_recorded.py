@@ -224,3 +224,13 @@ def test_an_error_a_library_made_to_be_raised_is_no_finding(project):
     _, out = project({"read.py": code, "test_read.py": tests}, "read.py", "--tests", "test_read.py")
     assert "JSONDecodeError" not in out
     assert "IndexError: list index out of range at read.py:4" in out
+
+
+def test_more_failing_places_than_are_shown_are_counted(project):
+    lines = "".join(f"    if at == {n}:\n        return row[{n}]\n" for n in range(8))
+    code = f"def pick(row, at):\n{lines}    return None\n"
+    calls = [f"def test_{n}():\n    assert pick([0, 1, 2, 3, 4, 5, 6, 7], {n}) == {n}\n" for n in range(8)]
+    tests = f"from pick import pick\n{''.join(calls)}"
+    _, out = project({"pick.py": code, "test_pick.py": tests}, "pick.py", "--tests", "test_pick.py")
+    assert out.count("IndexError: list index out of range at pick.py") == 5
+    assert "and 3 more places where calls fail" in out

@@ -19,9 +19,9 @@ from tla_py.raising import NotAStepError, is_raised_by_statement, place_of
 from tla_py.trials import GuessRefusedError, values_at_fault
 from tla_py.verdict import Outcome, Result
 
-# How many different calls are reported; each one found is set aside and the search goes on without it.
+# How many findings are shown for one file or class.
 MAX_DOUBTS = 5
-# How many calls are looked into, wrong guesses included.
+# How often a search starts again without an action: one that would reach outside, or one a finding ended with.
 MAX_RUNS = 25
 # What Python's own containers call the methods that refuse what isn't there.
 CONTAINER_METHODS = frozenset({"pop", "popitem", "popleft", "remove", "index", "update"})
@@ -39,6 +39,15 @@ class Doubt:
     goes_by: tuple[Guess, ...]
 
 
+@dataclass(frozen=True)
+class Doubts:
+    """What a search found, how many more places it saw calls fail at, and whether it ran to its end."""
+
+    found: tuple[Doubt, ...]
+    others: int
+    is_complete: bool
+
+
 def without_guesses(model: Model) -> Model | None:
     """The part of a model that rests on no guess; None when there is none.
 
@@ -54,27 +63,28 @@ def without_guesses(model: Model) -> Model | None:
     return replace(model, actions=actions, notes=notes)
 
 
-def doubts_of(model: Model, run: Callable[[Model], Result]) -> tuple[list[Doubt], bool]:
-    """What the whole model leads to, its guesses included, one finding for each place that fails; and whether all of it
-    was searched.
+def doubts_of(model: Model, run: Callable[[Model], Result]) -> Doubts:
+    """What the whole model leads to, its guesses included: one finding for each place that fails.
 
     One search notes every place, then one for each place finds the shortest way there.
     """
     search = _Search(seconds=math.inf if model.recorded is None else SEARCH_SECONDS)
     model = replace(model, actions=tuple(_watched(search, model, action) for action in model.actions))
     found, model = _noted(search, model, run)
-    for kind in list(search.places)[: MAX_DOUBTS - len(found)]:
+    shown = list(search.places)[: MAX_DOUBTS - len(found)]
+    is_complete = not search.is_cut_short
+    for kind in shown:
         search.start(wanted=kind)
         result, *_ = _run_guarded(model, run)
         if result is not None and result.error is not None and _kind(result.error) == kind:
             blamed = _last_doubtful(model, result)
             if blamed is not None:
                 found.append(Doubt(result, blamed, _guesses(model, blamed)))
-    return found, not search.is_cut_short
+    return Doubts(tuple(found), len(search.places) - len(shown), is_complete)
 
 
 def _noted(search: "_Search", model: Model, run: Callable[[Model], Result]) -> tuple[list[Doubt], Model]:
-    """Search once, noting where calls fail; return what else ended it, a broken rule say, and the model without that."""
+    """Note where calls fail; return what else ended the search, a broken rule say, and the model without that."""
     found: list[Doubt] = []
     for _ in range(MAX_RUNS):
         if not model.actions or len(found) == MAX_DOUBTS:

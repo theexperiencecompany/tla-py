@@ -1,5 +1,6 @@
 """Run the official TLC model checker on a translated model and read its verdict."""
 
+import contextlib
 import dataclasses
 import datetime
 import itertools
@@ -68,20 +69,23 @@ def run_tlc(
     """Write the spec next to the runtime modules it extends, run TLC (or, with checker "manyan", Manyan) on it
     and parse the result.
 
-    A search TLC already ran on the same files with the same options is read from tlc_cache instead.
+    A search TLC already ran on the same files with the same options is read from tlc_cache instead. The files stay
+    only in a workdir that was asked for.
     """
-    directory = workdir or Path(tempfile.mkdtemp(prefix="tla-py-"))
-    directory.mkdir(parents=True, exist_ok=True)
     files = {f"{name}.tla": text for name, text in spec.modules.items()}
     files[f"{spec.name}.tla"] = spec.module
     files[f"{spec.name}.cfg"] = spec.config
-    for name, text in files.items():
-        (directory / name).write_text(text, encoding="utf-8")
     if spec.has_liveness:
         # Temporal properties are checked once, on the whole state graph, as the Python search checks them.
         settings = dataclasses.replace(settings, arguments=(*settings.arguments, "-lncheck", "final"))
     run = _run_manyan if checker == "manyan" else _run_java
-    output, dumped, phases, fresh_key = run(files, directory, settings)
+    asked = None if workdir is None else contextlib.nullcontext(str(workdir))
+    with asked or tempfile.TemporaryDirectory(prefix="tla-py-", ignore_cleanup_errors=True) as folder:
+        directory = Path(folder)
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (directory / name).write_text(text, encoding="utf-8")
+        output, dumped, phases, fresh_key = run(files, directory, settings)
     result = _parse(
         model,
         output,

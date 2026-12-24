@@ -48,7 +48,8 @@ def test_the_other_functions_are_still_checked(tmp_path: Path):
 def test_tlc_checks_a_file_with_an_unset_name_it_can_not_list(tmp_path: Path):
     path = tmp_path / "unset.py"
     path.write_text(
-        "from io import IOBase\n\nstream: IOBase\non = False\n\ndef flip() -> None:\n    global on\n    on = not on\n"
+        "from socket import socket\n\nstream: socket\non = False\n\n"
+        "def flip() -> None:\n    global on\n    on = not on\n"
     )
     model = load_model(path)
     assert model.state_names == ("on",)
@@ -62,7 +63,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from decimal import Decimal
+    from socket import socket
 
 @dataclass
 class Base:
@@ -70,7 +71,7 @@ class Base:
 
 @dataclass
 class Order(Base):
-    price: Decimal | None = None
+    price: socket | None = None
 
 seen = 0
 
@@ -127,9 +128,10 @@ def test_listing_values_does_not_change_the_first_state(tmp_path: Path):
 
 UNTRACKED = """
 import threading
-from io import BytesIO, IOBase
+from io import BytesIO
+from socket import socket
 
-stream: IOBase
+stream: socket
 lock = threading.Lock()
 on = False
 

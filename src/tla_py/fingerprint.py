@@ -12,6 +12,7 @@ import datetime
 import decimal
 import enum
 import functools
+import io
 import pathlib
 import re
 import types
@@ -147,6 +148,12 @@ class _Walk:
             return ("Pattern", value.pattern, value.flags)
         if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
             return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
+        if isinstance(value, io.BytesIO | io.StringIO):
+            # Its text and position are no attributes, so two streams would otherwise look the same.
+            if id(value) in self.numbers:
+                return ("ref", self.numbers[id(value)])
+            held = ("closed",) if value.closed else (value.getvalue(), value.tell())
+            return (type(value).__name__, self._number(value), held)
         if isinstance(value, types.MethodType):
             return ("method", value.__func__.__qualname__, self.key(value.__self__))
         if isinstance(value, functools.partial):

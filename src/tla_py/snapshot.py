@@ -1,11 +1,10 @@
 """Put a graph of objects back as it was, in place, so every name and object that shares one still does."""
 
-import enum
-import types
+import io
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 
-from tla_py.fingerprint import instance_slots
+from tla_py.fingerprint import NOT_INSTANCES, instance_slots
 
 
 class Snapshot:
@@ -21,7 +20,7 @@ class Snapshot:
         pending = list(roots)
         while pending:
             value = pending.pop()
-            if id(value) in self.nodes or isinstance(value, type | types.ModuleType | enum.Enum) or callable(value):
+            if id(value) in self.nodes or isinstance(value, NOT_INSTANCES):
                 continue
             children, refills = _contents(value)
             if children or refills:
@@ -57,6 +56,9 @@ def _contents(value: object) -> tuple[list[object], list[Callable[[], None]]]:
         refills.append(lambda: _refill(deque, value, entries))
     elif isinstance(value, tuple | frozenset):
         children += value
+    elif isinstance(value, io.BytesIO | io.StringIO) and not value.closed:
+        text, place = value.getvalue(), value.tell()
+        refills.append(lambda: _refill_stream(value, text, place))
     # The attributes themselves, past any __setattr__ of the class: a frozen or validating one must go back too.
     attributes = getattr(value, "__dict__", None)
     if isinstance(attributes, dict):
@@ -84,6 +86,15 @@ def _refill_dict(value: dict[object, object], pairs: list[tuple[object, object]]
     base.clear(value)  # type: ignore[arg-type]
     for key, item in pairs:
         base.__setitem__(value, key, item)  # type: ignore[index]
+
+
+def _refill_stream(value: io.BytesIO | io.StringIO, text: bytes | str, place: int) -> None:
+    # One closed since can't be opened again; its key says it changed.
+    if not value.closed:
+        value.seek(0)
+        value.truncate()
+        value.write(text)  # type: ignore[arg-type]
+        value.seek(place)
 
 
 def _refill_slots(value: object, slots: list[str], filled: dict[str, object]) -> None:

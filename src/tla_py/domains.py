@@ -593,7 +593,7 @@ def _stream(hint: object) -> list[object] | None:
         return list(raw)
     if not getattr(origin, "_is_protocol", False):
         return None
-    wanted = [name for name in getattr(origin, "__protocol_attrs__", ()) or _own_methods(origin)]
+    wanted = list(getattr(origin, "__protocol_attrs__", ()) or _own_methods(origin))
     if not wanted or not all(hasattr(io.BytesIO, name) for name in wanted) or not FILE_METHODS & set(wanted):
         return None
     return list(text if str in get_args(hint) else raw)

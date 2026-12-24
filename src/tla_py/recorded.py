@@ -23,8 +23,8 @@ from pathlib import Path
 from tla_py.callables import NotAFunctionError, resolve
 from tla_py.classes import methods_of, own_bases, own_classes, put_back
 from tla_py.evidence import evidence_of
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
-from tla_py.guard import CALL_ERRORS
+from tla_py.fingerprint import fingerprint
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import ModelError, import_file
 from tla_py.outside import Outside
 from tla_py.snapshot import Snapshot
@@ -36,6 +36,7 @@ COPIED = 400
 COPIED_PER_TEST = 8
 # Copying and comparing what one function is given may take this long in all: some of it holds half the program.
 COPY_SECONDS = 0.5
+ONE_COPY_SECONDS = 0.1
 SHOWN_LINES = 15
 EVENTS = sys.monitoring.events
 
@@ -104,12 +105,17 @@ class _Recorder:
         for module in self.found.modules.values():
             self._watch(module)
         options = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
+        # The files under check are imported already; a project that is a pytest plugin itself is warned of that.
+        options += ["-W", "ignore::pytest.PytestAssertRewriteWarning"]
         if importlib.util.find_spec("xdist") is not None:
             # Its workers are other processes, where nothing could be recorded.
             options.append("-n0")
         said = io.StringIO()
         with self._listening(), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-            pytest.main([*options, *tests], plugins=[self])
+            try:
+                pytest.main([*options, *tests], plugins=[self])
+            except Exception as error:
+                raise TestsError(f"pytest itself failed: {type(error).__name__}: {error}") from error
         if not self.found.ran:
             last = "\n".join(f"  {line}" for line in said.getvalue().splitlines()[-SHOWN_LINES:])
             raise TestsError(f"no test ran. pytest said:\n{last}")
@@ -201,16 +207,18 @@ class _Recorder:
         item.copies += 1
         with self._timed(item):
             try:
-                return copy.deepcopy(value)
-            except CALL_ERRORS:
+                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
+                    return copy.deepcopy(value)
+            except (*CALL_ERRORS, RefusedCallError):
                 return None
 
     def _is_new(self, item: _Watched, value: object, keys: set[object]) -> bool | None:
         """Whether no value like this one was kept yet; None when it can't be compared."""
         with self._timed(item):
             try:
-                key = fingerprint(value)
-            except (UnsupportedValueError, *CALL_ERRORS):
+                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
+                    key = fingerprint(value)
+            except (*CALL_ERRORS, RefusedCallError):
                 return None
         if key in keys:
             return False

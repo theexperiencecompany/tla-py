@@ -32,8 +32,13 @@ class Doubt:
 
 
 def without_guesses(model: Model) -> Model | None:
-    """The part of a model that rests on no guess; None when there is none."""
-    if model.is_guessed:
+    """The part of a model that rests on no guess; None when there is none.
+
+    A project's tests promise nothing of a call they don't make, so with their inputs only a declared rule is certain.
+    """
+    declared = model.declarations
+    has_rules = model.properties or declared.temporal or declared.step_rules
+    if model.is_guessed or (model.recorded is not None and not has_rules):
         return None
     actions = tuple(action for action in model.actions if not action.is_guessed)
     guessed = {action.name for action in model.actions} - {action.name for action in actions}
@@ -116,8 +121,9 @@ def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:
 def _last_doubtful(model: Model, result: Result) -> Action | None:
     """The last call of a trace that rests on a guess: its own, or that of the object it is called on."""
     named = {action.name: action for action in model.actions}
+    is_all_doubtful = model.is_guessed or model.recorded is not None
     for step in reversed(result.trace):
         action = named.get(step.label.partition("(")[0])
-        if action is not None and (action.is_guessed or model.is_guessed):
+        if action is not None and (action.is_guessed or is_all_doubtful):
             return action
     return None

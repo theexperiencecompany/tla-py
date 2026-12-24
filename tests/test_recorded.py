@@ -57,8 +57,9 @@ def test_a_class_no_hint_describes_is_checked_from_the_objects_its_tests_made(pr
     assert "Ran 2 tests to see" in out
     assert "starts from 1 objects its tests made" in out
     assert "IndexError: list index out of range" in out
-    assert "<Shelf.take()>" in out
-    assert code == 12
+    assert "after Shelf.take(), then Shelf.newest()" in out
+    # Nobody wrote a rule, so there is no verdict.
+    assert code == 3
 
 
 def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
@@ -73,6 +74,14 @@ def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
     assert "if row takes what the tests give it" in out
     # Each value came from a test, but no test passed the two together: that is a guess, so no verdict.
     assert ended == 3
+
+
+def test_a_rule_someone_wrote_still_decides_the_verdict(project):
+    rule = "\n    @tla.invariant\n    def is_never_empty(self) -> bool:\n        return bool(self.books)\n"
+    files = {"shelf.py": "import tla_py as tla\n" + SHELF + rule, "tests/test_shelf.py": SHELF_TESTS}
+    code, out = project(files, "shelf.py", "--tests", "tests")
+    assert "Error: Invariant Shelf.is_never_empty is violated." in out
+    assert code == 12
 
 
 def test_only_the_calls_that_reach_outside_are_left_out(project):
@@ -120,3 +129,37 @@ def test_a_small_change_to_what_a_test_passes_finds_the_crash(project):
     assert "not enough values to unpack" in out
     assert "after channels('rgb(" in out
     assert ended == 3
+
+
+def test_a_constant_that_turns_out_to_change_is_not_passed_over_in_silence(project):
+    code = (
+        "prices = {'tea': 3}\n\nclass Till:\n    def __init__(self):\n        self.open = True\n\n"
+        "    def raise_all(self):\n        for name in prices:\n            prices[name] += 1\n\n"
+        "    def cheap(self):\n        return [n for n in range(6)][prices['tea']]\n"
+    )
+    tests = (
+        "from till import Till\ndef test_it():\n    till = Till()\n    till.raise_all()\n    assert till.cheap() == 4\n"
+    )
+    _, out = project({"till.py": code, "test_till.py": tests}, "till.py", "--tests", "test_till.py")
+    assert "after Till.raise_all(), then Till.raise_all(), then Till.raise_all(), then Till.cheap()" in out
+
+
+def test_an_object_whose_copy_never_ends_costs_only_itself(project):
+    code = (
+        "class Endless:\n    def __deepcopy__(self, memo):\n        while True:\n            pass\n\n"
+        "def size(thing, count):\n    return [1, 2][count]\n"
+    )
+    tests = "from sizes import Endless, size\ndef test_it():\n    size(Endless(), 0)\n    assert size('a', 1) == 2\n"
+    _, out = project({"sizes.py": code, "test_sizes.py": tests}, "sizes.py", "--tests", "test_sizes.py")
+    assert "IndexError: list index out of range" in out
+
+
+def test_a_project_that_is_a_pytest_plugin_itself_is_recorded_too(project):
+    files = {
+        "twice.py": "def double(x: int):\n    return x * 2\n",
+        "conftest.py": 'pytest_plugins = ["twice"]\n',
+        "pytest.ini": "[pytest]\nfilterwarnings = error\n",
+        "test_twice.py": "from twice import double\ndef test_double():\n    assert double(2) == 4\n",
+    }
+    _, out = project(files, "twice.py", "--tests", "test_twice.py")
+    assert "Ran 1 tests to see" in out

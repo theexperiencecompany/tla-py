@@ -247,6 +247,10 @@ def load_model(path: Path, recorded: "Recorded | None" = None) -> Model:
         if name not in action_names:
             raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
+    if recorded is not None and outside.has_values:
+        constants = outside.add_constants(module, {*written, *unset_values})
+        state_names = tuple(name for name in state_names if name not in constants)
+        base = {name: value for name, value in base.items() if name not in constants}
     starts, is_every = combined(list(unset_values.values()))
     if not is_every:
         notes["starting states"] = (f"{len(starts)}, a sample of what {', '.join(unset_values)} may hold",)

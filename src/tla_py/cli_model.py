@@ -47,6 +47,8 @@ EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
 EXIT_TLC_FAILED = 5
 MAX_STATES = 1_000_000
+# How many states are searched for crashes with what the tests pass: a call crashes after a few others or not at all.
+SEEN_STATES = 300
 _CHECKER_NAMES = {"tlc": "TLC", "manyan": "Manyan"}
 
 EXIT_CODES = {
@@ -184,6 +186,8 @@ def _check_class(model: Model, options: argparse.Namespace) -> int | None:
         _report(checked.model, checked.result, time.monotonic() - started, replay_options=_replay_options(options))
         code = EXIT_CODES[checked.result.outcome]
     if not code and _has_guesses(model):
+        if model.recorded is not None:
+            settings["max_states"] = options.max_states or SEEN_STATES
         _look_further(model, lambda whole: check_class(whole, run, UNCHECKABLE).result, options)
     return code
 
@@ -206,7 +210,7 @@ def _replay_class(model: Model, options: argparse.Namespace, real_code: dict[str
 
 
 def _has_guesses(model: Model) -> bool:
-    return model.is_guessed or any(action.is_guessed for action in model.actions)
+    return model.is_guessed or model.recorded is not None or any(action.is_guessed for action in model.actions)
 
 
 def _say_notes(model: Model) -> None:
@@ -224,18 +228,22 @@ def _say_skipped(model: Model) -> None:
 
 def _look_further(model: Model, run: Callable[[Model], Result], options: argparse.Namespace) -> None:
     """Check again with the inputs tla-py worked out, and print what only they lead to, which is no verdict."""
-    names = [action.name for action in model.actions if action.is_guessed or model.is_guessed]
-    source = "the code and its tests" if model.recorded else "the code"
-    what = f"{len(names)} more, whose inputs it worked out from {source}"
+    if model.recorded is None:
+        names = [action.name for action in model.actions if action.is_guessed or model.is_guessed]
+        what = f"{len(names)} more, whose inputs it worked out from the code"
+    else:
+        what = f"{len(model.actions)} of {model.checked_class or model.path.name} with what the tests pass, varied"
     try:
         doubts = doubts_of(model, run)
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
         print(f"tla-py calls {what}, but can't follow them: {error}")
         return
     if not doubts:
-        print(f"tla-py also called {what}: nothing to report. Type hints make them part of the verdict.")
+        advice = "Type hints make them part of the verdict." if model.recorded is None else "A rule makes it a verdict."
+        print(f"tla-py also called {what}: nothing to report. {advice}")
         return
-    print(f"Worth a look: tla-py also called {what}. These don't fail the check, as a guess may be wrong.")
+    reason = "a guess may be wrong" if model.recorded is None else "no rule or test says they may not happen"
+    print(f"Worth a look: tla-py also called {what}. These don't fail the check, as {reason}.")
     for doubt in doubts:
         steps = [step.label for step in doubt.result.trace if step.label != INITIAL_LABEL]
         print(f"  {doubt.result.message}")
@@ -259,6 +267,8 @@ def _check_functions(
     if (has_certain and code != 0) or options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
         return code
     settings, real_code = _settings(model, options)
+    if model.recorded is not None:
+        settings["max_states"] = options.max_states or SEEN_STATES
 
     def run(whole: Model) -> Result:
         with tracking_only_here(whole.module, whole.untouched):
@@ -281,8 +291,8 @@ def _check_functions(
 def _replay_guarded(
     model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
 ) -> int:
-    """Replay a schedule, under the guard when it makes a call with a guessed input."""
-    guessed = {action.name for action in model.actions if action.is_guessed}
+    """Replay a schedule, under the guard when it makes a call with a guessed input or one from a test."""
+    guessed = {action.name for action in model.actions if action.is_guessed or model.recorded is not None}
     if not guessed & set(options.replay.replace(";", " ").split()):
         return _check_certain(model, options, tlc_options, tlc_settings)
     try:

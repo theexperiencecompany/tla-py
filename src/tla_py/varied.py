@@ -23,7 +23,8 @@ KEPT = 30
 WORDS = re.compile(r"\w+|\s+|[^\w\s]")
 PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
 MARKS = (" ", "\t", "\n", "\\", "/", ".", ",", "%", "'", '"', "-", "(", ")", "0", "é", "\ufeff", "\x00")
-INTEGERS = (0, -1, 1, 10, 2**31, 2**63)
+# No large ones: a list that long fills the memory in one step, which nothing can interrupt.
+INTEGERS = (0, -1, 1, 10, 1_000)
 FLOATS = (0.0, -0.0, 1e-7, 0.1, 1e21)
 
 Arguments = tuple[object, ...]
@@ -97,7 +98,7 @@ def _vary(value: object, choose: random.Random) -> object:
         case bool():
             return not value
         case int():
-            return choose.choice((*INTEGERS, value + 1, value - 1, -value, value * 10))
+            return choose.choice((*INTEGERS, value + 1, value - 1, -value))
         case float():
             return choose.choice((*FLOATS, -value, value * 1000, float(int(value)) if abs(value) < 2**53 else 0.0))
         case str() if type(value) is str:

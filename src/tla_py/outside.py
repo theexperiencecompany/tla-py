@@ -125,6 +125,8 @@ class Outside:
     clear_caches: list[Callable[[], None]] = field(default_factory=list)
     # False for a model that declares its own outside state: then only the caches are this object's business.
     has_values: bool = True
+    # The functions a probe called without any of these values changing.
+    harmless: set[str] = field(default_factory=set)
 
     @classmethod
     def of(cls, module: types.ModuleType) -> "Outside":
@@ -141,6 +143,23 @@ class Outside:
         if added:
             self.states.append(TrackedState([binding for binding, _ in added]))
         self.clear_caches += caches_of(modules)
+
+    def add_constants(self, module: types.ModuleType, written: Iterable[str]) -> set[str]:
+        """Record the file's own names that no function writes, and return them: copying each for every call is slow.
+
+        A name that shares an object with one that is written changes with it, so it stays state.
+        """
+        shared = Snapshot([vars(module).get(name) for name in written]).nodes
+        added = [
+            (binding, key)
+            for binding, key in _bindings(module)
+            if binding.attribute not in written and shared.keys().isdisjoint(Snapshot([binding.original]).nodes)
+        ]
+        self.bindings += [binding for binding, _ in added]
+        self.keys += [key for _, key in added]
+        if added:
+            self.states.append(TrackedState([binding for binding, _ in added]))
+        return {binding.attribute for binding, _ in added}
 
     @contextlib.contextmanager
     def watching(self) -> Iterator[None]:
@@ -281,20 +300,27 @@ def _bindings(module: types.ModuleType) -> Iterator[tuple[Binding, object]]:
     for attribute, value in list(vars(module).items()):
         if attribute.startswith("__") or not _may_change(value):
             continue
-        key = _key(value)
+        key = _key(value) if _can_be_copied(value) else None
         if key is not None:
             yield Binding(f"{module.__name__.rpartition('.')[2]}.{attribute}", module, attribute, value), key
 
 
 def _key(value: object) -> object | None:
-    """The value's key; None for one tla-py can't copy and compare."""
+    """The value's key; None for one tla-py can't compare."""
     if value is _UNBOUND:
         return ("unbound",)
     try:
-        copy.deepcopy(value)
         return top_level_key(value)
-    except Exception:  # noqa: BLE001 - copying runs the value's own code
+    except Exception:  # noqa: BLE001 - reading it runs the value's own code
         return None
+
+
+def _can_be_copied(value: object) -> bool:
+    try:
+        copy.deepcopy(value)
+    except Exception:  # noqa: BLE001 - as above
+        return False
+    return True
 
 
 def _is_changeable(value: object) -> bool:

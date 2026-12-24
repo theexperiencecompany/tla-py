@@ -12,7 +12,7 @@ found_by: query ordering contract
 issue: none
 issue_reason: skipped
 ---
-# hyperlink URL.set inserts a new query parameter before the last existing parameter.
+# hyperlink `URL.set` inserts a new query parameter before the last existing parameter
 
 `URL.from_text("?b=2&c=3").set("a", "1").to_text()` returns `"?b=2&a=1&c=3"`, putting the new parameter in the middle. `URL.add("a", "1")` appends new parameters at the end, and setting a missing parameter should not reorder unrelated query entries.
 

@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 10)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 rejects the valid CSS Color 4 none keyword for alpha.
+# tinycss2 rejects the valid CSS Color 4 `none` keyword for alpha
 
 `parse_color("rgb(1 2 3 / none)")` returns None. CSS Color 4 grammar for modern `rgb()` is `[ / [<alpha-value> | none] ]?`, and section 4.4 says `none` is allowed for any component in modern color functions.
 

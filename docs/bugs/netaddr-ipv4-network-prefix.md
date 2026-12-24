@@ -11,7 +11,7 @@ blocked: "in __tlapy_netaddr_ip_IPNetwork____init__: tla-py translates super() o
 found_by: documented error contract
 issue: netaddr/netaddr#430
 ---
-# netaddr IPNetwork('::/0').ipv4() subtracts 96 from the prefix and raises AddrFormatError for a negative prefix.
+# netaddr `IPNetwork('::/0').ipv4()` subtracts 96 from the prefix and raises `AddrFormatError` for a negative prefix
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

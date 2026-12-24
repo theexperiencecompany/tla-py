@@ -12,7 +12,7 @@ found_by: crash
 issue: none
 issue_reason: skipped
 ---
-# docutils.core.publish_string(".. math:: x & y\n") raises AttributeError, not a warning and a math block.
+# `docutils.core.publish_string(".. math:: x & y\n")` raises `AttributeError`, not a warning and a math block
 
 Publishing a reStructuredText document containing `.. math:: x & y` crashes with `AttributeError: 'NoneType' object has no attribute 'append'`. Other invalid math characters, such as `x # y` and `x $ y`, produce a normal docutils warning and a `math problematic` block instead.
 

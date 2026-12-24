@@ -11,7 +11,7 @@ engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
 issue: python/cpython#164087
 ---
-# urllib.robotparser decodes percent-encoded slashes when normalizing paths.
+# `urllib.robotparser` decodes percent-encoded slashes when normalizing paths
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

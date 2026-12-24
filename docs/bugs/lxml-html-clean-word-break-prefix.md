@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the method .text_content (line 13)"
 found_by: output contract
 ---
-# word_break_html("<p>abcdefgh abcdefghij</p>", max_width=4) leaves `efghij` unbroken
+# `word_break_html("<p>abcdefgh abcdefghij</p>", max_width=4)` leaves `efghij` unbroken
 
 `word_break_html` inserts zero-width spaces into long words, but `_break_text` replaces each long word as a substring of the whole text. When an earlier long word is a prefix of a later one, the later word is partially rewritten and never processed, leaving `efghij` longer than `max_width`.
 

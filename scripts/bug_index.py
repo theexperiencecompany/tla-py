@@ -81,6 +81,8 @@ def load(page: Path, statuses: dict) -> Bug:
     title = re.search(r"^# (.+)$", text, re.M)
     if not title:
         raise ValueError(f"{page.name} has no # title")
+    if title.group(1).rstrip().endswith("."):
+        raise ValueError(f"{page.name}: the # title ends with a full stop")
     fix = re.fullmatch(rf"\+(\d+) {MINUS}(\d+)", meta["fix"])
     if not fix:
         raise ValueError(f"{page.name}: fix {meta['fix']!r} is not '+N {MINUS}M'")
@@ -89,7 +91,7 @@ def load(page: Path, statuses: dict) -> Bug:
         raise ValueError(f"{page.name}: logo {logo!r} has no docs/assets/logos/{logo}.svg")
     return Bug(
         slug=page.stem,
-        title=title.group(1).strip().rstrip("."),
+        title=title.group(1).strip(),
         summary=first_paragraph(text),
         library=meta["library"],
         stars=int(meta["stars"]),
@@ -169,7 +171,7 @@ def numbers(bug: Bug) -> str:
 
 
 def bug_row(bug: Bug, href: str, child: bool) -> str:
-    search = html.escape(f"{bug.library} {bug.title}".lower())
+    search = plain(f"{bug.library} {bug.title}".lower())
     first = '<td class="tp-lib"></td>' if child else f'<td class="tp-lib" title="{plain(bug.library)}">{library_cell(bug)}</td>'
     nums = "<td></td><td></td>" if child else numbers(bug)
     return (

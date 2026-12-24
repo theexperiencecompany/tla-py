@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: JWTClaims subclasses dict, which tla-py doesn't translate"
 found_by: output contract
 ---
-# JWTClaims({"exp": 100}).validate(now=100) accepts the expired token
+# `JWTClaims({"exp": 100}).validate(now=100)` accepts the expired token
 
 `JWTClaims.validate_exp` rejects a token only when `exp < now - leeway`, so a token whose `exp` equals the current time is still accepted. The class's own docstring says the token must not be accepted on or after `exp`.
 

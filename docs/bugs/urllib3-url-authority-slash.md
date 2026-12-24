@@ -12,7 +12,7 @@ found_by: round trip
 issue: none
 issue_reason: skipped
 ---
-# urllib3 Url.url omits the // before an authority when there is no scheme, breaking userinfo round trips.
+# urllib3 `Url.url` omits the `//` before an authority when there is no scheme, breaking userinfo round trips
 
 `parse_url("//user:pass@example.com/a").url` returns `"user:pass@example.com/a"`; parsing that string again treats `user` as the scheme, `pass@example.com` as the path, and loses the host and auth. `Url.url`'s docstring promises the result round-trips with `parse_url` equivalently by the RFC.
 

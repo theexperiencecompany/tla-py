@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate With statements yet (line 13)"
 found_by: documented lazy contract
 ---
-# click.File("a") creates its output file before the command runs.
+# `click.File("a")` creates its output file before the command runs
 
 A command option typed `click.File("a")` (or `"x"`, `"ab"`, `"xb"`, `"a+"`, `"x+"`) opens the path during argument parsing and creates the file even when the callback never writes. `click.File` documents that write modes are lazy by default so the file is not created until needed.
 

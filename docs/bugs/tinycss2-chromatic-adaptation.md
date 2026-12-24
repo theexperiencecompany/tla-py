@@ -11,7 +11,7 @@ blocked: "tla-py can't translate a value of type float to TLA+"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 converts xyz-d65 and Oklab colors to Lab without D65-to-D50 chromatic adaptation.
+# tinycss2 converts `xyz-d65` and Oklab colors to Lab without D65-to-D50 chromatic adaptation
 
 Converting sRGB blue's D65 XYZ value to Lab with `Color.to("lab")` returns L=32.3009, a=79.1953, b=-107.8555 instead of the CSS Color 4 value `lab(29.567% 68.298 -112.0294)`. Lab and LCH are D50-based, so D65 XYZ must be adapted to D50 first.
 

@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't translate the call to furl (line 9)"
 issue: gruns/furl#230
 ---
-# furl accepts spaces and backslashes in hostnames without raising.
+# furl accepts spaces and backslashes in hostnames without raising
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

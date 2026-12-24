@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the method .translate (line 14)"
 found_by: crash
 ---
-# compile_byte_translation({65: 66}) raises AssertionError, not a translation table
+# `compile_byte_translation({65: 66})` raises `AssertionError`, not a translation table
 
 `compile_byte_translation` documents a mapping from an input byte (`str` or `int`) to an output byte (`str` or `int`), but its implementation asserts that the value after string encoding is `bytes`. An integer output such as `66` therefore raises `AssertionError` instead of producing the translation table.
 

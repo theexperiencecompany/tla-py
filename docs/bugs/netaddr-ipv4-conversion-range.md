@@ -11,7 +11,7 @@ blocked: "in __tlapy_netaddr_ip_IPNetwork____init__: tla-py translates super() o
 found_by: documented error contract
 issue: netaddr/netaddr#429
 ---
-# netaddr .ipv4() converts unmappable IPv6 values into negative addresses instead of raising AddrConversionError.
+# netaddr `.ipv4()` converts unmappable IPv6 values into negative addresses instead of raising `AddrConversionError`
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

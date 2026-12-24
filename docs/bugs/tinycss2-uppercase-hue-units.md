@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 8)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 rejects uppercase CSS angle units in color functions.
+# tinycss2 rejects uppercase CSS angle units in color functions
 
 `parse_color("hsl(180DEG 50% 50%)")` returns None while `parse_color("hsl(180deg 50% 50%)")` succeeds. CSS units are ASCII case-insensitive, so `DEG`, `TURN`, `RAD` and `GRAD` must be accepted.
 

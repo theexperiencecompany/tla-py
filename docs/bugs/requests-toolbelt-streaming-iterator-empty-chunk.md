@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: in __tlapy_requests_toolbelt_streaming_iterator_StreamingIterator____init__: tla-py can't translate the call to hasattr: hasattr is implemented in C, which tla-py models only for the calls it lists (line 74)"
 found_by: output contract
 ---
-# StreamingIterator(5, iter([b"", b"hello"])).read(5) returns b"", not b"hello"
+# `StreamingIterator(5, iter([b"", b"hello"])).read(5)` returns `b""`, not `b"hello"`
 
 `_load_bytes` stops pulling from the iterator as soon as a chunk is falsy, treating an empty chunk `b""` as end-of-stream. The `b"hello"` chunk after it is never read, so the first `read(5)` returns empty.
 

@@ -12,7 +12,7 @@ from tla_py.evidence import Guess
 from tla_py.guard import RefusedCallError, guarded
 from tla_py.model import Action, Model, ModelError
 from tla_py.raising import is_raised_by_statement
-from tla_py.trials import values_at_fault
+from tla_py.trials import GuessRefusedError, values_at_fault
 from tla_py.verdict import Outcome, Result
 
 # How many different calls are reported; each one found is set aside and the search goes on without it.
@@ -52,7 +52,7 @@ def doubts_of(model: Model, run: Callable[[Model], Result]) -> list[Doubt]:
     for _ in range(MAX_RUNS):
         if not model.actions or len(found) == MAX_DOUBTS:
             break
-        result, refused = _run_guarded(model, run)
+        result, refused, _ = _run_guarded(model, run)
         if result is None:
             # Nobody asked for this call: one that would reach outside is left out.
             remaining = tuple(action for action in model.actions if action.name != refused)
@@ -71,13 +71,29 @@ def doubts_of(model: Model, run: Callable[[Model], Result]) -> list[Doubt]:
     return found
 
 
-def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result | None, str]:
-    """The result of a check that can't reach outside, or None and the action that would have."""
+def without_refused(model: Model, run: Callable[[Model], Result]) -> tuple[Model, Result, tuple[tuple[str, str], ...]]:
+    """Check a model without the actions that would reach outside the program, and say which those were and why."""
+    left_out: list[tuple[str, str]] = []
+    while True:
+        result, refused, reason = _run_guarded(model, run)
+        if result is not None and not isinstance(result.error, GuessRefusedError):
+            return model, result, tuple(left_out)
+        if result is not None:
+            refused, reason = result.trace[-1].label.partition("(")[0], str(result.error)
+        remaining = tuple(action for action in model.actions if action.name != refused)
+        if len(remaining) == len(model.actions):
+            raise ModelError(reason)
+        left_out.append((refused, reason))
+        model = replace(model, actions=remaining)
+
+
+def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result | None, str, str]:
+    """The result of a check that can't reach outside, or None, the action that would have, and how."""
     codes = {action.definition.__code__: action.name for action in model.actions if action.definition is not None}
     result = None
     with guarded(codes) as guard, contextlib.suppress(RefusedCallError):
         result = run(model)
-    return (None, guard.method) if guard.reason else (result, "")
+    return (None, guard.method, guard.reason) if guard.reason else (result, "", "")
 
 
 def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:

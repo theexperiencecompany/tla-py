@@ -14,14 +14,15 @@ import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-from tla_py.domains import Making, UnlistableTypeError, list_values
+from tla_py.domains import Making, UnlistableTypeError, list_values, spread
+from tla_py.evidence import Guess
 from tla_py.fingerprint import HEAP_TYPE, UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import Action, Model, ModelError, Property, State
 from tla_py.outside import tracking_only_here
 from tla_py.properties import KIND_ATTRIBUTE, Declarations, PropertyKind
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE
-from tla_py.signatures import arguments_of, parameter_domains, rests_on_a_guess
+from tla_py.signatures import arguments_of, calls_seen, parameter_domains, rests_on_a_guess
 from tla_py.snapshot import Snapshot
 from tla_py.tracking import track
 from tla_py.trials import settled
@@ -29,6 +30,8 @@ from tla_py.verdict import Result
 
 # Objects often hold a counter or a list that grows forever; a class stops here unless --max-states says otherwise.
 CLASS_MAX_STATES = 20_000
+# How many of the objects the tests made a check starts from.
+SEEN_OBJECTS = 12
 # To make all of a class's objects and read its methods.
 READING_SECONDS = 20.0
 
@@ -49,7 +52,7 @@ def class_models(model: Model, only: str | None = None) -> ClassModels:
     """Read every public class the file defines, or only the named one, as a model of its own."""
     models: list[Model] = []
     unchecked: list[tuple[str, str]] = []
-    for cls in _classes(model.module):
+    for cls in own_classes(model.module):
         if only not in (None, cls.__name__):
             continue
         try:
@@ -64,19 +67,20 @@ def class_models(model: Model, only: str | None = None) -> ClassModels:
 
 
 def has_classes(model: Model) -> bool:
-    return any(True for _ in _classes(model.module))
+    return any(True for _ in own_classes(model.module))
 
 
 def marks_its_methods(model: Model) -> bool:
     """True when some class of the file marks a method as an invariant or an action."""
     return any(
         getattr(method, KIND_ATTRIBUTE, None) is not None
-        for cls in _classes(model.module)
-        for _, method in _methods(cls)
+        for cls in own_classes(model.module)
+        for _, method in methods_of(cls)
     )
 
 
-def _classes(module: types.ModuleType) -> Iterator[type]:
+def own_classes(module: types.ModuleType) -> Iterator[type]:
+    """The public classes the file itself defines that have a public method."""
     exported = getattr(module, "__all__", None)
     for name, value in list(vars(module).items()):
         is_public = name in exported if exported is not None else not name.startswith("_")
@@ -85,12 +89,12 @@ def _classes(module: types.ModuleType) -> Iterator[type]:
             and isinstance(value, type)
             and value.__module__ == module.__name__
             and not issubclass(value, BaseException | enum.Enum)
-            and any(_methods(value))
+            and any(methods_of(value))
         ):
             yield value
 
 
-def _methods(cls: type) -> Iterator[tuple[str, object]]:
+def methods_of(cls: type) -> Iterator[tuple[str, object]]:
     """The public methods Python code defines, inherited ones included, in the order the classes define them."""
     seen: set[str] = set()
     for base in cls.__mro__:
@@ -115,8 +119,8 @@ def _class_model(model: Model, cls: type) -> Model:
     properties: list[Property] = []
     skipped: list[tuple[str, str]] = []
     method_notes = {cls.__name__: tuple(notes)} if notes else {}
-    marks_actions = any(getattr(item, KIND_ATTRIBUTE, None) is PropertyKind.ACTION for _, item in _methods(cls))
-    for name, definition in _methods(cls):
+    marks_actions = any(getattr(item, KIND_ATTRIBUTE, None) is PropertyKind.ACTION for _, item in methods_of(cls))
+    for name, definition in methods_of(cls):
         shown = f"{cls.__name__}.{name}"
         call = _call_on(model.module, held, name, shown, definition)
         parameters = inspect.signature(call).parameters
@@ -130,7 +134,7 @@ def _class_model(model: Model, cls: type) -> Model:
         found: list[str] = []
         try:
             domains = parameter_domains(inspect.unwrap(definition), parameters, found)
-            argument_lists = arguments_of(domains, found)
+            argument_lists = arguments_of(domains, found, calls_seen(inspect.unwrap(definition), parameters))
         except UnlistableTypeError as error:
             skipped.append((shown, str(error)))
             continue
@@ -171,6 +175,7 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
     states: dict[object, State] = {}
     # Objects that can't be state, one holding a lock say: the others are still worth checking.
     refused: list[str] = []
+    seen = spread(model.recorded.objects.get(cls, ()), SEEN_OBJECTS) if model.recorded else ()
     before = _class_data(cls)
 
     def after(made: object) -> None:
@@ -185,11 +190,26 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
             why = str(error) if is_said else f"{type(error).__name__}: {error}"
             refused.append(f"tla-py can't copy and compare its objects: {why}")
 
+    for initial in model.initial_states if seen else ():
+        model.restore(initial)
+        for made in seen:
+            after(copy.deepcopy(made))
+    from_tests, making = dict(states), []
     for initial in model.initial_states:
         try:
-            list_values(cls, notes, Making(lambda initial=initial: model.restore(initial), after))
+            list_values(cls, making, Making(lambda initial=initial: model.restore(initial), after))
         except UnlistableTypeError as error:
-            raise UncheckableClassError(f"tla-py can't make one: {error}") from error
+            if not from_tests:
+                raise UncheckableClassError(f"tla-py can't make one: {error}") from error
+            making.append(str(error))
+            break
+    if from_tests and making:
+        # The constructor's hints leave something open, and the tests show what it is made with.
+        states = from_tests
+        making = [f"starts from {len(from_tests)} objects its tests made"]
+    elif model.recorded and not from_tests:
+        making.append(Guess("its tests never make one, so whether anyone does is a guess"))
+    notes += making
     if refused and not states:
         raise UncheckableClassError(refused[0])
     if refused:
@@ -203,7 +223,7 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
 @contextlib.contextmanager
 def _as_it_was(model: Model, cls: type) -> Iterator[None]:
     """Put back what the block changes in the module, the class and the project's other files."""
-    module, bases = model.module, _own_bases(cls)
+    module, bases = model.module, own_bases(cls)
     names = (*model.state_names, *(name for name, _ in model.untracked))
     bound = {name: vars(module)[name] for name in names if name in vars(module)}
     attributes = {base: dict(vars(base)) for base in bases}
@@ -220,7 +240,7 @@ def _as_it_was(model: Model, cls: type) -> Iterator[None]:
             elif name in vars(module):
                 delattr(module, name)
         for base, held in attributes.items():
-            _put_back(base, held)
+            put_back(base, held)
 
 
 @dataclass(frozen=True)
@@ -284,14 +304,14 @@ def _changed(before: dict[str, object], after: dict[str, object]) -> str:
 def _codes(cls: type) -> dict[types.CodeType, str]:
     return {
         inspect.unwrap(method).__code__: f"{cls.__name__}.{name}"  # type: ignore[attr-defined]
-        for name, method in _methods(cls)
+        for name, method in methods_of(cls)
     }
 
 
 def _class_data(cls: type) -> dict[str, object]:
     """The class's own attributes by content: one object's call that changes them would reach into every other path."""
     found: dict[str, object] = {}
-    for base in _own_bases(cls):
+    for base in own_bases(cls):
         for name, value in vars(base).items():
             if not name.startswith("__") and not callable(value):
                 with contextlib.suppress(UnsupportedValueError, TypeError):
@@ -299,12 +319,12 @@ def _class_data(cls: type) -> dict[str, object]:
     return found
 
 
-def _own_bases(cls: type) -> list[type]:
+def own_bases(cls: type) -> list[type]:
     """The class and the ones it derives from that Python code wrote, which alone can be changed."""
     return [base for base in cls.__mro__ if base.__flags__ & HEAP_TYPE]
 
 
-def _put_back(cls: type, held: dict[str, object]) -> None:
+def put_back(cls: type, held: dict[str, object]) -> None:
     for name in [name for name in vars(cls) if name not in held]:
         delattr(cls, name)
     for name, value in held.items():

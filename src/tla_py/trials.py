@@ -20,7 +20,7 @@ from tla_py.evidence import Evidence, evidence_of
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.raising import is_raised_by_statement
-from tla_py.signatures import arguments_of, parameter_domains
+from tla_py.signatures import arguments_of, calls_seen, parameter_domains
 from tla_py.usage import Use
 
 if TYPE_CHECKING:
@@ -50,15 +50,16 @@ class GuessRefusedError(Exception):
 def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
     """The model with each guess tried and corrected, and the actions none works for left out.
 
-    is_guarded keeps a guard on every later call with a guess: nobody asked for delete("a").
+    is_guarded keeps a guard on every later call with a guess: nobody asked for delete("a"). Nor did they for a call
+    with what the tests gave it, a folder made for one test say, so then every call is tried and guarded.
     """
-    if not any(action.is_guessed for action in model.actions):
+    if model.recorded is None and not any(action.is_guessed for action in model.actions):
         return model
     actions: list[Action] = []
     skipped = list(model.skipped)
     notes = dict(model.notes)
     for action in model.actions:
-        if not action.is_guessed:
+        if not action.is_guessed and model.recorded is None:
             actions.append(action)
             continue
         with model.untouched.watching():
@@ -67,7 +68,9 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
             skipped.append((action.name, found))
             notes.pop(action.name, None)
             continue
-        settled_action, notes[action.name] = found
+        settled_action, said = found
+        if said:
+            notes[action.name] = said
         if is_guarded:
             settled_action = replace(settled_action, function=_under_guard(settled_action.function))
         actions.append(settled_action)
@@ -89,6 +92,9 @@ def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
 
 def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]] | str":
     """The action with a guess that works and what to say of it, or why none does."""
+    if not action.is_guessed:
+        stopped = [ending for ending in _try(model, action) if isinstance(ending, str)]
+        return stopped[0] if stopped else (action, model.notes.get(action.name, ()))
     evidence = evidence_of(action.definition)
     why = ""
     for _ in range(ROUNDS):
@@ -97,7 +103,9 @@ def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]]
             domains = parameter_domains(action.definition, inspect.signature(action.function).parameters, notes)
         except UnlistableTypeError as error:
             return f"{error}{f' ({why})' if why else ''}"
-        action = replace(action, domains=tuple(domains), argument_lists=arguments_of(domains, notes))
+        parameters = inspect.signature(action.function).parameters
+        seen = calls_seen(action.definition, parameters)
+        action = replace(action, domains=tuple(domains), argument_lists=arguments_of(domains, notes, seen))
         endings = list(_try(model, action))
         if not endings:
             return "one of its parameters has no value at all"
@@ -112,7 +120,8 @@ def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]]
         lessons = [_learn(evidence, action, ending) for ending in failed]
         if not any(lessons):
             break
-    return why
+    # Mixed with one another the tests' arguments make no sense; each list by itself does.
+    return (replace(action, argument_lists=tuple(seen)), tuple(notes)) if seen else why
 
 
 def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:

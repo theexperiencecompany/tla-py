@@ -1,0 +1,283 @@
+"""Take inputs from a project's own tests: run them once and keep a copy of what they call the code with.
+
+A test already makes the objects and values no type hint describes. The recorder watches only the functions and
+methods of the files under check, and keeps a call only when it returned: one that raised was a test of the error.
+Each copy is made as the call starts, before the call can change its arguments.
+"""
+
+import contextlib
+import copy
+import importlib
+import importlib.util
+import inspect
+import io
+import sys
+import threading
+import time
+import types
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from tla_py.callables import NotAFunctionError, resolve
+from tla_py.classes import methods_of, own_bases, own_classes, put_back
+from tla_py.evidence import evidence_of
+from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.guard import CALL_ERRORS
+from tla_py.model import ModelError, import_file
+from tla_py.outside import Outside
+from tla_py.snapshot import Snapshot
+
+# sys.monitoring gives 0 to 2 and 5 to debuggers, coverage, profilers and optimizers.
+TOOL = 4
+# How many calls of one function are copied: in all, and in one test, so that one long test doesn't take every place.
+COPIED = 400
+COPIED_PER_TEST = 8
+# Copying one function's arguments may take this long in all: some hold half the program.
+COPY_SECONDS = 2.0
+SHOWN_LINES = 15
+EVENTS = sys.monitoring.events
+
+
+class TestsError(Exception):
+    """The tests could not be run, or none of them did."""
+
+
+@dataclass
+class Recorded:
+    """What a project's tests called some files with, and how many tests ran and failed."""
+
+    modules: dict[Path, types.ModuleType] = field(default_factory=dict)
+    objects: dict[type, list[object]] = field(default_factory=dict)
+    ran: int = 0
+    failed: int = 0
+
+
+@dataclass
+class _Watched:
+    """One function's calls so far."""
+
+    function: types.FunctionType
+    is_method: bool
+    calls: list[dict[str, object]] = field(default_factory=list)
+    keys: set[object] = field(default_factory=set)
+    copies: int = 0
+    seconds: float = 0.0
+    in_test: Counter[str] = field(default_factory=Counter)
+
+
+@dataclass
+class _Open:
+    """A call that has not ended: its arguments as it started, and the object it was made on."""
+
+    arguments: dict[str, object] | None
+    receiver: int | None
+
+
+def record(files: Sequence[Path], tests: Sequence[str]) -> Recorded:
+    """Run the tests once with pytest and record what they call the files' functions and methods with.
+
+    What a call was given becomes evidence of what that function takes. The modules are left as they were.
+    """
+    if importlib.util.find_spec("pytest") is None:
+        raise TestsError("--tests runs them with pytest, which isn't installed beside tla-py")
+    recorder = _Recorder()
+    for file in files:
+        path = file.resolve()
+        # One that can't be imported says so when it is checked.
+        with contextlib.suppress(ModelError, *CALL_ERRORS):
+            recorder.found.modules[path] = import_file(path)
+    with _left_as_they_were(list(recorder.found.modules.values())), _by_their_own_names(recorder.found.modules):
+        recorder.run(tests)
+    return recorder.found
+
+
+class _Recorder:
+    """A pytest plugin that watches the calls of the files' functions while the tests run."""
+
+    def __init__(self) -> None:
+        self.found = Recorded()
+        self.watched: dict[int, _Watched] = {}
+        self.classes: set[type] = set()
+        self.open: dict[int, _Open] = {}
+        self.object_keys: dict[type, set[object]] = {}
+        self.test = ""
+        # Copying runs the code of the values' classes, which may be watched too.
+        self.copying = threading.local()
+
+    def run(self, tests: Sequence[str]) -> None:
+        pytest = importlib.import_module("pytest")
+        for module in self.found.modules.values():
+            self._watch(module)
+        options = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
+        if importlib.util.find_spec("xdist") is not None:
+            # Its workers are other processes, where nothing could be recorded.
+            options.append("-n0")
+        said = io.StringIO()
+        with self._listening(), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            pytest.main([*options, *tests], plugins=[self])
+        if not self.found.ran:
+            last = "\n".join(f"  {line}" for line in said.getvalue().splitlines()[-SHOWN_LINES:])
+            raise TestsError(f"no test ran. pytest said:\n{last}")
+        for item in self.watched.values():
+            evidence_of(item.function).seen[:] = item.calls
+
+    def pytest_runtest_setup(self, item: object) -> None:
+        self.test = getattr(item, "nodeid", "")
+
+    def pytest_runtest_logreport(self, report: object) -> None:
+        self.found.ran += report.when == "call"  # type: ignore[attr-defined]
+        self.found.failed += report.failed  # type: ignore[attr-defined]
+
+    # --------------------------------------------------------------- watching
+
+    def _watch(self, module: types.ModuleType) -> None:
+        for name, value in list(vars(module).items()):
+            with contextlib.suppress(NotAFunctionError):
+                if not name.startswith("_"):
+                    self._add(resolve(name, value, module).definition, is_method=False)
+        for cls in own_classes(module):
+            self.classes.add(cls)
+            for name, method in methods_of(cls):
+                # A static method gets no object, and a class method gets the class.
+                is_bound = isinstance(inspect.getattr_static(cls, name), staticmethod | classmethod)
+                self._add(inspect.unwrap(method), is_method=not is_bound)  # type: ignore[arg-type]
+
+    def _add(self, function: object, *, is_method: bool) -> None:
+        if isinstance(function, types.FunctionType):
+            self.watched[id(function.__code__)] = _Watched(function, is_method)
+
+    @contextlib.contextmanager
+    def _listening(self) -> Iterator[None]:
+        monitoring = sys.monitoring
+        monitoring.use_tool_id(TOOL, "tla-py tests")
+        callbacks = {EVENTS.PY_START: self._starts, EVENTS.PY_RETURN: self._returns, EVENTS.PY_UNWIND: self._raises}
+        try:
+            for event, callback in callbacks.items():
+                monitoring.register_callback(TOOL, event, callback)
+            for item in self.watched.values():
+                monitoring.set_local_events(TOOL, item.function.__code__, EVENTS.PY_START | EVENTS.PY_RETURN)
+            # Only a whole program can be watched for calls that raise.
+            monitoring.set_events(TOOL, EVENTS.PY_UNWIND)
+            yield
+        finally:
+            monitoring.set_events(TOOL, 0)
+            for item in self.watched.values():
+                monitoring.set_local_events(TOOL, item.function.__code__, 0)
+            for event in callbacks:
+                monitoring.register_callback(TOOL, event, None)
+            monitoring.free_tool_id(TOOL)
+
+    def _starts(self, code: types.CodeType, _offset: int) -> None:
+        item = self.watched.get(id(code))
+        if item is None or getattr(self.copying, "is_on", False):
+            return
+        frame = sys._getframe(1)
+        names = code.co_varnames[: _parameter_count(code)]
+        held = {name: frame.f_locals[name] for name in names if name in frame.f_locals}
+        receiver = held.pop(names[0], None) if item.is_method and names else None
+        if receiver is not None:
+            # Inside a call on the same object it may be half changed, which no caller ever sees.
+            is_outermost = all(other.receiver != id(receiver) for other in self.open.values())
+            if is_outermost and type(receiver) in self.classes:
+                self._keep_object(item, receiver)
+        self.open[id(frame)] = _Open(self._copied(item, held), None if receiver is None else id(receiver))
+
+    def _returns(self, code: types.CodeType, _offset: int, _result: object) -> None:
+        item = self.watched.get(id(code))
+        ended = self.open.pop(id(sys._getframe(1)), None) if item is not None else None
+        if item is None or ended is None or ended.arguments is None:
+            return
+        try:
+            key = fingerprint(tuple(ended.arguments.values()))
+        except (UnsupportedValueError, *CALL_ERRORS):
+            key = object()
+        if key not in item.keys:
+            item.keys.add(key)
+            item.calls.append(ended.arguments)
+
+    def _raises(self, code: types.CodeType, _offset: int, _error: BaseException) -> None:
+        if id(code) in self.watched:
+            self.open.pop(id(sys._getframe(1)), None)
+
+    # ---------------------------------------------------------------- copying
+
+    def _copied(self, item: _Watched, value: object) -> object | None:
+        """A copy, or None when it can't be copied or enough were."""
+        if item.copies >= COPIED or item.in_test[self.test] >= COPIED_PER_TEST or item.seconds >= COPY_SECONDS:
+            return None
+        item.copies += 1
+        item.in_test[self.test] += 1
+        started = time.perf_counter()
+        self.copying.is_on = True
+        try:
+            return copy.deepcopy(value)
+        except CALL_ERRORS:
+            return None
+        finally:
+            self.copying.is_on = False
+            item.seconds += time.perf_counter() - started
+
+    def _keep_object(self, item: _Watched, receiver: object) -> None:
+        made = self._copied(item, receiver)
+        if made is None:
+            return
+        self.copying.is_on = True
+        try:
+            key = fingerprint(made)
+        except (UnsupportedValueError, *CALL_ERRORS):
+            # An object that can't be compared is no state.
+            return
+        finally:
+            self.copying.is_on = False
+        keys = self.object_keys.setdefault(type(receiver), set())
+        if key not in keys:
+            keys.add(key)
+            self.found.objects.setdefault(type(receiver), []).append(made)
+
+
+def _parameter_count(code: types.CodeType) -> int:
+    variadic = bool(code.co_flags & inspect.CO_VARARGS) + bool(code.co_flags & inspect.CO_VARKEYWORDS)
+    return code.co_argcount + code.co_kwonlyargcount + variadic
+
+
+@contextlib.contextmanager
+def _by_their_own_names(modules: dict[Path, types.ModuleType]) -> Iterator[None]:
+    """Let the tests import a file outside any package by its own name and get the copy under check."""
+    added = [
+        path.stem for path, module in modules.items() if module.__name__ != path.stem and "." not in module.__name__
+    ]
+    added = [name for name in added if name not in sys.modules]
+    for path, module in modules.items():
+        if path.stem in added:
+            sys.modules[path.stem] = module
+    try:
+        yield
+    finally:
+        for name in added:
+            sys.modules.pop(name, None)
+
+
+@contextlib.contextmanager
+def _left_as_they_were(modules: list[types.ModuleType]) -> Iterator[None]:
+    """Put back what the tests change in the modules, their classes and the project files they import."""
+    names = [dict(vars(module)) for module in modules]
+    bases = {base for module in modules for cls in own_classes(module) for base in own_bases(cls)}
+    classes = {cls: dict(vars(cls)) for cls in bases}
+    contents = Snapshot(value for held in (*names, *classes.values()) for value in held.values())
+    outside = [Outside.of(module) for module in modules]
+    try:
+        yield
+    finally:
+        try:
+            contents.restore()
+            for module, held in zip(modules, names, strict=True):
+                vars(module).clear()
+                vars(module).update(held)
+            for cls, held in classes.items():
+                put_back(cls, held)
+            for item in outside:
+                item.restore()
+        except Exception as error:
+            raise TestsError(f"what the tests changed can't be put back: {type(error).__name__}: {error}") from error

@@ -21,7 +21,7 @@ from tla_py.classes import (
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
 from tla_py.display import show
-from tla_py.doubts import doubts_of, without_guesses
+from tla_py.doubts import doubts_of, without_guesses, without_refused
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded
@@ -30,6 +30,7 @@ from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, ModelError, load_model
 from tla_py.outside import UntrackedStateError, forgetting_imports, tracking_only_here
 from tla_py.realcode import EnvironmentDeclarationError
+from tla_py.recorded import Recorded
 from tla_py.release_cache import ReleaseError
 from tla_py.replay import ScheduleError, replay
 from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
@@ -76,11 +77,13 @@ class _Stop(Exception):
         self.code = code
 
 
-def check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
-    """Check one Python model; return its exit code."""
+def check_model(
+    path: Path, options: argparse.Namespace, tlc_options: list[TlcOption], recorded: Recorded | None = None
+) -> int:
+    """Check one Python model, with what its project's tests called it with if they were run; return its exit code."""
     try:
         with forgetting_imports():
-            return _check_model(path.resolve(), options, tlc_options)
+            return _check_model(path.resolve(), options, tlc_options, recorded)
     except _Stop as stop:
         return stop.code
     except (ModelError, ModelBehaviorError) as error:
@@ -88,14 +91,16 @@ def check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOp
         return EXIT_UNTRANSLATABLE
 
 
-def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
+def _check_model(
+    path: Path, options: argparse.Namespace, tlc_options: list[TlcOption], recorded: Recorded | None
+) -> int:
     try:
         tlc_settings = for_python_model(tlc_options, should_check_deadlock=options.check_deadlock)
     except TlcOptionError as error:
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
     try:
-        model = load_model(path)
+        model = load_model(path, recorded)
     except ModelError:
         raise
     except CALL_ERRORS as error:
@@ -103,7 +108,7 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     has_functions = bool(model.actions or _rules(model))
     if options.only_class:
         return _check_classes(model, options, tlc_options)
-    wants_classes = options.crashes or not has_functions or marks_its_methods(model)
+    wants_classes = options.crashes or not has_functions or recorded is not None or marks_its_methods(model)
     # A schedule names one model's calls: without --class, the functions'.
     if not wants_classes or not has_classes(model) or (has_functions and options.replay is not None):
         return _check_functions(model, options, tlc_options, tlc_settings)
@@ -211,7 +216,8 @@ def _say_notes(model: Model) -> None:
 def _look_further(model: Model, run: Callable[[Model], Result], options: argparse.Namespace) -> None:
     """Check again with the inputs tla-py worked out, and print what only they lead to, which is no verdict."""
     names = [action.name for action in model.actions if action.is_guessed or model.is_guessed]
-    what = f"{len(names)} more, whose inputs it worked out from the code"
+    source = "the code and its tests" if model.recorded else "the code"
+    what = f"{len(names)} more, whose inputs it worked out from {source}"
     try:
         doubts = doubts_of(model, run)
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
@@ -331,8 +337,16 @@ def _check_certain(
         return EXIT_COMMAND_LINE
 
     def run_the_python() -> int:
-        result = _check_directly(model, {**settings, **real_code})
-        _report(model, result, time.monotonic() - started, replay_options=_replay_options(options))
+        checked = model
+        if model.recorded is None:
+            result = _check_directly(model, {**settings, **real_code})
+        else:
+            checked, result, left_out = without_refused(
+                model, lambda rest: _check_directly(rest, {**settings, **real_code})
+            )
+            for name, reason in left_out:
+                print(f"tla-py calls no {name}: {reason}")
+        _report(checked, result, time.monotonic() - started, replay_options=_replay_options(options))
         return EXIT_CODES[result.outcome]
 
     if engine == "python":

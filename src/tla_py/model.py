@@ -13,6 +13,7 @@ import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
 from tla_py.domains import UnlistableTypeError, combined, list_values
@@ -23,10 +24,13 @@ from tla_py.hints import type_hints
 from tla_py.outside import Outside
 from tla_py.properties import KIND_ATTRIBUTE, DeclarationError, Declarations, PropertyKind, read_declarations
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE, METHOD_ATTRIBUTE, environment_of
-from tla_py.signatures import arguments_of, parameter_domains, rests_on_a_guess
+from tla_py.signatures import arguments_of, calls_seen, parameter_domains, rests_on_a_guess
 from tla_py.toplevel import live_definitions
 from tla_py.trials import settled
 from tla_py.writes import state_writes
+
+if TYPE_CHECKING:
+    from tla_py.recorded import Recorded
 
 State = dict[str, object]
 
@@ -121,6 +125,8 @@ class Model:
     is_guessed: bool = False
     # The project's values the search doesn't track, which a check must leave as they were, and its caches.
     untouched: Outside = field(default_factory=Outside)
+    # What the project's tests called the code with, when they were run for it.
+    recorded: "Recorded | None" = None
 
     @property
     def is_async(self) -> bool:
@@ -139,13 +145,13 @@ class Model:
         return {name: getattr(self.module, name) for name in self.state_names}
 
 
-def load_model(path: Path) -> Model:
-    """Import the file and classify every top-level name in it."""
+def load_model(path: Path, recorded: "Recorded | None" = None) -> Model:
+    """Import the file and classify every top-level name in it; the file its tests ran on is not imported again."""
     # Tracebacks name the absolute path; telling the model's own raise apart depends on matching it.
     path = path.resolve()
     source = path.read_text()
     tree = ast.parse(source, filename=str(path))
-    module = _import(path)
+    module = (recorded.modules.get(path) if recorded else None) or import_file(path)
 
     statements = live_definitions(tree, module)
     function_nodes = _function_nodes(statements)
@@ -223,7 +229,7 @@ def load_model(path: Path) -> Model:
         found: list[str] = [target.note] if target.note else []
         try:
             domains = parameter_domains(target.definition, parameters, found)
-            argument_lists = arguments_of(domains, found)
+            argument_lists = arguments_of(domains, found, calls_seen(target.definition, parameters))
         except UnlistableTypeError as error:
             skipped.append((name, str(error)))
             continue
@@ -264,6 +270,7 @@ def load_model(path: Path) -> Model:
             unmarked_rules=tuple(unmarked_rules),
             untouched=outside,
             is_guessed=rests_on_a_guess(unset_notes),
+            recorded=recorded,
         ),
         is_guarded=True,
     )
@@ -343,7 +350,8 @@ def _method_target(name: str, value: object, module: types.ModuleType, state_nam
     return Target(call, inspect.unwrap(method.__func__), "", runs_definition_only=False, kind=CallKind.METHOD)
 
 
-def _import(path: Path) -> types.ModuleType:
+def import_file(path: Path) -> types.ModuleType:
+    """Import a file, by its dotted name when it is inside a package."""
     package_root = _package_root(path)
     if package_root != path.parent:
         # Inside a package: import it by its dotted name so relative imports resolve.

@@ -32,6 +32,8 @@ from tla_py.verdict import Result
 CLASS_MAX_STATES = 20_000
 # How many of the objects the tests made a check starts from.
 SEEN_OBJECTS = 12
+# How many calls a class's check may take when its tests give it inputs, which are many.
+SEEN_CALLS = 50_000
 # To make all of a class's objects and read its methods.
 READING_SECONDS = 20.0
 
@@ -64,6 +66,14 @@ def class_models(model: Model, only: str | None = None) -> ClassModels:
             # Its metaclass, __getattr__ or __deepcopy__ ran and raised: that costs this class, not the file.
             unchecked.append((cls.__name__, f"reading it raised {type(error).__name__}: {error}"))
     return ClassModels(tuple(models), tuple(unchecked))
+
+
+def most_states(model: Model) -> int:
+    """How many states of a class a check visits at most."""
+    if model.recorded is None:
+        return CLASS_MAX_STATES
+    calls = sum(len(action.argument_lists) for action in model.actions)
+    return min(CLASS_MAX_STATES, max(len(model.initial_states) + 1, SEEN_CALLS // max(calls, 1)))
 
 
 def has_classes(model: Model) -> bool:

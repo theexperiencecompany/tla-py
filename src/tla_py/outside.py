@@ -252,8 +252,11 @@ def project_modules(module: types.ModuleType) -> list[types.ModuleType]:
 def is_project_module(module: types.ModuleType) -> bool:
     """True for a module whose source is neither the standard library's, an installed package's nor tla-py's."""
     source = getattr(module, "__file__", None)
-    if not source or not str(source).endswith(".py"):
-        return False
+    return bool(source) and str(source).endswith(".py") and is_project_file(str(source))
+
+
+@functools.lru_cache(maxsize=10_000)
+def is_project_file(source: str) -> bool:
     path = Path(source).resolve()
     return not (
         LIBRARY_FOLDERS & set(path.parts) or any(path.is_relative_to(root) for root in (*LIBRARY_ROOTS, PACKAGE))

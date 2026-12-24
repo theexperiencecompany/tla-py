@@ -6,13 +6,15 @@ import types
 import typing
 from collections.abc import Iterable, Sequence
 
-from tla_py.domains import KEYWORD_NAMES, SAMPLE, UnlistableTypeError, combined, distinct, list_values, spread
+from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, combined, distinct, list_values, spread
 from tla_py.evidence import Guess, OneOf, evidence_of, hints_with_evidence
 from tla_py.guard import CALL_ERRORS
 from tla_py.hints import UnresolvedHint, type_hints
 
 # How many of the values the tests gave one parameter are tried with every value of the others.
 SEEN_VALUES = 12
+# How many argument lists a function its tests call is called with: every state gets each of them.
+SEEN_LISTS = 100
 
 
 def parameter_domains(
@@ -90,9 +92,9 @@ def arguments_of(
     domains: list[tuple[object, ...]], notes: list[str], seen: Sequence[tuple[object, ...]] = ()
 ) -> tuple[tuple[object, ...], ...]:
     """Every argument list the domains make, or when there are too many to try a sample, with those seen in it."""
-    lists, is_every = combined(domains)
+    lists, is_every = combined(domains, SEEN_LISTS if seen else MAX_VALUES)
     if not is_every:
-        lists = distinct([*spread(seen, SAMPLE // 2), *lists])
+        lists = distinct([*spread(seen, SEEN_LISTS // 4), *lists])
         count = math.prod(len(domain) for domain in domains)
         notes.append(f"with {len(lists):,} of the {count:,} argument lists its parameters make, a sample")
     return tuple(lists)

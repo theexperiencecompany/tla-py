@@ -38,12 +38,12 @@ def test_too_small():
 def project(tmp_path: Path):
     """Write files, run tla-py on them in a process of its own, as pytest can't run inside pytest."""
 
-    def run(files: dict[str, str], *arguments: str) -> tuple[int, str]:
+    def run(files: dict[str, str], *arguments: str, first: str = "") -> tuple[int, str]:
         for name, text in files.items():
             path = tmp_path / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        command = [sys.executable, "-c", "from tla_py.cli import main; main()", *arguments]
+        command = [sys.executable, "-c", f"{first}\nfrom tla_py.cli import main; main()", *arguments]
         ended = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=60)  # noqa: S603
         return ended.returncode, ended.stdout + ended.stderr
 
@@ -240,13 +240,16 @@ def test_more_failing_places_than_are_shown_are_counted(project):
 
 
 def test_a_search_that_takes_too_long_stops_and_says_so(project):
-    code = (
-        "ticks = []\n\nclass Meter:\n    def __init__(self):\n        self.seen = 0\n\n"
-        "    def tick(self):\n        self.seen += sum(range(400_000)) > 0\n        ticks.append(self.seen)\n"
-    )
-    tests = "from meter import Meter\ndef test_it():\n    Meter().tick()\n"
-    _, out = project({"meter.py": code, "test_meter.py": tests}, "meter.py", "--tests", "test_meter.py")
-    assert "tla-py stopped looking for crashes after 15 seconds: there may be more." in out
+    files = {
+        "meter.py": (
+            "class Meter:\n    def __init__(self):\n        self.seen = 0\n\n"
+            "    def tick(self):\n        self.seen += sum(range(400_000)) > 0\n"
+        ),
+        "test_meter.py": "from meter import Meter\ndef test_it():\n    Meter().tick()\n",
+    }
+    soon = "from tla_py import doubts; doubts.SEARCH_SECONDS = 0.2"
+    _, out = project(files, "meter.py", "--tests", "test_meter.py", first=soon)
+    assert "tla-py stopped looking for crashes after 0.2 seconds: there may be more." in out
 
 
 def test_tests_that_run_threads_of_their_own_are_recorded(project):

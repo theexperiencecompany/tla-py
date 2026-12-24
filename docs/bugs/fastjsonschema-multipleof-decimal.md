@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: _BaseAddress.__eq__ changes state, which tla-py doesn't translate (line 12)"
 found_by: crash
 ---
-# fastjsonschema.validate({"multipleOf": 0.1}, Decimal("0.3")) raises InvalidOperation, not validating
+# `fastjsonschema.validate({"multipleOf": 0.1}, Decimal("0.3"))` raises `InvalidOperation`, not validating
 
 A schema with a fractional `multipleOf` calls `Decimal(repr(data))`, which turns a `Decimal` into the string `Decimal('0.3')` and raises `decimal.InvalidOperation`. The subsequent overflow check also divides a `Decimal` by a float directly.
 

@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: in json.loads: tla-py holds a character past ASCII only when it has no case and is no letter, digit or space, not '\\ufeff' (in '\\ufeff')"
 found_by: crash
 ---
-# parse_token_response(...).scopes raises TypeError when the token omits the optional scope
+# `parse_token_response(...).scopes` raises `TypeError` when the token omits the optional `scope`
 
 `parse_token_response` accepts a valid token response with no `scope` parameter (the grant may equal the requested scope), leaving both scope sets `None`. The `scopes`, `old_scopes`, `missing_scopes`, and `additional_scopes` properties then call `list()` or subtract `None` and raise `TypeError`.
 

@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 8)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 rejects modern rgb() colors that mix percentages and numbers.
+# tinycss2 rejects modern `rgb()` colors that mix percentages and numbers
 
 `parse_color("rgb(100% 0 0)")` returns None, although CSS Color 4 modern syntax allows percentages and numbers to be freely mixed. Only the legacy comma syntax requires all components to use one type.
 

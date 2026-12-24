@@ -11,7 +11,7 @@ blocked: "tla-py can't translate keyword arguments to num2words (line 11)"
 found_by: crash
 issue: savoirfairelinux/num2words#731
 ---
-# num2words raises IndexError for small or large Italian floats.
+# num2words raises `IndexError` for small or large Italian floats
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

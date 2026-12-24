@@ -11,7 +11,7 @@ blocked: "tla-py can't check model.py with TLC: in html5lib.treebuilders.getTree
 found_by: roundtrip
 issue: html5lib/html5lib-python#618
 ---
-# html5lib serializes `<pre>\n\nfoo</pre>` as `<pre>\nfoo</pre>`, dropping a line on every round trip.
+# html5lib serializes `<pre>\n\nfoo</pre>` as `<pre>\nfoo</pre>`, dropping a line on every round trip
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

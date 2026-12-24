@@ -12,7 +12,7 @@ found_by: crash
 issue: none
 issue_reason: skipped
 ---
-# Markup("{0:{1}}").format(1, ">10") raises ValueError instead of returning '         1'.
+# `Markup("{0:{1}}").format(1, ">10")` raises `ValueError` instead of returning `'         1'`
 
 Formatting an integer with a nested width specifier crashes: `Markup("{0:{1}}").format(1, ">10")` raises `ValueError: Invalid format specifier '&gt;10' for object of type 'int'`. Plain `str` formatting returns `'         1'`, and the same happens with `Markup("{0:{1}}").format("<x>", "<10")`.
 

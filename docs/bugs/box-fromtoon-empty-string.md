@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the call to Box.from_toon (line 13)"
 found_by: empty document boundary
 ---
-# Box.from_toon("") raises BoxError instead of returning an empty Box.
+# `Box.from_toon("")` raises `BoxError` instead of returning an empty `Box`
 
 `Box.from_toon("")` raises `BoxError: from_toon requires a string or filename`, while `Box.from_toon(" ")` returns an empty `Box({})`. The TOON decoder accepts an empty document as `{}`, but Box's `_from_toon` checks the string for truthiness and treats `""` as missing.
 

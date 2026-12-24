@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the call to Box.from_toml (line 13)"
 found_by: empty document boundary
 ---
-# Box.from_toml("") raises BoxError instead of returning an empty Box.
+# `Box.from_toml("")` raises `BoxError` instead of returning an empty `Box`
 
 `Box.from_toml("")` raises `BoxError: from_toml requires a string or filename`, while `Box.from_toml(" ")` and `Box.from_toml("\n")` return an empty `Box({})`. An empty TOML document is valid and parses to an empty mapping.
 

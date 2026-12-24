@@ -12,7 +12,7 @@ found_by: case-insensitive scheme contract
 issue: none
 issue_reason: skipped
 ---
-# werkzeug Authorization('Basic', ...) emits parameters instead of a Basic token.
+# werkzeug `Authorization('Basic', ...)` emits parameters instead of a Basic token
 
 `Authorization("Basic", {"username": "user", "password": "pass"}).to_header()` returns `"Basic username=user, password=pass"` instead of the Basic-encoded token `"Basic dXNlcjpwYXNz"`. The lowercase spelling `"basic"` produces the correct token, even though HTTP auth schemes are case-insensitive.
 

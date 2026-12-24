@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py holds a character past ASCII only when it has no case and is no letter, digit or space, not '\xa0' (in 'Hello\xa0World')"
 found_by: output contract
 ---
-# boltons.slugify("a—b", ascii=True) returns b"a?b", not b"a_b".
+# `boltons.slugify("a—b", ascii=True)` returns `b"a?b"`, not `b"a_b"`
 
 `boltons.strutils.slugify("a—b", ascii=True)` returns `b"a?b"` with a literal question mark, and `slugify("Hello\u00a0World", ascii=True)` returns `b"hello world"` with a space. The function only splits on ASCII punctuation and ASCII whitespace before `asciify`, so non-ASCII punctuation and no-break spaces remain inside tokens.
 

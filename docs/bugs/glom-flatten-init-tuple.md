@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate a call that changes state inside GeneratorExp (line 252); call it in a statement of its own"
 found_by: documented init contract
 ---
-# glom.flatten([[1], [2]], init=tuple) raises TypeError, not (1, 2).
+# `glom.flatten([[1], [2]], init=tuple)` raises `TypeError`, not `(1, 2)`
 
 `glom.flatten([[1], [2]], init=tuple)` raises `GlomError.wrap(TypeError)` (`can only concatenate tuple (not "list") to tuple`) instead of returning `(1, 2)`. The `flatten` docstring lists `tuple` as a common `init`, and `Flatten(init=tuple)` hits the same failure.
 

@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't translate the method .is_valid_httpdate (line 15)"
 issue: jamielinux/httpdate#12
 ---
-# httpdate formats HTTP dates with locale-dependent weekday and month names.
+# httpdate formats HTTP dates with locale-dependent weekday and month names
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

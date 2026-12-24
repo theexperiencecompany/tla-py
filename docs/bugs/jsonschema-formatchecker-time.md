@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate a value of type FormatChecker to TLA+"
 found_by: agreement
 ---
-# FormatChecker().conforms("12:30:00Z", "time") returns False, not True
+# `FormatChecker().conforms("12:30:00Z", "time")` returns `False`, not `True`
 
 The default `FormatChecker()` validates the `time` format with the draft-3 `is_draft3_time` checker, which rejects timezone offsets and accepts times without one. `Draft7Validator.FORMAT_CHECKER` and `Draft202012Validator.FORMAT_CHECKER` use the modern RFC 3339 `is_time` checker and return the opposite result.
 

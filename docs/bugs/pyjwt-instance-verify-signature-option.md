@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate a value of type module to TLA+"
 found_by: output contract
 ---
-# PyJWT(options={"verify_signature": False}).decode(token, wrong_key) raises InvalidSignatureError, not decoding
+# `PyJWT(options={"verify_signature": False}).decode(token, wrong_key)` raises `InvalidSignatureError`, not decoding
 
 An instance created with `PyJWT(options={"verify_signature": False})` ignores its own option when decoding a token whose signature does not match the supplied key. `decode_complete` takes `verify_signature = True` whenever its per-call `options` argument is `None`, overriding the instance's merged options.
 

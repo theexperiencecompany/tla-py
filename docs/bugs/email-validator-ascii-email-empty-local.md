@@ -11,7 +11,7 @@ blocked: "tla-py can't translate keyword arguments to validate_email (line 9)"
 issue: none
 issue_reason: skipped
 ---
-# email-validator leaves ascii_email unset when an empty local part is allowed.
+# email-validator leaves `ascii_email` unset when an empty local part is allowed
 
 `validate_email("@example.com", allow_empty_local=True, check_deliverability=False)` returns `normalized="@example.com"`, `ascii_local_part=""`, `ascii_domain="example.com"`, but `ascii_email=None`. The README says `ascii_email` is present whenever an ASCII-only form exists.
 

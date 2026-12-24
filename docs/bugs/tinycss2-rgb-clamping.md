@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 8)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 does not clamp out-of-range rgb() components at parse time.
+# tinycss2 does not clamp out-of-range `rgb()` components at parse time
 
 `parse_color("rgb(300 -50 0)")` returns sRGB coordinates `(1.176..., -0.196..., 0)`. CSS Color 4 says RGB values outside the reference ranges are clamped to `[0,255]` / `[0,100%]` at parsed-value time, so the result should be `(1, 0, 0)`.
 

@@ -10,7 +10,7 @@ engine: tlc
 blocked: none
 found_by: output contract
 ---
-# parse_options_header('form-data; filename="\\\\server\\share\\file.txt"') returns `\server\share\file.txt`, not `file.txt`
+# `parse_options_header('form-data; filename="\\server\share\file.txt"')` returns `\server\share\file.txt`, not `file.txt`
 
 `parse_options_header` strips a Windows full path from `filename` only after unescaping quoted backslashes. Unescaping turns the leading UNC `\\` into a single `\`, so the `val[:2] == "\\\\"` check never matches and the UNC path is returned with its directory components.
 

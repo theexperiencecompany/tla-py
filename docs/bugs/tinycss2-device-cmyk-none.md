@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 9)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 crashes on valid device-cmyk() colors containing none.
+# tinycss2 crashes on valid `device-cmyk()` colors containing `none`
 
 `parse_color5("device-cmyk(none 0 0 0)")` raises `TypeError: float() argument must be a string or a real number, not 'NoneType'`. CSS Color 5 defines modern `device-cmyk()` components as `<number> | <percentage> | none`, and `parse_color` promises None or a Color, not a crash.
 

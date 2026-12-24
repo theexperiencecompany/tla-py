@@ -6,6 +6,7 @@ which alone gives the verdict, then with the guessed ones too. What only the sec
 
 import contextlib
 import functools
+import inspect
 import math
 import time
 from collections.abc import Callable
@@ -283,7 +284,7 @@ def _is_to_be_expected(error: BaseException, model: Model, action: Action, given
         return True
     if refuses_what_was_passed(error, given) or place_of(error)[0] in model.recorded.test_files:  # type: ignore[union-attr]
         return True
-    if isinstance(error, TypeError) and model.checked_class and given:
+    if isinstance(error, TypeError) and given and _is_called_on_an_object(model, action):
         # The arguments came from a call on another object, which may hold things of other types.
         return True
     if not isinstance(error, LookupError | ValueError | TypeError):
@@ -292,6 +293,13 @@ def _is_to_be_expected(error: BaseException, model: Model, action: Action, given
     checked = getattr(model.module, model.checked_class) if model.checked_class else object
     is_built_in = any(kind in BUILT_IN and hasattr(kind, name) for kind in checked.__mro__)
     return is_built_in or (name in CONTAINER_METHODS and not isinstance(error, TypeError))
+
+
+def _is_called_on_an_object(model: Model, action: Action) -> bool:
+    if not model.checked_class:
+        return False
+    method = inspect.getattr_static(getattr(model.module, model.checked_class), action.name.rpartition(".")[2])
+    return not isinstance(method, classmethod | staticmethod)
 
 
 def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:

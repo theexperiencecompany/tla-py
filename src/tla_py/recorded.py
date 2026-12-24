@@ -67,6 +67,8 @@ class _Watched:
 
     function: types.FunctionType
     is_method: bool
+    # A constructor: what it leaves is wanted, not what it was given.
+    is_making: bool = False
     calls: list[dict[str, object]] = field(default_factory=list)
     keys: set[object] = field(default_factory=set)
     copies: int = 0
@@ -129,7 +131,8 @@ class _Recorder:
             last = "\n".join(f"  {line}" for line in said.getvalue().splitlines()[-SHOWN_LINES:])
             raise TestsError(f"no test ran. pytest said:\n{last}")
         for item in self.watched.values():
-            evidence_of(item.function).seen[:] = item.calls
+            if not item.is_making:
+                evidence_of(item.function).seen[:] = item.calls
         for made in self.found.objects.values():
             # From the emptiest to the fullest: a few taken evenly then hold both, where most bugs are.
             made.sort(key=lambda one: self.sizes[id(one)])
@@ -154,14 +157,15 @@ class _Recorder:
                     self._add(resolve(name, value, module).definition, is_method=False)
         for cls in own_classes(module):
             self.classes.add(cls)
+            self._add(inspect.getattr_static(cls, "__init__", None), is_method=True, is_making=True)
             for name, method in methods_of(cls):
                 # A static method gets no object, and a class method gets the class.
                 is_method = not isinstance(inspect.getattr_static(cls, name), staticmethod | classmethod)
                 self._add(inspect.unwrap(method), is_method=is_method)  # type: ignore[arg-type]
 
-    def _add(self, function: object, *, is_method: bool) -> None:
+    def _add(self, function: object, *, is_method: bool, is_making: bool = False) -> None:
         if isinstance(function, types.FunctionType):
-            self.watched[id(function.__code__)] = _Watched(function, is_method)
+            self.watched[id(function.__code__)] = _Watched(function, is_method, is_making)
 
     @contextlib.contextmanager
     def _listening(self) -> Iterator[None]:
@@ -196,6 +200,9 @@ class _Recorder:
             return
         item.in_test[self.test] += 1
         frame = sys._getframe(1)
+        if item.is_making:
+            self.open[id(frame)] = {}
+            return
         names = code.co_varnames[: _parameter_count(code)]
         held = {name: frame.f_locals[name] for name in names if name in frame.f_locals}
         receiver = held.pop(names[0], None) if item.is_method and names else None
@@ -207,8 +214,14 @@ class _Recorder:
 
     def _returns(self, code: types.CodeType, _offset: int, _result: object) -> None:
         item = self.watched.get(id(code))
-        arguments = self.open.pop(id(sys._getframe(1)), None)
+        frame = sys._getframe(1)
+        arguments = self.open.pop(id(frame), None)
         if item is None or arguments is None:
+            return
+        if item.is_making:
+            made = frame.f_locals.get(code.co_varnames[0])
+            if type(made) in self.classes and not _is_inside_a_call_on(made, frame.f_back):
+                self._keep_object(item, made)
             return
         if self._is_new(item, tuple(arguments.values()), item.keys) is not False:
             item.calls.append(arguments)

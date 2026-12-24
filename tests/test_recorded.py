@@ -420,3 +420,29 @@ def test_the_emptiest_object_the_tests_made_is_always_tried(project):
     _, out = project({"rows.py": code, "test_rows.py": tests}, "rows.py", "--tests", "test_rows.py")
     assert "IndexError: list index out of range" in out
     assert "after Rows.first()" in out
+
+
+def test_every_argument_is_tried_empty(project):
+    code = (
+        "class Sheet:\n    def __init__(self, rows):\n        self.rows = rows\n\n    @classmethod\n"
+        "    def read(cls, text=None, path=None):\n        return cls((text or path.read_text()).split(','))\n"
+    )
+    tests = "from sheet import Sheet\ndef test_it():\n    assert Sheet.read('a,b').rows == ['a', 'b']\n"
+    ended, out = project({"sheet.py": code, "test_sheet.py": tests}, "sheet.py", "--tests", "test_sheet.py")
+    assert "AttributeError: 'NoneType' object has no attribute 'read_text'" in out
+    assert "after Sheet.read('', None)" in out
+    assert ended == 3
+
+
+def test_a_file_of_functions_and_classes_without_a_rule_has_no_verdict(project):
+    code = "def one():\n    return 1\n\nclass Two:\n    def two(self):\n        return 2\n"
+    tests = "from few import Two, one\ndef test_it():\n    assert one() + Two().two() == 3\n"
+    assert project({"few.py": code, "test_few.py": tests}, "few.py", "--tests", "test_few.py")[0] == 3
+
+
+def test_a_long_argument_is_shown_short(project):
+    tests = "from last import last\ndef test_it():\n    assert last(['word'] * 900, 3) == 'word'\n"
+    code = "def last(words, at):\n    return words[-at]\n"
+    _, out = project({"last.py": code, "test_last.py": tests}, "last.py", "--tests", "test_last.py")
+    assert "IndexError" in out
+    assert max(map(len, out.splitlines())) < 500

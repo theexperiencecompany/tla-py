@@ -22,7 +22,7 @@ from tla_py.classes import (
 )
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
-from tla_py.display import show
+from tla_py.display import shortened, show
 from tla_py.doubts import SEARCH_SECONDS, check_rules, doubts_of, without_guesses
 from tla_py.evidence import Guess
 from tla_py.fingerprint import UnsupportedValueError
@@ -122,7 +122,7 @@ def _check_model(
     if has_functions:
         with tracking_only_here(model.module, model.untouched):
             codes.append(_check_functions(model, options, tlc_options, tlc_settings))
-    codes.append(_check_classes(model, options, tlc_options, is_all=not has_functions))
+    codes.append(_check_classes(model, options, tlc_options, is_all=not has_functions or recorded is not None))
     if recorded is not None and 0 in codes:
         # Functions without a rule say nothing against the classes whose rules held, nor the other way round.
         codes = [code for code in codes if code != EXIT_UNTRANSLATABLE]
@@ -246,7 +246,7 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     try:
         doubts = doubts_of(model, run)
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
-        print(f"tla-py calls {what}, but can't follow them: {error}")
+        print(f"tla-py calls {what}, but can't follow them: {shortened(str(error))}")
         return
     if doubts.unconfirmed:
         print(f"tla-py left out {doubts.unconfirmed} crashes that plain calls, outside its search, don't repeat.")
@@ -260,8 +260,8 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     print(f"Worth a look: tla-py also called {what}. These don't fail the check, as {reason}.")
     for doubt in doubts.found:
         steps = [step.label for step in doubt.result.trace if step.label != INITIAL_LABEL]
-        print(f"  {doubt.result.message}")
-        print(f"    after {', then '.join(steps)}")
+        print(f"  {shortened(doubt.result.message)}")
+        print(f"    after {', then '.join(map(shortened, steps))}")
         for reason in doubt.goes_by:
             if not reason.is_from_tests:
                 print(f"    if {reason}")

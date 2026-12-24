@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tla_py.domains import UnlistableTypeError, distinct, spread
-from tla_py.evidence import Evidence, Guess, evidence_of
+from tla_py.evidence import MAX_DEEP, Evidence, Guess, evidence_of
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent, time_limit
 from tla_py.raising import is_raised_by_statement, place_of
@@ -106,7 +106,11 @@ def _with_variations(
         if isinstance(ending, str):
             refused.append(ending)
             raise UnusableError
-        return None if ending.error is None else (type(ending.error), place_of(ending.error))
+        if ending.error is None:
+            return None
+        # A refusal of the argument itself doesn't stand for one of a value the code made from it.
+        is_refusal = refuses_what_was_passed(ending.error, ending.arguments)
+        return type(ending.error), place_of(ending.error), is_refusal
 
     return variations(action.name, spread(seen, SEEN_AGAIN), failure), refused
 
@@ -286,6 +290,21 @@ def _parts(value: object, use: Use) -> Iterator[tuple[object, Use]]:
                 yield from _parts(item, use.attributes[name])
 
 
+def refuses_what_was_passed(error: BaseException, given: tuple[object, ...]) -> bool:
+    """Whether Python refused a value a caller passed as it was: float("x"), or a key the caller's dict lacks."""
+    if not isinstance(error, ValueError | KeyError):
+        return False
+    passed = {id(part) for value in given for part in _everything_in(value)}
+    return any(id(value) in passed for value in values_at_fault(error))
+
+
+def _everything_in(value: object, deep: int = 0) -> Iterator[object]:
+    yield value
+    if deep < MAX_DEEP and isinstance(value, list | tuple | dict):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _everything_in(item, deep + 1)
+
+
 def values_at_fault(error: BaseException | None) -> list[object]:
     """The values the expression that raised works on, in the innermost call where one can be read."""
     traces = []
@@ -317,7 +336,8 @@ def _operands(node: ast.AST | None) -> list[ast.expr]:
         case ast.Subscript(value=value):
             return [value]
         case ast.Call(func=function, args=arguments, keywords=keywords):
-            return [function, *arguments, *(keyword.value for keyword in keywords)]
+            holder = [function.value] if isinstance(function, ast.Attribute) else []
+            return [function, *holder, *arguments, *(keyword.value for keyword in keywords)]
         case ast.Name() | ast.Attribute():
             return [node]
     return []

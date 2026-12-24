@@ -289,3 +289,27 @@ def test_a_class_named_like_a_built_in_does_not_hide_it(project):
     _, out = project({"flag.py": code, "test_flag.py": tests}, "flag.py", "--tests", "test_flag.py")
     assert "not callable" not in out
     assert "called 1 of Bool" in out
+
+
+def test_a_crash_tla_py_itself_causes_is_not_reported(project):
+    code = (
+        "import datetime\n\nseen = []\n\nclass Day(datetime.datetime):\n    note = 'x'\n\n"
+        "def stamp(name):\n    seen.append(name)\n    day = datetime.datetime(2024, 1, 1)\n"
+        "    if type(day) is not type(KNOWN):\n        return day.note\n    return name[0]\n\n"
+        "KNOWN = datetime.datetime(2024, 1, 1)\n"
+    )
+    tests = "from days import stamp\ndef test_it():\n    assert stamp('ab') == 'a'\n"
+    _, out = project({"days.py": code, "test_days.py": tests}, "days.py", "--tests", "test_days.py")
+    assert "has no attribute 'note'" not in out
+    assert "IndexError: string index out of range" in out
+
+
+def test_a_value_python_refuses_as_it_was_passed_is_no_finding(project):
+    code = (
+        "def whole(text):\n    return int(text)\n\n"
+        "def total(text):\n    return sum(int(part) for part in text.split('+'))\n"
+    )
+    tests = "from add import total, whole\ndef test_it():\n    assert whole('12') == 12 and total('1+2') == 3\n"
+    _, out = project({"add.py": code, "test_add.py": tests}, "add.py", "--tests", "test_add.py")
+    assert "at add.py:2" not in out
+    assert "at add.py:5" in out

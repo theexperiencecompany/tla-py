@@ -8,6 +8,7 @@ import contextlib
 import random
 import re
 import sys
+import time
 import types
 from collections.abc import Callable, Iterator, Sequence
 
@@ -20,6 +21,8 @@ LINE = sys.monitoring.events.LINE
 TRIED = 1_000
 FRUITLESS = 300
 KEPT = 30
+# Calls that wait, for a timeout say, may not hold a function's turn up longer than this.
+VARY_SECONDS = 5.0
 WORDS = re.compile(r"\w+|\s+|[^\w\s]")
 PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
 MARKS = (" ", "\t", "\n", "\\", "/", ".", ",", "%", "'", '"', "-", "(", ")", "0", "é", "\ufeff")
@@ -58,9 +61,9 @@ def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments],
     with _new_lines() as lines:
         for arguments in seen:
             is_news(arguments)
-        most, fruitless = len(pool) + KEPT, 0
+        most, fruitless, ends = len(pool) + KEPT, 0, time.monotonic() + VARY_SECONDS
         for _ in range(TRIED if any(map(_can_vary, pool)) else 0):
-            if fruitless == FRUITLESS or len(pool) == most:
+            if fruitless == FRUITLESS or len(pool) == most or time.monotonic() > ends:
                 break
             fruitless = 0 if is_news(_changed(choose.choice(pool), pool, choose)) else fruitless + 1
     return pool

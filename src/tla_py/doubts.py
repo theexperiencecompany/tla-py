@@ -16,7 +16,7 @@ from tla_py.fingerprint import BUILT_IN
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.model import Action, Model, ModelError
 from tla_py.raising import NotAStepError, is_raised_by_statement, place_of
-from tla_py.trials import GuessRefusedError, values_at_fault
+from tla_py.trials import GuessRefusedError, refuses_what_was_passed, values_at_fault
 from tla_py.verdict import Outcome, Result
 
 # How many findings are shown for one file or class.
@@ -42,11 +42,15 @@ class Doubt:
 
 @dataclass(frozen=True)
 class Doubts:
-    """What a search found, how many more places it saw calls fail at, and whether it ran to its end."""
+    """What a search found, how many more places it saw calls fail at, and whether it ran to its end.
+
+    unconfirmed counts the findings that plain calls didn't repeat: tla-py's own doing, a clock it stops say.
+    """
 
     found: tuple[Doubt, ...]
     others: int
     is_complete: bool
+    unconfirmed: int
 
 
 def without_guesses(model: Model) -> Model | None:
@@ -70,6 +74,7 @@ def doubts_of(model: Model, run: Callable[[Model], Result]) -> Doubts:
     One search notes every place, then one for each place finds the shortest way there.
     """
     search = _Search(seconds=math.inf if model.recorded is None else SEARCH_SECONDS)
+    plain, unconfirmed = model, 0
     model = replace(model, actions=tuple(_watched(search, model, action) for action in model.actions))
     found, model = _noted(search, model, run)
     shown = list(search.places)[: MAX_DOUBTS - len(found)]
@@ -79,9 +84,47 @@ def doubts_of(model: Model, run: Callable[[Model], Result]) -> Doubts:
         result, *_ = _run_guarded(model, run)
         if result is not None and result.error is not None and _kind(result.error) == kind:
             blamed = _last_doubtful(model, result)
-            if blamed is not None:
+            if not _happens_again(plain, result):
+                unconfirmed += 1
+            elif blamed is not None:
                 found.append(Doubt(result, blamed, _guesses(model, blamed)))
-    return Doubts(tuple(found), len(search.places) - len(shown), is_complete)
+    return Doubts(tuple(found), len(search.places) - len(shown), is_complete, unconfirmed)
+
+
+def _happens_again(model: Model, result: Result) -> bool:
+    """Whether the calls of a trace, made one after the other with nothing of the search around them, end the same way.
+
+    Calls that can't be told from their labels, or are async, are taken at the search's word.
+    """
+    first, *steps = result.trace
+    calls = []
+    for step in steps:
+        named = [action for action in model.actions if step.label.startswith(f"{action.name}(")]
+        call = next(
+            (
+                (action, given)
+                for action in named
+                for given in action.argument_lists
+                if action.label(given) == step.label
+            ),
+            None,
+        )
+        if call is None or call[0].is_async:
+            return True
+        calls.append(call)
+    model.untouched.restore()
+    model.restore(first.state)
+    ended = None
+    try:
+        with silent(), guarded({}):
+            for action, given in calls:
+                action.call(given)
+    except CALL_ERRORS as error:
+        ended = _kind(error)
+    finally:
+        model.untouched.restore()
+        model.restore(model.initial_states[0])
+    return result.error is not None and ended == _kind(result.error)
 
 
 def _noted(search: "_Search", model: Model, run: Callable[[Model], Result]) -> tuple[list[Doubt], Model]:
@@ -151,7 +194,8 @@ def _watched(search: _Search, model: Model, action: Action) -> Action:
         try:
             return action.function(*arguments, **keywords)
         except CALL_ERRORS as error:
-            is_expected = model.recorded is not None and _is_to_be_expected(error, model, action)
+            given = (*arguments, *keywords.values())
+            is_expected = model.recorded is not None and _is_to_be_expected(error, model, action, given)
             if is_expected or _is_wrong_guess(error, guesses):
                 raise NotAStepError from error
             search.saw(error)
@@ -200,26 +244,35 @@ def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result |
     return (None, guard.method, guard.reason) if guard.reason else (result, "", "")
 
 
-def _is_to_be_expected(error: BaseException, model: Model, action: Action) -> bool:
+def _is_to_be_expected(error: BaseException, model: Model, action: Action, given: tuple[object, ...]) -> bool:
     """Whether every caller knows a call may end so: a file that isn't there, or nothing left to pop.
 
     An error class that isn't Python's own was made to be raised, by whatever library it is. A plain LookupError is
-    what Python answers to the name of an encoding it doesn't have.
+    what Python answers to the name of an encoding it doesn't have. A ValueError or KeyError about the very value a
+    caller passed, float("x") say, is what it answers to a bad value.
     """
     if isinstance(error, OSError) or type(error).__module__ != "builtins" or type(error) is LookupError:
         return True
-    if not isinstance(error, LookupError | ValueError):
+    if refuses_what_was_passed(error, given):
+        return True
+    if not isinstance(error, LookupError | ValueError | TypeError):
         return False
     name = action.name.rpartition(".")[2]
     checked = getattr(model.module, model.checked_class) if model.checked_class else object
-    return name in CONTAINER_METHODS or any(kind in BUILT_IN and hasattr(kind, name) for kind in checked.__mro__)
+    is_built_in = any(kind in BUILT_IN and hasattr(kind, name) for kind in checked.__mro__)
+    return is_built_in or (name in CONTAINER_METHODS and not isinstance(error, TypeError))
 
 
 def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:
-    """Whether an error is about a guessed input: refused on purpose, or of a type that can't do what is asked."""
+    """Whether an error is about a guessed input: refused on purpose, or of a type that can't do what is asked.
+
+    What a test passes has the right type, and so has a small change of it.
+    """
     if is_raised_by_statement(error):
         return True
-    guessed = {kind for guess in guesses for kind in guess.kinds}
+    guessed = {kind for guess in guesses if not guess.is_from_tests for kind in guess.kinds}
+    if not guessed and any(guess.is_from_tests for guess in guesses):
+        return False
     if isinstance(error, AttributeError):
         return type(error.obj) in guessed
     if isinstance(error, TypeError | KeyError):

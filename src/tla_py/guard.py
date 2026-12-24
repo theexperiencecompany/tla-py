@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import types
+import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
@@ -177,6 +178,8 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
 
 @contextlib.contextmanager
 def silent() -> Iterator[None]:
-    """Drop what the code under check prints: it would land in the middle of the report."""
-    with contextlib.redirect_stdout(io.StringIO()):
+    """Drop what the code under check prints or warns of: it would land in the middle of the report."""
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
         yield

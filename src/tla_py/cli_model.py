@@ -2,6 +2,7 @@
 
 import argparse
 import builtins
+import contextlib
 import importlib
 import shlex
 import time
@@ -25,7 +26,7 @@ from tla_py.doubts import SEARCH_SECONDS, doubts_of, without_guesses, without_re
 from tla_py.evidence import Guess
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
-from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, ModelError, load_model
@@ -103,7 +104,8 @@ def _check_model(
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
     try:
-        model = load_model(path, recorded)
+        with contextlib.nullcontext() if recorded is None else silent():
+            model = load_model(path, recorded)
     except ModelError:
         raise
     except CALL_ERRORS as error:
@@ -135,7 +137,8 @@ def _check_classes(
     if options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
         print("tla-py checks classes by running the Python directly; options about TLA+ and TLC work only on functions")
         return EXIT_UNTRANSLATABLE if is_all else 0
-    found = class_models(model, options.only_class)
+    with contextlib.nullcontext() if model.recorded is None else silent():
+        found = class_models(model, options.only_class)
     models, unchecked = found.models, list(found.unchecked)
     if options.only_class and not models and not unchecked:
         print(f"tla-py: {model.path.name} defines no public class {options.only_class} with public methods")
@@ -238,6 +241,8 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
         print(f"tla-py calls {what}, but can't follow them: {error}")
         return
+    if doubts.unconfirmed:
+        print(f"tla-py left out {doubts.unconfirmed} crashes that plain calls, outside its search, don't repeat.")
     if not doubts.is_complete:
         print(f"tla-py stopped looking for crashes after {SEARCH_SECONDS:g} seconds: there may be more.")
     if not doubts.found:

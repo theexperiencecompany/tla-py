@@ -250,10 +250,10 @@ The two `bump` tasks are tasks 3 and 4. Tasks your actions start are numbered af
 
 The same works for:
 
-- `asyncio.gather`, `asyncio.TaskGroup`, `create_task`, `ensure_future`, and anyio task groups on the asyncio backend;
+- `asyncio.gather`, `asyncio.as_completed`, `asyncio.TaskGroup`, `create_task`, `ensure_future`, and anyio task groups on the asyncio backend;
 - waiting on an `asyncio.Queue`, `Event`, `Semaphore`, `Condition` or `Lock`;
 - cancelling: `task.cancel()`, and a `TaskGroup` cancelling the other tasks when one fails;
-- `async for` over an async generator.
+- `async for` over an async generator, and a generator or a coroutine your code holds while it waits.
 
 A call to a stand-in from any of these tasks can still pause and fail, as above.
 

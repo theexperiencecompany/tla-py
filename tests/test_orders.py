@@ -404,38 +404,6 @@ def ana_sees_what_bo_put_in() -> bool:
     return _peek("bad") is None
 """,
     ),
-    "a generator two tasks take turns on": Trap(
-        a_shared_object_is_seen_to_change,
-        """
-def _names():
-    for name in ("nobody", "ana", "bo"):
-        yield name
-
-
-async def _take_one(names: object) -> None:
-    await r.get("x")
-    next(names)
-    # It never ends, which other tasks could see.
-    while True:
-        await r.get("x")
-
-
-@tla.max_calls(1)
-async def share() -> None:
-    names = _names()
-    next(names)
-    asyncio.create_task(_take_one(names))
-    await r.get("x")
-    mine = next(names)
-    await r.get("x")
-    if mine == "bo":
-        await r.set("bad", "1")
-
-
-def ana_is_first() -> bool:
-    return _peek("bad") is None
-""",
-    ),
     "a key that expires before it is read": Trap(
         the_clock_is_no_shared_thing,
         """

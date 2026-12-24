@@ -701,6 +701,8 @@ class Run:
             for task in [*self.tasks, *self.children]:
                 if task is not None:
                     task.task._log_destroy_pending = False  # type: ignore[attr-defined]
+                    # Or asyncio.all_tasks() would still name it in the next replay, on the same loop.
+                    asyncio.tasks._unregister_task(task.task)  # type: ignore[attr-defined]
                     if task.task.done():
                         task.task._log_traceback = False  # type: ignore[attr-defined]
             determinism.take_refusal()
@@ -938,10 +940,14 @@ class Run:
             (name, self._keyed(value, f"local {name} in {where}", walk)) for name, value in values.items()
         )
         handled_key = None if handled is None else self._keyed(handled, f"the exception {where} handles", walk)
-        return locals_key, tuple(self._stack_key(item, where, walk) for item in stack), handled_key
+        awaited = _awaited_by(frame)
+        return locals_key, tuple(self._stack_key(item, awaited, where, walk) for item in stack), handled_key
 
-    def _stack_key(self, item: object, where: str, walk: StateWalk) -> object:
-        if _is_awaiting(item):
+    def _stack_key(self, item: object, awaited: object, where: str, walk: StateWalk) -> object:
+        if item is awaited:
+            walk.notice_awaited(item)
+            return ("awaiting",)
+        if _is_awaiting(item) and not isinstance(item, types.GeneratorType) and not walk.shows_all:
             return ("awaiting",)
         if isinstance(item, types.MethodType) and isinstance(item.__self__, asyncio.Lock):
             walk.hold(item.__self__)

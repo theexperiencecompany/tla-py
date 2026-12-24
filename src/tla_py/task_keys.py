@@ -12,6 +12,7 @@ import dataclasses
 import decimal
 import enum
 import functools
+import gc
 import io
 import logging
 import re
@@ -26,6 +27,8 @@ from tla_py.fingerprint import HEAP_TYPE, VALUE_TYPES, Hook, UnsupportedValueErr
 
 THREAD_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
 GENERATOR_TYPES = (types.CoroutineType, types.GeneratorType, types.AsyncGeneratorType)
+# The iterators asyncio and Python make to await a future, a coroutine or an async generator, which each holds.
+AWAIT_ITERATORS = frozenset({"FutureIter", "coroutine_wrapper", "async_generator_asend", "async_generator_athrow"})
 PIPELINE_ITERATORS = (enumerate, zip, map, filter, reversed)
 SEQUENCE_ITERATORS = tuple(
     type(iterator)
@@ -63,7 +66,7 @@ class StateWalk(_Walk):
         # object whose key doesn't say which one it is. Without it, states that differ only in that are one state.
         self.shows_all = shows_all
         self.task_name = task_name
-        # Keys a suspended frame's locals and stack: an async generator an async for holds is its frame.
+        # Keys a suspended frame's locals and stack, which is all a generator or a coroutine is.
         self.frame_contents = frame_contents
         self.addresses = False
         # The task walked now (0: module state) and how many objects were first met in it. Numbering each
@@ -146,25 +149,16 @@ class StateWalk(_Walk):
             # The object a bound method is bound to is keyed in this walk, so what it shares is seen.
             return ("method", value.__func__.__qualname__, self.key(value.__self__))  # type: ignore[attr-defined]
         name = _kind_of(kind)
-        hooked = None if self.hook is None else self.hook(value)
-        if not self.shows_all:
-            return _KEYERS[name](self, value) if hooked is None else hooked
-        if hooked is not None and hooked[0] in ("stand-in", "opaque"):  # type: ignore[index]
-            return hooked
-        if isinstance(value, BaseException):
-            return self._numbered(value, lambda: (hooked, self._more(value, (value.args, _attributes(value)))))
-        keyed = _KEYERS[name](self, value) if hooked is None else hooked
-        if id(value) not in self.numbers and not _is_constant(value, name):
+        keyed = None if self.hook is None else self.hook(value)
+        if keyed is None:
+            keyed = _KEYERS[name](self, value)
+        elif keyed[0] in ("stand-in", "opaque"):  # type: ignore[index]
+            return keyed
+        elif isinstance(value, BaseException):
+            keyed = self._error(value, keyed)
+        if self.shows_all and id(value) not in self.numbers and not _is_constant(value, name):
             self.hold(value)
         return keyed
-
-    def _more(self, value: object, hidden: object) -> object:
-        """Key something a value holds and its key leaves out; what can't be keyed is only noted."""
-        try:
-            return self.key(hidden)
-        except (UnsupportedValueError, RecursionError):
-            self.unseen = f"a {type(value).__qualname__}"
-            return None
 
     def _plain(self, value: object) -> object:
         if self.shows_all and isinstance(value, type) and not _is_importable(value):
@@ -189,7 +183,27 @@ class StateWalk(_Walk):
         except TypeError:
             self.unseen = f"a {type(value).__qualname__}"
             return None
-        return self._more(value, reduced[1:3]) if isinstance(reduced, tuple) else reduced
+        return self._attached(value, {"state": reduced[1:3]}) if isinstance(reduced, tuple) else reduced
+
+    def _error(self, value: BaseException, described: object) -> object:
+        fields = instance_fields(value)
+        if self.shows_all:
+            fields |= {name: getattr(value, name, None) for name in _built_in_members(type(value))}
+        return self._numbered(value, lambda: (described, self.key(value.args), self._attached(value, fields)))
+
+    def _attached(self, value: object, fields: dict[str, object]) -> object:
+        """Key what code attached to an error or a function; of what can't be compared, only its type.
+
+        Libraries attach whole responses and signatures. Refusing every model that meets one would lose more.
+        """
+        found = []
+        for name in sorted(fields):
+            try:
+                found.append((name, self.key(fields[name])))
+            except (UnsupportedValueError, RecursionError):
+                self.unseen = f"a {type(value).__qualname__}"
+                found.append((name, type(fields[name]).__qualname__))
+        return tuple(found)
 
     def _task(self, value: asyncio.Task) -> object:
         keyed = ("task", self.task_name(value), self._outcome(value))
@@ -199,7 +213,7 @@ class StateWalk(_Walk):
         attributes = {name: item for name, item in _attributes(value).items() if name != "order"}
         # asyncio's own names count up over the whole process.
         given = None if name.startswith("Task-") else name
-        return (*keyed, value.cancelling(), given, self._more(value, attributes))
+        return (*keyed, value.cancelling(), given, self._attached(value, attributes))
 
     def _future(self, value: asyncio.Future) -> object:
         return ("future", self._numbered(value, lambda: self._outcome(value)))
@@ -234,14 +248,36 @@ class StateWalk(_Walk):
             (getattr(value, name) for name in ("cr_frame", "gi_frame", "ag_frame") if getattr(value, name, None)),
             None,
         )
-        is_shown = self.shows_all or isinstance(value, types.AsyncGeneratorType)
-        if is_shown and frame is not None and self.frame_contents is not None:
-            # Its frame is shared state: the generator object is numbered, and keyed by what its frame holds.
-            return self._numbered(
-                value,
-                lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc, attr-defined]
-            )
-        return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
+        kind = type(value).__name__
+        if frame is None or self.frame_contents is None:
+            return (kind, value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
+        # What it does next goes by what its frame holds, and by what it waits for: the generator it yields from, say.
+        awaited = next(
+            (getattr(value, name) for name in ("cr_await", "gi_yieldfrom", "ag_await") if getattr(value, name, None)),
+            None,
+        )
+        return self._numbered(
+            value,
+            lambda: (
+                kind,
+                value.__qualname__,  # type: ignore[attr-defined]
+                frame.f_lasti,
+                self.frame_contents(value, self),  # type: ignore[misc]
+                self._awaited(awaited),
+            ),
+        )
+
+    def _awaited(self, value: object) -> object:
+        if value is None or isinstance(value, GENERATOR_TYPES):
+            return self.key(value)
+        self.notice_awaited(value)
+        held = [item for item in gc.get_referents(value) if isinstance(item, (asyncio.Future, *GENERATOR_TYPES))]
+        return (type(value).__name__, tuple(self.key(item) for item in held))
+
+    def notice_awaited(self, value: object) -> None:
+        """Note what suspended code waits in when it is an iterator of the code's own, whose state isn't keyed."""
+        if not isinstance(value, (asyncio.Future, *GENERATOR_TYPES)) and type(value).__name__ not in AWAIT_ITERATORS:
+            self.unseen = f"a {type(value).__qualname__}"
 
     def _iterator(self, value: object) -> object:
         # enumerate, zip, map, a list's iterator: what they will yield is what their reduction names.
@@ -256,17 +292,21 @@ class StateWalk(_Walk):
         return ("traceback", tuple(entries))
 
     def _function(self, value: types.FunctionType) -> object:
-        if self.shows_all and not _is_importable(value):
-            hidden = (value.__defaults__, value.__kwdefaults__, _attributes(value))
-            cells = value.__closure__ or ()
-            return self._numbered(
-                value,
-                lambda: ("function", value.__qualname__, tuple(map(self._cell, cells)), self._more(value, hidden)),
-            )
-        if not value.__closure__:
+        is_made_here = not _is_importable(value) if self.shows_all else "<locals>" in value.__qualname__
+        if not is_made_here:
             return super().key(value)
-        # A closure (a callback a framework keeps) is its code and what it captured.
-        return self._numbered(value, lambda: ("closure", value.__qualname__, tuple(map(self._cell, value.__closure__))))
+        # One made while the code runs (a callback, a lambda) is its code, what it captured and its defaults.
+        return self._numbered(
+            value,
+            lambda: (
+                "closure",
+                value.__qualname__,
+                tuple(map(self._cell, value.__closure__ or ())),
+                self.key(value.__defaults__),
+                self.key(value.__kwdefaults__),
+                self._attached(value, vars(value)),
+            ),
+        )
 
     def _slotted(self, value: object) -> object:
         return self._object(value, {name: getattr(value, name) for name in _slots(type(value)) if hasattr(value, name)})
@@ -338,6 +378,19 @@ def _is_importable(value: object) -> bool:
 def _keeps_state_in_c(cls: type) -> bool:
     """Whether a class derives from one written in C that may hold more than attributes and items."""
     return any(not base.__flags__ & HEAP_TYPE and base not in SHOWN_WHOLE for base in cls.__mro__)
+
+
+@functools.cache
+def _built_in_members(cls: type[BaseException]) -> tuple[str, ...]:
+    """What an error keeps beside its attributes: its cause, its context, an OSError's errno."""
+    return tuple(
+        name
+        for base in cls.__mro__
+        if not base.__flags__ & HEAP_TYPE
+        for name, item in vars(base).items()
+        if isinstance(item, types.MemberDescriptorType | types.GetSetDescriptorType)
+        and name not in ("__dict__", "__traceback__", "args")
+    )
 
 
 @functools.cache

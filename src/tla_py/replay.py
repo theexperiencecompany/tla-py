@@ -8,7 +8,8 @@ bug the checker found, the way a hand-written test would drive the same interlea
 from tla_py.loop import CheckedLoop
 from tla_py.model import Model
 from tla_py.realcode import environment_of
-from tla_py.tasks import Applied, Failed, Run, Transition, describe_failure, format_schedule, parse_schedule
+from tla_py.schedule import Transition, format_schedule, parse_schedule
+from tla_py.tasks import Applied, Failed, Run, describe_failure
 from tla_py.verdict import INITIAL_LABEL, Outcome, Result, Step, evaluate_properties
 
 

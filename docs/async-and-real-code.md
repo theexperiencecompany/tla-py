@@ -301,7 +301,7 @@ Things to know:
 - **Turn off failures you don't need.** `--max-faults 0` skips injected failures when the rule isn't about them. Each one multiplies the search.
 - **Use the async path.** tla-py doesn't handle threads (see [Threads](#threads)). For LangGraph, call `await graph.ainvoke(...)` with `async def` nodes.
 - **Declare library state your rule reads.** tla-py sees what your model and its tasks can reach. A cache or counter that a library keeps at module level isn't part of the state unless you declare it with `tla.state(...)`.
-- **Expect it to be slow.** A framework run checks tens of states per second, not thousands, because every state is reached by running the framework again from the start. Keep the run small (a few tool calls). A long search prints its progress every minute.
+- **Expect it to be slow.** A framework run checks tens of states per second, not thousands. A task waiting at an `await` can't be copied, so to try another order tla-py runs the framework again from the start, and goes on from there as far as it can. Keep the run small (a few tool calls). A long search prints its progress every minute.
 
 ## The same result every time
 

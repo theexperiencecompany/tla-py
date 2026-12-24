@@ -15,7 +15,8 @@ from tla_py.liveness import Tracker
 from tla_py.loop import CheckedLoop
 from tla_py.model import Model, State
 from tla_py.objects import HEAP_FIELD, Decoder
-from tla_py.tasks import Applied, Call, Failed, LockState, Resume, Run, Start, Transition, key_of, task_label
+from tla_py.schedule import Call, Resume, Start, Transition
+from tla_py.tasks import Applied, Failed, LockState, Run, key_of, task_label
 from tla_py.tla_values import TlaValueError, read_state
 from tla_py.tlc_options import DEFAULT_TLC_SETTINGS, ModelTlcSettings
 from tla_py.tlc_run import JVM_OPTIONS, PASSED_LINE, REACHED_FILE, SEARCH_OPTIONS, TlcLaunchError, find_java, search

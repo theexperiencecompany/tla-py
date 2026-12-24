@@ -92,12 +92,16 @@ class Tracker:
         """True when every constraint holds in the state the module holds."""
         return all(holds(constraint.function) for constraint in self.declarations.constraints)
 
-    def record_state(self, key: Key, *, is_initial: bool) -> None:
-        """Keep a state the search added, with the predicates that hold in it; the module holds the state."""
+    def holding(self) -> frozenset[str]:
+        """The predicates liveness reads that hold in the state the module holds."""
         if self.graph is None:
-            return
-        holding = frozenset(predicate.name for predicate in self.declarations.predicates if holds(predicate.function))
-        self.graph.add_state(key, holding, is_initial=is_initial)
+            return frozenset()
+        return frozenset(predicate.name for predicate in self.declarations.predicates if holds(predicate.function))
+
+    def record_state(self, key: Key, holding: frozenset[str], *, is_initial: bool) -> None:
+        """Keep a state the search added, with the predicates that hold in it."""
+        if self.graph is not None:
+            self.graph.add_state(key, holding, is_initial=is_initial)
 
     def step_rule_failure(self, before: State, current_key: Callable[[], Key], key: Key) -> tuple[str, str] | None:
         """The first always property the step breaks and why; the module holds the state after the step."""

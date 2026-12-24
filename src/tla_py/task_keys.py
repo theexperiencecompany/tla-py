@@ -12,6 +12,7 @@ import dataclasses
 import decimal
 import enum
 import functools
+import gc
 import logging
 import threading
 import types
@@ -40,7 +41,7 @@ class StateWalk(_Walk):
     ) -> None:
         super().__init__(hook)
         self.task_name = task_name
-        # Keys a suspended frame's locals and stack: an async generator an async for holds is its frame.
+        # Keys a suspended frame's locals and stack, which is all a generator or a coroutine is.
         self.frame_contents = frame_contents
         self.addresses = False
 
@@ -71,7 +72,7 @@ class StateWalk(_Walk):
             # The object a bound method is bound to is keyed in this walk, so what it shares is seen.
             return ("method", value.__func__.__qualname__, self.key(value.__self__))  # type: ignore[attr-defined]
         if self.hook is not None and (hooked := self.hook(value)) is not None:
-            return hooked
+            return self._error(value, hooked) if isinstance(value, BaseException) else hooked
         return _KEYERS[_kind_of(kind)](self, value)
 
     def _plain(self, value: object) -> object:
@@ -84,6 +85,22 @@ class StateWalk(_Walk):
                     f"tla-py can't compare values of type {kind.__qualname__} (from {kind.__module__})"
                 ) from error
             raise
+
+    def _error(self, value: BaseException, described: object) -> object:
+        return self._numbered(value, lambda: (described, self.key(value.args), self._attached(instance_fields(value))))
+
+    def _attached(self, fields: dict[str, object]) -> object:
+        """Key what code attached to an error or a function; of what can't be compared, only its type.
+
+        Libraries attach whole responses and signatures. Refusing every model that meets one would lose more.
+        """
+        found = []
+        for name in sorted(fields):
+            try:
+                found.append((name, self.key(fields[name])))
+            except (UnsupportedValueError, RecursionError):
+                found.append((name, type(fields[name]).__qualname__))
+        return tuple(found)
 
     def _task(self, value: asyncio.Task) -> object:
         return ("task", self.task_name(value), self._outcome(value))
@@ -121,13 +138,31 @@ class StateWalk(_Walk):
             (getattr(value, name) for name in ("cr_frame", "gi_frame", "ag_frame") if getattr(value, name, None)),
             None,
         )
-        if isinstance(value, types.AsyncGeneratorType) and frame is not None and self.frame_contents is not None:
-            # Its frame is shared state: the generator object is numbered, and keyed by what its frame holds.
-            return self._numbered(
-                value,
-                lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc]
-            )
-        return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
+        kind = type(value).__name__
+        if frame is None or self.frame_contents is None:
+            return (kind, value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
+        # What it does next goes by what its frame holds, and by what it waits for: the generator it yields from, say.
+        awaited = next(
+            (getattr(value, name) for name in ("cr_await", "gi_yieldfrom", "ag_await") if getattr(value, name, None)),
+            None,
+        )
+        return self._numbered(
+            value,
+            lambda: (
+                kind,
+                value.__qualname__,  # type: ignore[attr-defined]
+                frame.f_lasti,
+                self.frame_contents(value, self),  # type: ignore[misc]
+                self._awaited(awaited),
+            ),
+        )
+
+    def _awaited(self, value: object) -> object:
+        if value is None or isinstance(value, GENERATOR_TYPES):
+            return self.key(value)
+        # An iterator asyncio or Python made to await a future, a coroutine or an async generator, which it holds.
+        held = [item for item in gc.get_referents(value) if isinstance(item, (asyncio.Future, *GENERATOR_TYPES))]
+        return (type(value).__name__, tuple(self.key(item) for item in held))
 
     def _iterator(self, value: object) -> object:
         # enumerate, zip, map, a list's iterator: what they will yield is what their reduction names.
@@ -142,10 +177,20 @@ class StateWalk(_Walk):
         return ("traceback", tuple(entries))
 
     def _function(self, value: types.FunctionType) -> object:
-        if not value.__closure__:
+        if "<locals>" not in value.__qualname__:
             return super().key(value)
-        # A closure (a callback a framework keeps) is its code and what it captured.
-        return self._numbered(value, lambda: ("closure", value.__qualname__, tuple(map(self._cell, value.__closure__))))
+        # One made while the code runs (a callback, a lambda) is its code, what it captured and its defaults.
+        return self._numbered(
+            value,
+            lambda: (
+                "closure",
+                value.__qualname__,
+                tuple(map(self._cell, value.__closure__ or ())),
+                self.key(value.__defaults__),
+                self.key(value.__kwdefaults__),
+                self._attached(vars(value)),
+            ),
+        )
 
     def _slotted(self, value: object) -> object:
         return self._object(value, {name: getattr(value, name) for name in _slots(type(value)) if hasattr(value, name)})

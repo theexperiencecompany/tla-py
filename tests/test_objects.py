@@ -87,11 +87,13 @@ def test_a_model_that_contains_itself_is_refused_by_name():
         list_values(Node)
 
 
-def test_a_model_too_wide_names_its_widest_field():
-    with pytest.raises(
-        UnlistableTypeError, match=r"Wide, whose fields make 64,000,000 combinations.*widest field is a"
-    ):
-        list_values(Wide)
+def test_a_model_too_wide_is_tried_with_values_spread_over_every_field():
+    notes: list[str] = []
+    made = list_values(Wide, notes)
+    assert len(made) == 500
+    assert notes == ["Wide takes 500 combinations of the values its parts could, a sample"]
+    # Every one of the 400 lists a field can hold is in the sample.
+    assert {len({tuple(getattr(item, name)) for item in made}) for name in ("a", "b", "c")} == {400}
 
 
 def test_typeddict_optional_keys_may_be_absent_and_annotated_bounds_apply():
@@ -313,14 +315,16 @@ def test_an_augmented_global_whose_value_changes_it_is_refused(tmp_path: Path):
         translate(model, **SETTINGS)
 
 
-def test_a_function_with_too_many_argument_lists_names_its_widest_parameter(tmp_path: Path):
+def test_a_function_with_too_many_argument_lists_is_called_with_some_of_them(tmp_path: Path):
     model = load_model(
         _write(tmp_path, "wide_args", "def step(flags: list[bool], counts: list[int], on: bool) -> None:\n    pass\n")
     )
-    assert dict(model.skipped)["step"] == (
-        "its parameters make 12,000 argument lists, over the 10,000 limit; "
-        "its widest parameter is counts with 400 values"
-    )
+    (step,) = model.actions
+    assert (len(step.argument_lists), step.is_sampled) == (500, True)
+    assert {len({repr(chosen[position]) for chosen in step.argument_lists}) for position in range(3)} == {15, 400, 2}
+    assert model.notes["step"] == ("with 500 of the 12,000 argument lists its parameters make, a sample",)
+    with pytest.raises(TranslationError, match="too many argument lists to try them all"):
+        translate(model, is_strict_throws=False, should_check_deadlock=False, max_states=10)
 
 
 def test_a_set_of_objects_reached_after_a_step_is_a_reported_limit(tmp_path: Path, capsys):

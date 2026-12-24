@@ -6,6 +6,7 @@ import importlib
 import shlex
 import time
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
@@ -20,8 +21,10 @@ from tla_py.classes import (
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
 from tla_py.display import show
+from tla_py.doubts import doubts_of, without_guesses
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, ModelError, load_model
@@ -81,7 +84,7 @@ def check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOp
     except _Stop as stop:
         return stop.code
     except (ModelError, ModelBehaviorError) as error:
-        print(f"tla-py can't check {path.name}: {error}")
+        print(f"tla-py {error}" if str(error).startswith("can't load") else f"tla-py can't check {path.name}: {error}")
         return EXIT_UNTRANSLATABLE
 
 
@@ -91,7 +94,12 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     except TlcOptionError as error:
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
-    model = load_model(path)
+    try:
+        model = load_model(path)
+    except ModelError:
+        raise
+    except CALL_ERRORS as error:
+        raise ModelError(f"can't load {path.name}: {type(error).__name__}: {error}") from error
     has_functions = bool(model.actions or _rules(model))
     if options.only_class:
         return _check_classes(model, options, tlc_options)
@@ -127,7 +135,8 @@ def _check_classes(
     codes = []
     for item in models:
         try:
-            codes.append(_check_class(item, options))
+            code = _check_class(item, options)
+            codes += [] if code is None else [code]
         except UncheckableClassError as error:
             unchecked.append((item.checked_class, str(error)))
     for name, why in unchecked:
@@ -137,49 +146,135 @@ def _check_classes(
     return next((code for code in codes if code), 0)
 
 
-def _check_class(model: Model, options: argparse.Namespace) -> int:
+def _check_class(model: Model, options: argparse.Namespace) -> int | None:
+    """Check one class; None when all tla-py could do was guess, which is no verdict."""
     name = model.checked_class
-    for skipped, reason in model.skipped:
-        print(f"tla-py calls no {skipped}: {reason}")
-    for noted, notes in model.notes.items():
-        for note in notes:
-            print(f"tla-py calls {noted}: {note}")
-    started = time.monotonic()
     settings, real_code = _settings(model, options)
     settings["max_states"] = options.max_states or CLASS_MAX_STATES
     warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
 
     def run(tracked: Model) -> Result:
-        if options.replay is None:
-            return check(tracked, **settings, **real_code)
+        return check(tracked, **settings, **real_code)
+
+    if options.replay is not None:
+        return _replay_class(model, options, real_code)
+    for skipped, reason in model.skipped:
+        print(f"tla-py calls no {skipped}: {reason}")
+    certain = without_guesses(model)
+    code = None
+    if certain is not None and (certain.actions or certain.properties):
+        _say_notes(certain)
+        started = time.monotonic()
+        checked = check_class(certain, run, UNCHECKABLE)
+        for method, reason in checked.left_out:
+            print(f"tla-py calls no {method}: {reason}")
+        rules = len(model.properties)
+        print(
+            f"Checking {model.path.name}, class {name}: {len(model.initial_states)} starting objects, "
+            f"{len(checked.model.actions)} methods, {rules} invariants."
+            + ("" if rules else " No method is marked @tla.invariant, so this looks only for calls that crash.")
+        )
+        _report(checked.model, checked.result, time.monotonic() - started, replay_options=_replay_options(options))
+        code = EXIT_CODES[checked.result.outcome]
+    if not code and _has_guesses(model):
+        _look_further(model, lambda whole: check_class(whole, run, UNCHECKABLE).result, options)
+    return code
+
+
+def _replay_class(model: Model, options: argparse.Namespace, real_code: dict[str, object]) -> int:
+    started = time.monotonic()
+
+    def run(tracked: Model) -> Result:
         return replay(
-            tracked,
-            options.replay,
-            max_tasks=options.max_tasks,
-            is_strict_throws=options.strict_throws,
-            **real_code,
+            tracked, options.replay, max_tasks=options.max_tasks, is_strict_throws=options.strict_throws, **real_code
         )
 
     try:
         checked = check_class(model, run, UNCHECKABLE)
     except (ScheduleError, ValueError) as error:
-        if options.replay is None:
-            raise
-        print(f"tla-py can't replay that schedule on the class {name}: {error}")
+        print(f"tla-py can't replay that schedule on the class {model.checked_class}: {error}")
         return EXIT_UNTRANSLATABLE
-    for method, reason in checked.left_out:
-        print(f"tla-py calls no {method}: {reason}")
-    rules = len(model.properties)
-    print(
-        f"Checking {model.path.name}, class {name}: {len(model.initial_states)} starting objects, "
-        f"{len(checked.model.actions)} methods, {rules} invariants."
-        + ("" if rules else " No method is marked @tla.invariant, so this looks only for calls that crash.")
-    )
     _report(checked.model, checked.result, time.monotonic() - started, replay_options=_replay_options(options))
     return EXIT_CODES[checked.result.outcome]
 
 
+def _has_guesses(model: Model) -> bool:
+    return model.is_guessed or any(action.is_guessed for action in model.actions)
+
+
+def _say_notes(model: Model) -> None:
+    for name, found in model.notes.items():
+        for note in found:
+            print(f"tla-py calls {name}: {note}")
+
+
+def _look_further(model: Model, run: Callable[[Model], Result], options: argparse.Namespace) -> None:
+    """Check again with the inputs tla-py worked out, and print what only they lead to, which is no verdict."""
+    names = [action.name for action in model.actions if action.is_guessed or model.is_guessed]
+    what = f"{len(names)} more, whose inputs it worked out from the code"
+    try:
+        doubts = doubts_of(model, run)
+    except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
+        print(f"tla-py calls {what}, but can't follow them: {error}")
+        return
+    if not doubts:
+        print(f"tla-py also called {what}: nothing to report. Type hints make them part of the verdict.")
+        return
+    print(f"Worth a look: tla-py also called {what}. These don't fail the check, as a guess may be wrong.")
+    for doubt in doubts:
+        steps = [step.label for step in doubt.result.trace if step.label != INITIAL_LABEL]
+        print(f"  {doubt.result.message}")
+        print(f"    after {', then '.join(steps)}")
+        for reason in doubt.goes_by:
+            print(f"    if {reason}")
+        if doubt.result.replay:
+            print(f"    {_replay_command(model, doubt.result, _replay_options(options))}")
+
+
 def _check_functions(
+    model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
+) -> int:
+    if options.replay is not None:
+        return _replay_guarded(model, options, tlc_options, tlc_settings)
+    certain = without_guesses(model)
+    has_certain = certain is not None and bool(certain.actions or _rules(certain) or options.check_deadlock)
+    if not _has_guesses(model):
+        return _check_certain(model, options, tlc_options, tlc_settings)
+    code = _check_certain(certain, options, tlc_options, tlc_settings) if has_certain else EXIT_UNTRANSLATABLE
+    if (has_certain and code != 0) or options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
+        return code
+    settings, real_code = _settings(model, options)
+
+    def run(whole: Model) -> Result:
+        with tracking_only_here(whole.module, whole.untouched):
+            tracked, _ = track(whole)
+            with tracked.untouched.watching():
+                result = check(tracked, **{**settings, **real_code})
+            tracked.untouched.verify()
+            return result
+
+    if not has_certain:
+        print(f"Checking {model.path.name}: no action or rule in it is certain, only what tla-py worked out.")
+    _look_further(model, run, options)
+    return code
+
+
+def _replay_guarded(
+    model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
+) -> int:
+    """Replay a schedule, under the guard when it makes a call with a guessed input."""
+    guessed = {action.name for action in model.actions if action.is_guessed}
+    if not guessed & set(options.replay.replace(";", " ").split()):
+        return _check_certain(model, options, tlc_options, tlc_settings)
+    try:
+        with guarded({}):
+            return _check_certain(model, options, tlc_options, tlc_settings)
+    except RefusedCallError as error:
+        print(f"tla-py stopped that schedule on {model.path.name}: {error}")
+        return EXIT_UNTRANSLATABLE
+
+
+def _check_certain(
     model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
 ) -> int:
     path = model.path
@@ -190,9 +285,7 @@ def _check_functions(
         print(f"tla-py calls no {name}: {reason}")
     for name, reason in model.untracked:
         print(f"tla-py tracks no {name} as state: {reason}")
-    for name, found in model.notes.items():
-        for note in found:
-            print(f"tla-py calls {name}: {note}")
+    _say_notes(model)
     if options.frame:
         print(frame(model, should_check_deadlock=options.check_deadlock), end="")
     print(
@@ -394,6 +487,11 @@ def _replay_options(options: argparse.Namespace) -> str:
     return "".join(f" {option}" for option in chosen)
 
 
+def _replay_command(model: Model, result: Result, options: str) -> str:
+    same = f"{f' --class {model.checked_class}' if model.checked_class else ''}{options}"
+    return f"tla-py {model.path.name}{same} --replay {shlex.quote(result.replay)}"
+
+
 def _report(
     model: Model, result: Result, seconds: float, *, is_simulation: bool = False, replay_options: str = ""
 ) -> None:
@@ -423,8 +521,7 @@ def _report(
         elif result.lasso is not None:
             print(f"Back to state {result.lasso.back_to}: <{result.lasso.closing_label}>")
         if result.replay:
-            same = f"{f' --class {model.checked_class}' if model.checked_class else ''}{replay_options}"
-            print(f"Replay it: tla-py {model.path.name}{same} --replay {shlex.quote(result.replay)}")
+            print(f"Replay it: {_replay_command(model, result, replay_options)}")
     if is_simulation:
         print(f"{result.generated:,} states generated.")
     else:

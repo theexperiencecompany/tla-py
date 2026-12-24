@@ -1338,6 +1338,7 @@ def _search(search: _Search, *, should_check_deadlock: bool, max_states: int) ->
                         trace = [*search.trace_from(node), Step(label + run.step_note(), {})]
                         result = search.finish(Outcome.EXCEPTION, message, trace)
                         result.replay = format_schedule(node.initial, (*node.schedule, transition))
+                        result.error = outcome.error
                         return result
                     if outcome is not Applied.STEPPED:
                         continue

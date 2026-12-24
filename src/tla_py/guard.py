@@ -78,7 +78,11 @@ def _audit(event: str, arguments: tuple[object, ...]) -> None:
         return
     reason = _REASONS.get(event)
     if event == "open":
-        reason = "it writes a file" if _is_write(arguments) else None
+        if isinstance(arguments[0], int):
+            # open(1) takes over the program's own output, and closes it when done.
+            reason = "it takes over an open file by its number"
+        else:
+            reason = "it writes a file" if _is_write(arguments) else None
     elif event == "sqlite3.connect":
         reason = None if arguments[0] == ":memory:" else "it opens a database file"
     if reason is not None:
@@ -90,6 +94,25 @@ def _is_write(arguments: tuple[object, ...]) -> bool:
     if isinstance(mode, str):
         return bool(set(mode) & set("wax+"))
     return isinstance(flags, int) and bool(flags & _WRITES)
+
+
+def _standard_streams() -> dict[int, int]:
+    """A second handle on each standard stream: Python announces no os.close(), so it can only be undone."""
+    copies: dict[int, int] = {}
+    for number in range(3):
+        with contextlib.suppress(OSError):
+            copies[number] = os.dup(number)
+    return copies
+
+
+def _reopen(copies: Mapping[int, int]) -> None:
+    for number, held in copies.items():
+        try:
+            os.fstat(number)
+        except OSError:
+            os.dup2(held, number)
+        with contextlib.suppress(OSError):
+            os.close(held)
 
 
 @contextlib.contextmanager
@@ -105,10 +128,12 @@ def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
     # Importing a module inside a call would write its bytecode file.
     writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     previous, _active = _active, Guard(names)
+    streams = _standard_streams() if previous is None else {}
     try:
         yield _active
     finally:
         _active = previous
+        _reopen(streams)
         sys.dont_write_bytecode = writes_bytecode
 
 

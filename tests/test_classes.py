@@ -151,7 +151,8 @@ class Good:
 def test_a_class_whose_own_code_raises_costs_only_itself(run):
     code, out = run(ONE_BAD_CLASS)
     assert code == 0
-    assert "doesn't check the class Bad: reading it raised KeyError: 'fields'" in out
+    assert "doesn't check the class Bad: " in out
+    assert "KeyError: 'fields'" in out
     assert "class Good: 1 starting objects" in out
 
 
@@ -194,20 +195,20 @@ class Wide:
 
 
 class Untyped:
-    def __init__(self, size) -> None: ...
+    def __init__(self, size) -> None:
+        self.size = size.no_such_thing.at_all
 
 
 def test_a_typed_constructor_lists_the_objects_it_accepts():
     assert [pool.name for pool in list_values(Pool)] == ["", "a", "b", "p"]
 
 
-def test_a_constructor_with_too_many_combinations_varies_one_default_at_a_time():
+def test_a_constructor_with_too_many_combinations_is_sampled():
     notes: list[str] = []
     made = {wide.values for wide in list_values(Wide, notes)}
-    assert (0, 0, 0, 0, 0, -3) in made
-    assert (3, 0, 0, 0, 0, 0) in made
-    assert (3, 3, 0, 0, 0, 0) not in made
-    assert "varied one at a time" in notes[0]
+    assert 150 < len(made) <= 200
+    assert all({values[position] for values in made} == set(range(-3, 4)) for position in range(6))
+    assert notes == ["Wide takes 200 combinations of the values its parts could, a sample"]
 
 
 def test_a_constructor_without_hints_is_named():

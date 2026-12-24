@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from tla_py.model import load_model
+from tla_py.doubts import without_guesses
+from tla_py.model import ModelError, load_model
 from tla_py.translate import Spec, translate
 
 
@@ -15,7 +16,10 @@ def compile(
     max_tasks: int = 2,
 ) -> Spec:
     """Load the model at path and translate it; pass the result to check, or read its module and config."""
-    model = load_model(Path(path))
+    # A specification says nothing of where its values come from, so it holds none tla-py only guessed.
+    model = without_guesses(load_model(Path(path)))
+    if model is None:
+        raise ModelError("its starting states rest on a guess: give the types they are made of type hints")
     return translate(
         model,
         is_strict_throws=is_strict_throws,

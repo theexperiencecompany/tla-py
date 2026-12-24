@@ -10,7 +10,6 @@ import copy
 import dataclasses
 import enum
 import inspect
-import itertools
 import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -18,12 +17,14 @@ from dataclasses import dataclass
 from tla_py.domains import Making, UnlistableTypeError, list_values
 from tla_py.fingerprint import HEAP_TYPE, UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
-from tla_py.model import Action, Model, ModelError, Property, State, parameter_domains
+from tla_py.model import Action, Model, ModelError, Property, State
 from tla_py.outside import tracking_only_here
 from tla_py.properties import KIND_ATTRIBUTE, Declarations, PropertyKind
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE
+from tla_py.signatures import arguments_of, parameter_domains, rests_on_a_guess
 from tla_py.snapshot import Snapshot
 from tla_py.tracking import track
+from tla_py.trials import settled
 from tla_py.verdict import Result
 
 # Objects often hold a counter or a list that grows forever; a class stops here unless --max-states says otherwise.
@@ -93,7 +94,8 @@ def _methods(cls: type) -> Iterator[tuple[str, object]]:
     """The public methods Python code defines, inherited ones included, in the order the classes define them."""
     seen: set[str] = set()
     for base in cls.__mro__:
-        for name, value in vars(base).items():
+        # A copy: reading a method's hints gives its class an __annotations__ while the caller goes through these.
+        for name, value in list(vars(base).items()):
             if name in seen or name.startswith("_"):
                 continue
             seen.add(name)
@@ -128,6 +130,7 @@ def _class_model(model: Model, cls: type) -> Model:
         found: list[str] = []
         try:
             domains = parameter_domains(inspect.unwrap(definition), parameters, found)
+            argument_lists = arguments_of(domains, found)
         except UnlistableTypeError as error:
             skipped.append((shown, str(error)))
             continue
@@ -135,13 +138,16 @@ def _class_model(model: Model, cls: type) -> Model:
             method_notes[shown] = tuple(found)
         kinds = tuple((parameter.name, parameter.kind) for parameter in parameters.values())
         is_async = inspect.iscoroutinefunction(inspect.unwrap(definition))
-        actions.append(Action(shown, call, tuple(itertools.product(*domains)), kinds, is_async, tuple(domains)))
+        body = inspect.unwrap(definition)  # type: ignore[arg-type]
+        is_guessed = rests_on_a_guess(found)
+        actions.append(Action(shown, call, argument_lists, kinds, is_async, tuple(domains), body, is_guessed))
     if not actions:
         reasons = "; ".join(f"{name}: {reason}" for name, reason in skipped)
         raise UncheckableClassError(f"it has no method tla-py can call ({reasons or 'every one is a rule'})")
-    return dataclasses.replace(
+    found = dataclasses.replace(
         model,
         checked_class=cls.__name__,
+        is_guessed=model.is_guessed or rests_on_a_guess(notes),
         state_names=(*model.state_names, held),
         shown_names=(held,),
         initial_states=tuple(states),
@@ -153,6 +159,11 @@ def _class_model(model: Model, cls: type) -> Model:
         unmarked_rules=(),
         declarations=Declarations(invariants=frozenset(rule.name for rule in properties)),
     )
+    found = settled(found)
+    if not found.actions:
+        reasons = "; ".join(f"{name}: {reason}" for name, reason in found.skipped)
+        raise UncheckableClassError(f"it has no method tla-py can call ({reasons})")
+    return found
 
 
 def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> list[State]:

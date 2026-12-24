@@ -16,15 +16,17 @@ import inspect
 import itertools
 import math
 import pathlib
+import random
 import re
 import sys
 import types
 import typing
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
+from tla_py.evidence import Guess, OneOf, ToldApart, hints_with_evidence
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.hints import UnresolvedHint, type_hints
@@ -51,6 +53,16 @@ MAX_LENGTH = 3
 # No one type's list may grow past this; the same number caps an action's argument lists. A check calls
 # every argument list from every state, so more than this many is a search no run finishes.
 MAX_VALUES = 10_000
+# How many are tried when that is too many: enough to meet each value of each part many times.
+SAMPLE = 500
+# Making an object runs a constructor, which may read files or set up a connection, so fewer are made.
+MAX_OBJECTS = 200
+# Inside this many records, a value's parts matter less than its size, which each level multiplies: few values,
+# and containers of at most one.
+DEEP = 2
+MAX_DEEP_VALUES = 20
+# Types that hold one another, as the nodes of a tree do, would go on for ever; past this a part takes its default.
+MAX_NESTED = 5
 SCALAR_CANDIDATES = (None, False, True, *NUMBERS, *FLOATS, *STRINGS, *BYTES, *DATETIMES, *DATES, *UUIDS, *PATHS)
 CONSTRAINT_NAMES = ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern")
 
@@ -176,11 +188,25 @@ class _Lister:
     def __init__(self, notes: list[str], making: Making | None = None) -> None:
         self.notes = notes
         self.making = making
+        # A type met again as deep inside others: its values, or why it has none. Callers copy what they pass on.
+        self.listed: dict[tuple[object, int], list[object] | UnlistableTypeError] = {}
 
     def values(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
+        found = self._values(hint, constraints, expanding)
+        return found if len(expanding) < DEEP else list(spread(found, MAX_DEEP_VALUES))
+
+    def _values(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
         if get_origin(hint) is Annotated:
             base, *metadata = get_args(hint)
-            return self.values(base, constraints.merge(metadata), expanding)
+            told = [item for item in metadata if isinstance(item, ToldApart)]
+            constraints = constraints.merge(item for item in metadata if not isinstance(item, ToldApart))
+            values = self.values(base, constraints, expanding)
+            kinds = _open_kinds(base)
+            # A value of a type the hint already allows, within the bounds it sets.
+            told_apart = [form for item in told for value in item.values for form in _forms(value, kinds)]
+            told_apart += [made for item in told for size in item.lengths for made in _of_length(size, values, kinds)]
+            fitting = [value for value in told_apart if constraints.admits(value)]
+            return _dedupe([*values, *fitting]) if fitting else values
         if get_origin(hint) in (Required, NotRequired):
             return self.values(get_args(hint)[0], constraints, expanding)
         if constraints.is_empty():
@@ -223,6 +249,10 @@ class _Lister:
     def _plain(
         self, hint: object, expanding: tuple[object, ...], lengths: range = range(MAX_LENGTH + 1)
     ) -> list[object]:
+        if isinstance(hint, OneOf):
+            return self._one_of(hint, expanding)
+        if len(expanding) >= DEEP:
+            lengths = range(lengths.start, max(lengths.start, min(1, lengths.stop - 1)) + 1)
         scalar = _scalar(hint)
         if scalar is not None:
             return scalar
@@ -245,35 +275,90 @@ class _Lister:
         elif origin in SET_ORIGINS:
             origin = set
         if origin is list:
-            return [list(items) for items in _sequences(self.values(args[0], Constraints(), expanding), lengths, hint)]
+            return [
+                list(items) for items in self._sequences(self.values(args[0], Constraints(), expanding), lengths, hint)
+            ]
         if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
-            return [tuple(items) for items in _sequences(self.values(args[0], Constraints(), expanding), lengths, hint)]
+            return [
+                tuple(items) for items in self._sequences(self.values(args[0], Constraints(), expanding), lengths, hint)
+            ]
         if origin is tuple:
             parts = [self.values(arg, Constraints(), expanding) for arg in args]
-            _check_width(math.prod(len(part) for part in parts), hint)
-            return [tuple(items) for items in itertools.product(*parts)]
+            return list(self._combined(parts, hint))
         if origin in (set, frozenset):
-            return [origin(items) for items in _subsets(self.values(args[0], Constraints(), expanding), lengths, hint)]
+            members = self._fitting(
+                self.values(args[0], Constraints(), expanding),
+                lambda size: sum(math.comb(size, length) for length in lengths),
+                hint,
+            )
+            return [origin(items) for items in _subsets(members, lengths)]
         if origin is dict:
             keys = self.values(args[0], Constraints(), expanding)
             items = self.values(args[1], Constraints(), expanding)
-            _check_width(sum(math.comb(len(keys), size) * len(items) ** size for size in lengths), hint)
+            keys = self._fitting(keys, lambda size: sum(math.comb(size, length) for length in lengths), hint)
+            items = self._fitting(
+                items, lambda size: sum(math.comb(len(keys), length) * size**length for length in lengths), hint
+            )
             return [
                 dict(zip(chosen_keys, chosen, strict=True))
-                for chosen_keys in _subsets(keys, lengths, hint)
+                for chosen_keys in _subsets(keys, lengths)
                 for chosen in itertools.product(items, repeat=len(chosen_keys))
             ]
         if isinstance(hint, type) and issubclass(hint, enum.Enum):
             return list(hint)
         if hint in expanding:
             raise UnlistableTypeError(f"{_name(hint)}, which contains itself, so its values never end")
-        record = _record_fields(hint)
+        record = self._record(hint, expanding)
         if record is not None:
-            fields, build = record
-            return self._records(hint, fields, build, (*expanding, hint))
+            return record
         if hasattr(hint, "__get_pydantic_core_schema__"):
             return _validated_scalars(hint)
         raise UnlistableTypeError(f"{_name(hint)}, whose values tla-py can't list")
+
+    def _sequences(self, values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
+        values = self._fitting(values, lambda size: sum(size**length for length in lengths), hint)
+        for length in lengths:
+            yield from itertools.product(values, repeat=length)
+
+    def _fitting(self, values: list[object], count: Callable[[int], int], hint: object) -> list[object]:
+        """As many of the values, spread evenly, as make every container, or a sample of them."""
+        size = len(values)
+        # Everything is worth trying only when the values are plain: objects and containers multiply in size too.
+        limit = MAX_VALUES if all(_is_plain(value) for value in values) else SAMPLE
+        if count(size) > limit:
+            while size > 1 and count(size) > SAMPLE:
+                size -= max(1, size // 8)
+        if size < len(values):
+            self.notes.append(f"{_name(hint)} holds only {size} of the {len(values):,} values it could")
+        return list(spread(values, size))
+
+    def _limit(self, hint: object, expanding: tuple[object, ...]) -> int:
+        if len(expanding) > DEEP:
+            return MAX_DEEP_VALUES
+        return MAX_OBJECTS if _is_plain_class(hint) else MAX_VALUES
+
+    def _combined(self, domains: list[list[object]], hint: object, limit: int = MAX_VALUES) -> list[tuple[object, ...]]:
+        if not all(_is_plain(value) for domain in domains for value in domain):
+            limit = min(limit, SAMPLE)
+        found, is_every = combined(domains, limit)
+        if not is_every:
+            self.notes.append(f"{_name(hint)} takes {len(found)} combinations of the values its parts could, a sample")
+        return found
+
+    def _one_of(self, hint: OneOf, expanding: tuple[object, ...]) -> list[object]:
+        values: list[object] = []
+        # A dict's own parts are named with it; a class made with a guess is worth naming.
+        if expanding and not _is_typeddict(expanding[-1]):
+            self.notes.append(Guess.about(f"{_name(expanding[-1])} is made with", hint))
+        reasons: list[str] = []
+        for possible in hint.hints:
+            try:
+                values += self.values(possible, Constraints(), expanding)
+            except UnlistableTypeError as error:
+                reasons.append(str(error))
+        if not values:
+            raise UnlistableTypeError("; ".join(reasons))
+        return _dedupe(values)
 
     def _type_variable(self, hint: TypeVar, expanding: tuple[object, ...]) -> list[object]:
         if hint.__constraints__:
@@ -283,6 +368,26 @@ class _Lister:
         if hint.__bound__ is not None:
             return self.values(hint.__bound__, Constraints(), expanding)
         raise UnlistableTypeError(f"{hint.__name__}, a type variable with no bound, whose values tla-py can't list")
+
+    def _record(self, hint: object, expanding: tuple[object, ...]) -> list[object] | None:
+        """A record type's values, worked out once however many types hold it; None when it is no record."""
+        depth = len(expanding)
+        found = self.listed.get((hint, depth))
+        if found is None:
+            record = _record_fields(hint)
+            if record is None:
+                return None
+            if depth > MAX_NESTED:
+                raise UnlistableTypeError(f"{_name(hint)}, which is more than {MAX_NESTED} records deep")
+            fields, build = record
+            try:
+                found = self._records(hint, fields, build, (*expanding, hint))
+            except UnlistableTypeError as error:
+                found = error
+            self.listed[hint, depth] = found
+        if isinstance(found, UnlistableTypeError):
+            raise found
+        return found
 
     def _records(
         self, hint: object, fields: list[_Field], build: Callable[[dict[str, object]], object], expanding: tuple
@@ -297,18 +402,9 @@ class _Lister:
                 self.notes.append(f"{_name(hint)}.{field.name} takes only its default: {error}")
                 domain = []
             domains.append([*domain, OMITTED] if field.has_default else domain)
-        combinations: Iterable[tuple[object, ...]] = itertools.product(*domains)
-        count = math.prod(len(domain) for domain in domains)
-        if count > MAX_VALUES and any(field.has_default for field in fields):
-            count, combinations = _one_default_at_a_time(fields, domains)
-            self.notes.append(f"{_name(hint)}'s defaults are varied one at a time: together they have too many values")
-        if count > MAX_VALUES:
-            widest = max(range(len(fields)), key=lambda index: len(domains[index]))
-            raise UnlistableTypeError(
-                f"{_name(hint)}, whose fields make {count:,} combinations, over the {MAX_VALUES:,} limit; "
-                f"its widest field is {fields[widest].name} with {len(domains[widest]):,} values"
-            )
+        combinations = self._combined(domains, hint, self._limit(hint, expanding))
         built: list[object] = []
+        is_copied = True
         rejected: BaseException | None = None
         for combination in combinations:
             arguments = {
@@ -327,7 +423,9 @@ class _Lister:
                 # The class's own validation rejects this combination, so no caller can pass it.
                 rejected = error
                 continue
-            built.append(made)
+            if not built and not is_watched:
+                is_copied = _can_be_copied(made)
+            built.append(made if is_copied else MadeAgain(hint, build, arguments))
             if is_watched:
                 self.making.after(made)  # type: ignore[union-attr]
         if not built:
@@ -335,24 +433,6 @@ class _Lister:
                 f"{_name(hint)}, which rejects every combination tla-py tried: {type(rejected).__name__}: {rejected}"
             )
         return _dedupe(built) if any(field.has_default for field in fields) else built
-
-
-def _one_default_at_a_time(
-    fields: list[_Field], domains: list[list[object]]
-) -> tuple[int, Iterator[tuple[object, ...]]]:
-    """Every combination of the required fields, each with at most one other field away from its default."""
-    required = [[OMITTED] if field.has_default else domain for field, domain in zip(fields, domains, strict=True)]
-    varied = [index for index, field in enumerate(fields) if field.has_default]
-    count = math.prod(map(len, required)) * (1 + sum(len(domains[index]) - 1 for index in varied))
-
-    def combinations() -> Iterator[tuple[object, ...]]:
-        for base in itertools.product(*required):
-            yield base
-            for index in varied:
-                for value in domains[index][:-1]:
-                    yield (*base[:index], value, *base[index + 1 :])
-
-    return count, combinations()
 
 
 def _scalar(hint: object) -> list[object] | None:
@@ -453,6 +533,44 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
     return _constructor_fields(hint)
 
 
+class MadeAgain:
+    """Stands for an object that can't be copied, one holding a lock say: a copy of this is the object, made anew.
+
+    Every call gets a copy of its arguments, so each gets an object of its own.
+    """
+
+    def __init__(
+        self, hint: object, build: Callable[[dict[str, object]], object], arguments: dict[str, object]
+    ) -> None:
+        self.name = _name(hint)
+        self.build = build
+        self.arguments = arguments
+
+    def __deepcopy__(self, memo: dict[int, object]) -> object:
+        with guarded({}), time_limit():
+            made = self.build(copy.deepcopy(self.arguments, memo))
+        memo[id(self)] = made
+        return made
+
+    def __repr__(self) -> str:
+        return f"{self.name}({', '.join(f'{name}={value!r}' for name, value in self.arguments.items())})"
+
+
+def _can_be_copied(made: object) -> bool:
+    try:
+        with guarded({}), time_limit():
+            copy.deepcopy(made)
+    except (*CALL_ERRORS, RefusedCallError):
+        return False
+    return True
+
+
+def _is_plain_class(hint: object) -> bool:
+    """Whether making one runs a constructor somebody wrote, and not one made from a list of fields."""
+    made_from_fields = ("model_fields", "__attrs_attrs__", "__dataclass_fields__", "_fields", "__required_keys__")
+    return isinstance(hint, type) and not any(hasattr(hint, name) for name in made_from_fields)
+
+
 def _constructor_fields(cls: type) -> tuple[list[_Field], Callable[[dict[str, object]], object]] | None:
     """A class written in Python, read as a record of its constructor's parameters; None for any other class."""
     if (
@@ -471,7 +589,7 @@ def _constructor_fields(cls: type) -> tuple[list[_Field], Callable[[dict[str, ob
     if len(constructors) > 1:
         return None
     constructor = constructors[0]
-    hints = type_hints(inspect.unwrap(constructor))
+    hints = hints_with_evidence(inspect.unwrap(constructor))
     _, *parameters = inspect.signature(constructor).parameters.values()
     fields = [
         _Field(
@@ -510,9 +628,77 @@ def _name(hint: object) -> str:
     return getattr(hint, "__name__", None) or repr(hint)
 
 
-def _check_width(count: int, hint: object) -> None:
-    if count > MAX_VALUES:
-        raise UnlistableTypeError(f"{_name(hint)}, which has {count:,} values, over the {MAX_VALUES:,} limit")
+def combined(domains: Sequence[Sequence[object]], limit: int = MAX_VALUES) -> tuple[list[tuple[object, ...]], bool]:
+    """Every combination of the domains' values, or when there are over limit a sample; and whether it is every one.
+
+    A sample is small, as no number short of all of them proves more. The values of each domain take turns in it,
+    beside ever different ones of the others, and it is the same sample on every run.
+    """
+    if math.prod(len(domain) for domain in domains) <= limit:
+        return list(itertools.product(*domains)), True
+    size = min(limit, SAMPLE)
+    columns: list[list[object]] = []
+    for position, domain in enumerate(domains):
+        order = random.Random(position)  # noqa: S311 - a fixed shuffle, not a secret
+        column: list[object] = []
+        while len(column) < size:
+            column += order.sample(list(domain), len(domain))
+        columns.append(column[:size])
+    return list(zip(*columns, strict=True)), False
+
+
+def _open_kinds(hint: object) -> set[type]:
+    """The types of which a hint takes any value, so one the code names is as good as another; none for a Literal."""
+    if isinstance(hint, OneOf):
+        return set().union(*map(_open_kinds, hint.hints))
+    origin = get_origin(hint)
+    if origin in (Union, types.UnionType):
+        return set().union(*map(_open_kinds, get_args(hint)))
+    if origin is Annotated:
+        base, *metadata = get_args(hint)
+        return _open_kinds(base) if all(isinstance(item, ToldApart) for item in metadata) else set()
+    if origin is list or hint in (str, int, float, bytes):
+        return {origin or hint}  # type: ignore[arg-type]
+    return set()
+
+
+def _forms(value: object, kinds: set[type]) -> list[object]:
+    """A compared value as a value of the types allowed: code that compares int(text) with 404 is given "404"."""
+    if type(value) in kinds:
+        return [value]
+    if str in kinds and isinstance(value, int | float) and not isinstance(value, bool):
+        return [str(value)]
+    if str in kinds and isinstance(value, bytes):
+        return [value.decode("latin-1")]
+    if bytes in kinds and isinstance(value, str):
+        return [value.encode()]
+    return []
+
+
+def _of_length(size: int, values: list[object], kinds: set[type]) -> list[object]:
+    """One string, bytes and list of a length, for whichever of them the values have."""
+    made: list[object] = []
+    for kind, one in ((str, "a"), (bytes, b"a")):
+        if kind in kinds:
+            made.append(one * size)
+    longest = max((value for value in values if type(value) is list), key=len, default=None)
+    if longest and list in kinds:
+        made.append([copy.deepcopy(longest[index % len(longest)]) for index in range(size)])
+    return made
+
+
+def _is_plain(value: object) -> bool:
+    """Whether a value is one thing, cheap to copy and compare, and not made of others."""
+    return value is None or isinstance(value, str | bytes | int | float | enum.Enum | _Omitted)
+
+
+def spread(values: Sequence[object], count: int) -> tuple[object, ...]:
+    """At most count of the values, evenly over the whole list, the first and the last among them."""
+    if len(values) <= count:
+        return tuple(values)
+    if count == 1:
+        return (values[0],)
+    return tuple(values[index * (len(values) - 1) // (count - 1)] for index in range(count))
 
 
 def _dedupe(values: Iterable[object]) -> list[object]:
@@ -550,14 +736,7 @@ def _key(value: object) -> object:
     return key
 
 
-def _sequences(values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
-    _check_width(sum(len(values) ** length for length in lengths), hint)
-    for length in lengths:
-        yield from itertools.product(values, repeat=length)
-
-
-def _subsets(values: list[object], lengths: range, hint: object) -> Iterator[tuple[object, ...]]:
-    _check_width(sum(math.comb(len(values), length) for length in lengths), hint)
+def _subsets(values: Sequence[object], lengths: range) -> Iterator[tuple[object, ...]]:
     for length in lengths:
         if length <= len(values):
             yield from itertools.combinations(values, length)

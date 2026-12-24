@@ -24,7 +24,7 @@ from importlib import resources
 from tla_py import generators
 from tla_py.binding import Binding, BindingError, Slot, bind, parameter_names
 from tla_py.callables import CallKind, NotAFunctionError, is_docstring, resolve
-from tla_py.domains import list_values
+from tla_py.domains import MadeAgain, list_values
 from tla_py.effects import find_effects
 from tla_py.encode import to_tla
 from tla_py.errors import TranslationError
@@ -745,6 +745,13 @@ class _Translator(ObjectTranslation, HeapTranslation, LibraryCalls):
     def _bindings(self, action: Action) -> str:
         """Each parameter bound to its values, as Next and the fairness conjuncts quantify over them."""
         function = self.functions[action.name]
+        for found in (found for domain in action.domains for value in domain for found in instances(value)):
+            if isinstance(found, MadeAgain):
+                raise TranslationError(f"{action.name} takes a {found.name}, and {found.name} can't be copied")
+        if action.is_sampled:
+            raise TranslationError(
+                f"{action.name} takes too many argument lists to try them all, and TLC would: a sample runs in Python"
+            )
         return ", ".join(
             f"a_{param} \\in {{{', '.join(self._argument_literal(value, param, function) for value in domain)}}}"
             for param, domain in zip(function.params, action.domains, strict=True)

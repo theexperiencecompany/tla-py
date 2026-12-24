@@ -1,0 +1,301 @@
+"""Learn what a parameter takes from how calls with a guess fail, and give up on a guess that never works.
+
+Python says what was wrong with an argument: an AttributeError names the object and what it lacks, a KeyError the
+key, and any other error the expression it came from. Each lesson goes into the parameter's Use, the guess is made
+again, and a function no guess suits is left out by name: a finding must never rest on an input tla-py got wrong.
+"""
+
+import ast
+import copy
+import functools
+import inspect
+import types
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from tla_py.domains import UnlistableTypeError, spread
+from tla_py.evidence import Evidence, evidence_of
+from tla_py.fingerprint import instance_fields, is_instance
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
+from tla_py.raising import is_raised_by_statement
+from tla_py.signatures import arguments_of, parameter_domains
+from tla_py.usage import Use
+
+if TYPE_CHECKING:
+    from tla_py.model import Action, Model
+
+ROUNDS = 8
+CALLS = 8
+CALL_SECONDS = 0.25
+# A guess stands when at least this share of its calls end the way a call may.
+ENOUGH = 0.5
+MAX_STEPS = 50
+PACKAGE = str(Path(__file__).resolve().parent)
+
+
+@dataclass(frozen=True)
+class Ending:
+    """How one trial call ended: the arguments it got, and the error Python raised, if one did."""
+
+    arguments: tuple[object, ...]
+    error: BaseException | None
+
+
+class GuessRefusedError(Exception):
+    """A call with an input tla-py worked out would have reached outside the program."""
+
+
+def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
+    """The model with each guess tried and corrected, and the actions none works for left out.
+
+    is_guarded keeps a guard on every later call with a guess: nobody asked for delete("a").
+    """
+    if not any(action.is_guessed for action in model.actions):
+        return model
+    actions: list[Action] = []
+    skipped = list(model.skipped)
+    notes = dict(model.notes)
+    for action in model.actions:
+        if not action.is_guessed:
+            actions.append(action)
+            continue
+        with model.untouched.watching():
+            found = _settle(model, action)
+        if isinstance(found, str):
+            skipped.append((action.name, found))
+            notes.pop(action.name, None)
+            continue
+        settled_action, notes[action.name] = found
+        if is_guarded:
+            settled_action = replace(settled_action, function=_under_guard(settled_action.function))
+        actions.append(settled_action)
+    model.restore(model.initial_states[0])
+    return replace(model, actions=tuple(actions), skipped=tuple(skipped), notes=notes)
+
+
+def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
+    @functools.wraps(function)
+    def call(*arguments: object, **keywords: object) -> object:
+        try:
+            with guarded({}), time_limit():
+                return function(*arguments, **keywords)
+        except RefusedCallError as error:
+            raise GuessRefusedError(f"{function.__name__} was stopped: {error}") from error
+
+    return call
+
+
+def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]] | str":
+    """The action with a guess that works and what to say of it, or why none does."""
+    evidence = evidence_of(action.definition)
+    why = ""
+    for _ in range(ROUNDS):
+        notes: list[str] = []
+        try:
+            domains = parameter_domains(action.definition, inspect.signature(action.function).parameters, notes)
+        except UnlistableTypeError as error:
+            return f"{error}{f' ({why})' if why else ''}"
+        action = replace(action, domains=tuple(domains), argument_lists=arguments_of(domains, notes))
+        endings = list(_try(model, action))
+        if not endings:
+            return "one of its parameters has no value at all"
+        if isinstance(endings[-1], str):
+            return endings[-1]
+        failed = [ending for ending in endings if ending.error is not None]
+        if len(failed) <= len(endings) * (1 - ENOUGH):
+            return action, tuple(notes)
+        error = failed[0].error
+        why = f"the inputs tla-py worked out for it end in {type(error).__name__}: {str(error)[:80]}"
+        # Every failure teaches, so all are read before asking whether any was news.
+        lessons = [_learn(evidence, action, ending) for ending in failed]
+        if not any(lessons):
+            break
+    return why
+
+
+def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:
+    """Call with a few of the argument lists; a str instead of an ending says the calls had to stop."""
+    for argument_list in spread(action.argument_lists, CALLS):
+        model.restore(model.initial_states[0])
+        arguments: tuple[object, ...] | None = None
+        try:
+            with guarded({}), time_limit(seconds=CALL_SECONDS):
+                # Inside the guard too: copying runs the code of the inputs' classes.
+                arguments = copy.deepcopy(argument_list)
+                result = action.call_with(arguments)
+                if inspect.iscoroutine(result):
+                    _run(result)
+        except RefusedCallError as error:
+            yield str(error)
+            return
+        except CALL_ERRORS as error:
+            if arguments is None:
+                yield f"tla-py can't copy the inputs it worked out for it: {error}"
+                return
+            yield Ending(arguments, None if is_raised_by_statement(error) else error)
+        else:
+            yield Ending(arguments, None)
+        finally:
+            model.untouched.restore()
+
+
+def _run(coroutine: types.CoroutineType) -> None:
+    """Run a coroutine to its first real wait."""
+    try:
+        for _ in range(MAX_STEPS):
+            if coroutine.send(None) is not None:
+                break
+    except StopIteration:
+        return
+    finally:
+        coroutine.close()
+
+
+def _learn(evidence: Evidence, action: "Action", ending: Ending) -> bool:
+    """Put what one failed call says into the uses of the parameters it blames; False when it says nothing new."""
+    names = [name for name, _ in action.kinds]
+    held = [
+        (value, use)
+        for name, argument in zip(names, ending.arguments, strict=True)
+        if name in evidence.guessed
+        for value, use in _parts(argument, evidence.uses[name])
+    ]
+    error = ending.error
+    if isinstance(error, AttributeError) and error.name:
+        blamed = [use for value, use in held if value is error.obj]
+        fresh = [use for use in blamed if error.name not in use.attributes]
+        for use in fresh:
+            use.attribute(error.name)
+        if blamed:
+            return bool(fresh)
+    if isinstance(error, KeyError) and error.args and isinstance(error.args[0], str):
+        key = error.args[0]
+        lacking = [use for value, use in held if isinstance(value, dict) and key not in value]
+        fresh = [use for use in lacking if key not in use.required]
+        for use in fresh:
+            use.key(key)
+            use.required.add(key)
+        if lacking:
+            return bool(fresh)
+    return _reject(held, values_at_fault(error))
+
+
+def _reject(held: list[tuple[object, Use]], at_fault: list[object]) -> bool:
+    """Rule out the type of each value the failing expression reads."""
+    is_new = False
+    for value, use in held:
+        if any(value is other for other in at_fault) and type(value) not in use.rejected:
+            use.rejected.add(type(value))
+            is_new = True
+    return is_new
+
+
+def _parts(value: object, use: Use) -> Iterator[tuple[object, Use]]:
+    """An argument and what is in it, each with the use it was made for."""
+    yield value, use
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in use.keys:
+                yield from _parts(item, use.keys[key])
+            elif use.items is not None:
+                yield from _parts(item, use.items)
+    elif isinstance(value, list | tuple | set) and use.items is not None:
+        for item in value:
+            yield from _parts(item, use.items)
+    elif is_instance(value):
+        for name, item in instance_fields(value).items():
+            if name in use.attributes:
+                yield from _parts(item, use.attributes[name])
+
+
+def values_at_fault(error: BaseException | None) -> list[object]:
+    """The values the expression that raised works on, in the innermost call where one can be read."""
+    traces = []
+    trace = error.__traceback__ if error is not None else None
+    while trace is not None:
+        if not trace.tb_frame.f_code.co_filename.startswith(PACKAGE):
+            traces.append(trace)
+        trace = trace.tb_next
+    for trace in reversed(traces):
+        code = trace.tb_frame.f_code
+        positions = list(code.co_positions())
+        place = positions[trace.tb_lasti // 2] if trace.tb_lasti // 2 < len(positions) else (None,) * 4
+        node = _expression_at(code.co_filename, place)
+        found = [value for operand in _operands(node) for value in _read(operand, trace.tb_frame.f_locals)]
+        if found:
+            return found
+    return []
+
+
+def _operands(node: ast.AST | None) -> list[ast.expr]:
+    """What an expression works on: both sides of an operator, what is called and what it is given."""
+    match node:
+        case ast.BinOp(left=left, right=right):
+            return [left, right]
+        case ast.UnaryOp(operand=operand):
+            return [operand]
+        case ast.Compare(left=left, comparators=others):
+            return [left, *others]
+        case ast.Subscript(value=value):
+            return [value]
+        case ast.Call(func=function, args=arguments, keywords=keywords):
+            return [function, *arguments, *(keyword.value for keyword in keywords)]
+        case ast.Name() | ast.Attribute():
+            return [node]
+    return []
+
+
+def _read(node: ast.expr, names: dict[str, object]) -> list[object]:
+    """The value of a name, or of attributes and items reached from one; nothing for what only a call would give."""
+    if isinstance(node, ast.Name):
+        return [names[node.id]] if node.id in names else []
+    if isinstance(node, ast.Starred):
+        return _read(node.value, names)
+    if isinstance(node, ast.BinOp):
+        # What it was computed from answers for it.
+        return [*_read(node.left, names), *_read(node.right, names)]
+    if isinstance(node, ast.UnaryOp):
+        return _read(node.operand, names)
+    if not isinstance(node, ast.Attribute | ast.Subscript):
+        return []
+    holders = _read(node.value, names)
+    if not holders:
+        return []
+    if isinstance(node, ast.Attribute):
+        # Only what is stored: a property would run code.
+        held = instance_fields(holders[0]) if is_instance(holders[0]) else {}
+        return [held[node.attr]] if node.attr in held else []
+    index = [node.slice.value] if isinstance(node.slice, ast.Constant) else _read(node.slice, names)
+    if not index or type(holders[0]) not in (list, tuple, dict):
+        return []
+    try:
+        return [holders[0][index[0]]]
+    except (LookupError, TypeError):
+        return []
+
+
+def _expression_at(path: str, place: tuple[int | None, int | None, int | None, int | None]) -> ast.AST | None:
+    """The expression at a place in a file, as a traceback marks it."""
+    line, last, column, end = place
+    if line is None or last is None or column is None or end is None:
+        return None
+    lines = list(_file(path)[line - 1 : last])
+    if not lines:
+        return None
+    # Columns count bytes of UTF-8.
+    lines[-1] = lines[-1][:end]
+    lines[0] = lines[0][column:]
+    try:
+        return ast.parse(b"(" + b"\n".join(lines) + b")", mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+
+
+@functools.lru_cache(maxsize=1_000)
+def _file(path: str) -> tuple[bytes, ...]:
+    try:
+        return tuple(Path(path).read_bytes().split(b"\n"))
+    except OSError:
+        return ()

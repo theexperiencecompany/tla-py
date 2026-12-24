@@ -129,6 +129,21 @@ A file that marks one function `@tla.invariant` has only the invariants it marks
 
 An invariant only reads state. When a function takes no parameters and returns `bool` but writes state or is `async`, tla-py names it and says it isn't checked as an invariant. If that leaves the file no rules, the run stops with exit code 3 instead of reporting success. Mark such a function `@tla.action` when it is one, like a `try_lock() -> bool`.
 
+## Inputs without type hints
+
+When a parameter has no type hint, tla-py works out what it takes: from the docstring, its default, `isinstance` checks, the hints of the functions it is passed to, and what the code does with it. It tries that input, learns from how the call fails, and tries again. A function no input suits is left out by name.
+
+A guess can be wrong, so it never decides the verdict. tla-py first checks what your type hints cover, and that alone sets the exit code. Then it adds the guessed inputs and lists what they lead to:
+
+```text
+Worth a look: tla-py also called 1 more, whose inputs it worked out from the code. These don't fail the check, as a guess may be wrong.
+  IndexError: string index out of range at model.py:13
+    after last({'kind': '', 'items': ''})
+    if row takes a dict with 'kind', 'items', going by how the code uses it
+```
+
+A file where everything is guessed exits with 3, like one that couldn't be checked. Add a type hint to make a function part of the verdict. Guessed calls never write files, use the network or start a process.
+
 ## Checking a class
 
 tla-py checks a class as it is. It makes every object the constructor accepts, then calls the public methods in every order:

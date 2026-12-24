@@ -5,7 +5,6 @@ import copy
 import functools
 import importlib.util
 import inspect
-import itertools
 import math
 import re
 import sys
@@ -16,14 +15,17 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
-from tla_py.domains import KEYWORD_NAMES, MAX_VALUES, UnlistableTypeError, list_values
+from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
-from tla_py.hints import UnresolvedHint, type_hints
+from tla_py.guard import CALL_ERRORS
+from tla_py.hints import type_hints
 from tla_py.outside import Outside
 from tla_py.properties import KIND_ATTRIBUTE, DeclarationError, Declarations, PropertyKind, read_declarations
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE, METHOD_ATTRIBUTE, environment_of
+from tla_py.signatures import arguments_of, parameter_domains, rests_on_a_guess
 from tla_py.toplevel import live_definitions
+from tla_py.trials import settled
 from tla_py.writes import state_writes
 
 State = dict[str, object]
@@ -47,6 +49,14 @@ class Action:
     kinds: tuple[tuple[str, inspect._ParameterKind], ...] = ()
     is_async: bool = False
     domains: tuple[tuple[object, ...], ...] = ()
+    # The def it runs, and whether tla-py worked out what some parameter takes: then an error may be the guess's.
+    definition: types.FunctionType | None = None
+    is_guessed: bool = False
+
+    @property
+    def is_sampled(self) -> bool:
+        """True when argument_lists holds only some of the combinations the domains make."""
+        return len(self.argument_lists) < math.prod(len(domain) for domain in self.domains)
 
     def _split(self, arguments: tuple[object, ...]) -> tuple[list[object], dict[str, object]]:
         positional: list[object] = []
@@ -64,7 +74,11 @@ class Action:
 
     def call(self, arguments: tuple[object, ...]) -> object:
         """Call the function with a copy of one argument list, so a call that changes an argument changes no other."""
-        positional, keywords = self._split(copy.deepcopy(arguments))
+        return self.call_with(copy.deepcopy(arguments))
+
+    def call_with(self, arguments: tuple[object, ...]) -> object:
+        """Call the function with these very objects."""
+        positional, keywords = self._split(arguments)
         return self.function(*positional, **keywords)
 
     def label(self, arguments: tuple[object, ...]) -> str:
@@ -97,13 +111,14 @@ class Model:
     notes: dict[str, tuple[str, ...]]
     targets: dict[str, Target]
     untracked: tuple[tuple[str, str], ...]
-    raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
     declarations: Declarations = field(default_factory=Declarations)
     # Functions with an invariant's signature that aren't checked as one, and why; nothing in the file marks them.
     unmarked_rules: tuple[tuple[str, str], ...] = ()
     # The class this model is one object of; empty for a file's functions.
     checked_class: str = ""
+    # Whether its starting states hold something tla-py guessed how to make.
+    is_guessed: bool = False
     # The project's values the search doesn't track, which a check must leave as they were, and its caches.
     untouched: Outside = field(default_factory=Outside)
 
@@ -149,7 +164,8 @@ def load_model(path: Path) -> Model:
     outside = Outside.of(module)
     # One deepcopy of all state keeps two names that hold one object holding one object.
     base = copy.deepcopy({name: getattr(module, name) for name in data_names if name not in untracked})
-    unset_values = _unset_values(unset_hints, untracked)
+    unset_notes: list[str] = []
+    unset_values = _unset_values(unset_hints, untracked, unset_notes)
     state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_values)
     mutators = BUILTIN_MUTATORS | _object_mutators(statements)
     writes = state_writes(function_nodes, frozenset(state_names), mutators)
@@ -207,49 +223,49 @@ def load_model(path: Path) -> Model:
         found: list[str] = [target.note] if target.note else []
         try:
             domains = parameter_domains(target.definition, parameters, found)
+            argument_lists = arguments_of(domains, found)
         except UnlistableTypeError as error:
             skipped.append((name, str(error)))
             continue
         if found:
             notes[name] = tuple(found)
         kinds = tuple((parameter.name, parameter.kind) for parameter in parameters.values())
+        definition = target.definition
+        is_guessed = rests_on_a_guess(found)
         actions.append(
-            Action(name, target.call, tuple(itertools.product(*domains)), kinds, target.is_async, tuple(domains))
+            Action(name, target.call, argument_lists, kinds, target.is_async, tuple(domains), definition, is_guessed)
         )
     action_names = {action.name for action in actions}
     for name in declarations.fairness:
         if name not in action_names:
             raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
-    initial_states = tuple(
-        {**base, **dict(zip(unset_values, combination, strict=True))}
-        for combination in itertools.product(*unset_values.values())
-    )
+    starts, is_every = combined(list(unset_values.values()))
+    if not is_every:
+        notes["starting states"] = (f"{len(starts)}, a sample of what {', '.join(unset_values)} may hold",)
+    initial_states = tuple({**base, **dict(zip(unset_values, combination, strict=True))} for combination in starts)
     shown = tuple(name for name in state_names if name in written or name in unset_values) or state_names
-    raise_lines = frozenset(
-        line
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Raise)
-        for line in range(node.lineno, (node.end_lineno or node.lineno) + 1)
-    )
-    return Model(
-        module=module,
-        path=path,
-        state_names=state_names,
-        shown_names=shown,
-        initial_states=initial_states,
-        actions=tuple(actions),
-        properties=tuple(properties),
-        skipped=tuple(skipped),
-        not_functions=tuple(not_functions),
-        notes=notes,
-        targets=targets,
-        untracked=tuple(untracked.items()),
-        raise_lines=raise_lines,
-        writes=writes,
-        declarations=declarations,
-        unmarked_rules=tuple(unmarked_rules),
-        untouched=outside,
+    return settled(
+        Model(
+            module=module,
+            path=path,
+            state_names=state_names,
+            shown_names=shown,
+            initial_states=initial_states,
+            actions=tuple(actions),
+            properties=tuple(properties),
+            skipped=tuple(skipped),
+            not_functions=tuple(not_functions),
+            notes=notes,
+            targets=targets,
+            untracked=tuple(untracked.items()),
+            writes=writes,
+            declarations=declarations,
+            unmarked_rules=tuple(unmarked_rules),
+            untouched=outside,
+            is_guessed=rests_on_a_guess(unset_notes),
+        ),
+        is_guarded=True,
     )
 
 
@@ -333,7 +349,8 @@ def _import(path: Path) -> types.ModuleType:
         # Inside a package: import it by its dotted name so relative imports resolve.
         if str(package_root) not in sys.path:
             sys.path.insert(0, str(package_root))
-        dotted = ".".join(path.relative_to(package_root).with_suffix("").parts)
+        place = path.parent if path.name == "__init__.py" else path.with_suffix("")
+        dotted = ".".join(place.relative_to(package_root).parts)
         return importlib.import_module(dotted)
     # As python model.py does: the files next to the model can be imported.
     if str(path.parent) not in sys.path:
@@ -389,6 +406,9 @@ def _untrackable(value: object) -> str:
         fingerprint(copy.deepcopy(value))
     except (UnsupportedValueError, TypeError) as error:
         return str(error)
+    except CALL_ERRORS as error:
+        # Its own __deepcopy__ or __getattr__ ran.
+        return f"copying it raised {type(error).__name__}: {error}"
     return ""
 
 
@@ -405,12 +425,12 @@ def _unset_hints(statements: list[ast.stmt], module: types.ModuleType) -> dict[s
     return {name: hints[name] for name in names}
 
 
-def _unset_values(hints: dict[str, object], untracked: dict[str, str]) -> dict[str, list[object]]:
+def _unset_values(hints: dict[str, object], untracked: dict[str, str], notes: list[str]) -> dict[str, list[object]]:
     """The values each unset name starts from; one whose type has no list of values stays unset, and untracked."""
     values: dict[str, list[object]] = {}
     for name, hint in hints.items():
         try:
-            values[name] = list_values(hint)
+            values[name] = list_values(hint, notes)
         except UnlistableTypeError as error:
             untracked[name] = f"it has no value, and its type is {error}"
     return values
@@ -437,51 +457,3 @@ def _object_mutators(statements: list[ast.stmt]) -> frozenset[str]:
                 if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
                     methods.setdefault(item.name, []).append(item)
     return find_effects({}, methods, (), ()).methods
-
-
-def parameter_domains(
-    definition: object, parameters: typing.Mapping[str, inspect.Parameter], notes: list[str]
-) -> list[tuple[object, ...]]:
-    """List each parameter's values; *args and **kwargs get tuples and dicts of their annotated type."""
-    hints = type_hints(definition)
-    domains: list[tuple[object, ...]] = []
-    for name, parameter in parameters.items():
-        has_default = parameter.default is not inspect.Parameter.empty
-        if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-            hint: object = tuple[hints[name], ...] if name in hints else None  # type: ignore[valid-type]
-        elif parameter.kind is inspect.Parameter.VAR_KEYWORD:
-            # A key that names another parameter would bind it twice, which no caller can do.
-            named = {other.name for other in parameters.values() if other.kind is not inspect.Parameter.POSITIONAL_ONLY}
-            free = tuple(key for key in KEYWORD_NAMES if key not in named)
-            keys = typing.Literal[free] if free else typing.Never  # type: ignore[valid-type]
-            hint = dict[keys, hints[name]] if name in hints else None  # type: ignore[valid-type]
-        else:
-            hint = hints.get(name)
-        is_variadic = parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        try:
-            if hint is None:
-                raise UnlistableTypeError(f"its parameter {name} has no type hint, so tla-py can't list its values")
-            if isinstance(hint, UnresolvedHint):
-                raise UnlistableTypeError(f"its parameter {name} is a {hint}, which the running module doesn't define")
-            values = list_values(hint, notes)
-        except UnlistableTypeError as error:
-            if not (has_default or is_variadic):
-                raise
-            empty: object = () if parameter.kind is inspect.Parameter.VAR_POSITIONAL else {}
-            values = [parameter.default if has_default else empty]
-            notes.append(f"{name} takes only {values[0]!r}: {error}")
-        if has_default and not any(_same(value, parameter.default) for value in values):
-            values = [*values, parameter.default]
-        domains.append(tuple(values))
-    count = math.prod(len(domain) for domain in domains)
-    if count > MAX_VALUES:
-        widest = max(range(len(domains)), key=lambda index: len(domains[index]))
-        raise UnlistableTypeError(
-            f"its parameters make {count:,} argument lists, over the {MAX_VALUES:,} limit; "
-            f"its widest parameter is {list(parameters)[widest]} with {len(domains[widest]):,} values"
-        )
-    return domains
-
-
-def _same(value: object, other: object) -> bool:
-    return value is other or (type(value) is type(other) and value == other)

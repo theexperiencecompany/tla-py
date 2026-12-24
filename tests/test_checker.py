@@ -110,3 +110,9 @@ def test_own_raise_passes_when_the_model_path_is_relative(monkeypatch):
     model = load_model(Path("models/user_throw.py"))
     result = check(model, is_strict_throws=False, should_check_deadlock=False, max_states=10_000)
     assert result.outcome is Outcome.PASSED
+
+
+def test_an_error_on_the_line_of_a_raise_is_not_the_one_raised(tmp_path):
+    path = tmp_path / "raises.py"
+    path.write_text("def check(wrong: bool) -> None:\n    if wrong:\n        raise ValueError([][3])\n")
+    assert run(path).outcome is Outcome.EXCEPTION

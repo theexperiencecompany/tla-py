@@ -1,7 +1,5 @@
 """What a search finds, shared by the sync and async engines and by the TLC reader."""
 
-import ast
-import functools
 import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -10,6 +8,7 @@ from pathlib import Path
 
 from tla_py.guard import CALL_ERRORS
 from tla_py.model import Model, State
+from tla_py.raising import is_raised_by_statement
 from tla_py.realcode import ENVIRONMENT_ATTRIBUTE
 
 INITIAL_LABEL = "<Initial predicate>"
@@ -61,6 +60,8 @@ class Result:
     silent_actions: tuple[str, ...] = ()
     # The trace as a schedule `tla-py --replay` runs again; set by the direct engine for async and real code.
     replay: str = ""
+    # The error an EXCEPTION outcome of the direct engine is about.
+    error: BaseException | None = field(default=None, repr=False, compare=False)
     # Set for a liveness counterexample: where the behaviour loops or stutters after the trace.
     lasso: Lasso | None = None
     # The property a TEMPORAL or STEP_RULE outcome is about.
@@ -110,29 +111,12 @@ def is_user_throw(error: BaseException, model: Model) -> bool:
     A model that declares an environment checks real application code, so there a raise statement in
     any file counts, and so does a fault tla-py injected at an I/O call.
     """
-    if isinstance(error, SystemExit):
-        return True
-    frame = _innermost_frame(error)
-    if frame.filename == str(model.path):
-        return frame.lineno in model.raise_lines
-    if not hasattr(model.module, ENVIRONMENT_ATTRIBUTE):
+    if getattr(error, "__tla_injected__", False) is True:
+        return hasattr(model.module, ENVIRONMENT_ATTRIBUTE)
+    if not is_raised_by_statement(error):
         return False
-    return getattr(error, "__tla_injected__", False) is True or frame.lineno in _raise_lines(frame.filename)
-
-
-@functools.cache
-def _raise_lines(filename: str) -> frozenset[int]:
-    """The lines a raise statement covers in a source file; none for a file that can't be read."""
-    try:
-        tree = ast.parse(Path(filename).read_text(), filename=filename)
-    except (OSError, SyntaxError, ValueError):
-        return frozenset()
-    return frozenset(
-        line
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Raise)
-        for line in range(node.lineno, (node.end_lineno or node.lineno) + 1)
-    )
+    is_own = isinstance(error, SystemExit) or _innermost_frame(error).filename == str(model.path)
+    return is_own or hasattr(model.module, ENVIRONMENT_ATTRIBUTE)
 
 
 def describe_error(error: BaseException, model: Model) -> str:

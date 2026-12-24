@@ -18,8 +18,12 @@ def download(url: str, destination: Path, *, expected_sha256: str) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as partial:
         partial_path = Path(partial.name)
-        with urllib.request.urlopen(url) as response:
-            partial.write(response.read())
+        try:
+            with urllib.request.urlopen(url) as response:
+                partial.write(response.read())
+        except OSError as error:
+            partial_path.unlink()
+            raise ReleaseError(f"couldn't download {url}: {error}") from error
     digest = hashlib.sha256(partial_path.read_bytes()).hexdigest()
     if digest != expected_sha256:
         partial_path.unlink()

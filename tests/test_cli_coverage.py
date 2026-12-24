@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from tla_py import tlc_cache, tlc_run
 from tla_py.cli import main
+from tla_py.release_cache import ReleaseError
 
 
 def run_model(tmp_path: Path, source: str, *options: str) -> int:
@@ -68,3 +70,19 @@ def bounded():
     assert run_model(tmp_path, source, *options) == 0
     output = capsys.readouterr().out
     assert ("went unchecked: increment" in output) == (not options)
+
+
+@pytest.mark.parametrize(("options", "code"), [((), 0), (("--engine", "tlc"), 5)])
+def test_without_tlc_the_python_is_run_unless_tlc_was_asked_for(tmp_path, capsys, monkeypatch, options, code):
+    def fail() -> Path:
+        raise ReleaseError("couldn't download it")
+
+    monkeypatch.setattr(tlc_cache, "find_jar", fail)
+    monkeypatch.setattr(tlc_run, "find_jar", fail)
+    source = (
+        "n = 0\n\ndef up() -> None:\n    global n\n    n = min(n + 1, 2)\n\ndef small() -> bool:\n    return n <= 2\n"
+    )
+    assert run_model(tmp_path, source, *options) == code
+    out = capsys.readouterr().out
+    assert "couldn't run TLC: couldn't download it" in out
+    assert ("No error has been found" in out) == (code == 0)

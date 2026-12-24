@@ -281,7 +281,10 @@ def _is_to_be_expected(error: BaseException, model: Model, action: Action, given
     is_answer = isinstance(error, OSError | SyntaxError) or type(error) is LookupError
     if is_answer or type(error).__module__ != "builtins":
         return True
-    if refuses_what_was_passed(error, given):
+    if refuses_what_was_passed(error, given) or place_of(error)[0] in model.recorded.test_files:  # type: ignore[union-attr]
+        return True
+    if isinstance(error, TypeError) and model.checked_class and given:
+        # The arguments came from a call on another object, which may hold things of other types.
         return True
     if not isinstance(error, LookupError | ValueError | TypeError):
         return False

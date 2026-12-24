@@ -57,6 +57,8 @@ class Recorded:
     failed: int = 0
     # Files of tests that couldn't be loaded.
     unloaded: int = 0
+    # The files the tests are in: an error raised in one is the test's own, of a callback it passed say.
+    test_files: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -100,6 +102,8 @@ class _Recorder:
         # The arguments of each call that has not ended, by its frame.
         self.open: dict[int, dict[str, object]] = {}
         self.object_keys: dict[type, set[object]] = {}
+        # Each kept object's size, by its id.
+        self.sizes: dict[int, int] = {}
         self.test = ""
         # Copying runs the code of the values' classes, which may be watched too.
         self.is_copying = False
@@ -126,9 +130,13 @@ class _Recorder:
             raise TestsError(f"no test ran. pytest said:\n{last}")
         for item in self.watched.values():
             evidence_of(item.function).seen[:] = item.calls
+        for made in self.found.objects.values():
+            # From the emptiest to the fullest: a few taken evenly then hold both, where most bugs are.
+            made.sort(key=lambda one: self.sizes[id(one)])
 
     def pytest_runtest_setup(self, item: object) -> None:
-        self.test = getattr(item, "nodeid", "")
+        self.test = item.nodeid  # type: ignore[attr-defined]
+        self.found.test_files.add(str(item.path))  # type: ignore[attr-defined]
 
     def pytest_collectreport(self, report: object) -> None:
         self.found.unloaded += report.failed  # type: ignore[attr-defined]
@@ -234,6 +242,7 @@ class _Recorder:
         if key in keys:
             return False
         keys.add(key)
+        self.sizes[id(value)] = len(repr(key))
         return True
 
     @contextlib.contextmanager

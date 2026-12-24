@@ -390,3 +390,33 @@ def test_tests_that_can_not_be_loaded_are_counted(project):
     files = {"shelf.py": SHELF, "test_shelf.py": SHELF_TESTS, "test_other.py": "import missing_library\n"}
     _, out = project(files, "shelf.py", "--tests", "test_shelf.py", "--tests", "test_other.py")
     assert "Ran 2 tests (1 files of tests couldn't be loaded) to see" in out
+
+
+def test_an_error_in_a_callback_of_a_test_is_no_finding(project):
+    code = (
+        "class Rows:\n    def __init__(self, rows):\n        self.rows = rows\n\n"
+        "    def best(self, key):\n        return max(self.rows, key=key)\n\n"
+        "    def last(self):\n        return self.rows[-1]\n"
+    )
+    tests = (
+        "from rows import Rows\nclass Row:\n    size = 1\n\n"
+        "def test_objects():\n    assert Rows([Row()]).best(lambda row: row.size)\n"
+        "def test_numbers():\n    assert Rows([1, 2]).best(abs) == 2 == Rows([1, 2]).last()\n"
+        "def test_empty():\n    assert Rows([]).rows == []\n    Rows([]).best(len) if Rows([1]).last() == 0 else None\n"
+    )
+    _, out = project({"rows.py": code, "test_rows.py": tests}, "rows.py", "--tests", "test_rows.py")
+    assert "has no attribute 'size'" not in out
+
+
+def test_the_emptiest_object_the_tests_made_is_always_tried(project):
+    code = (
+        "class Rows:\n    def __init__(self, rows):\n        self.rows = rows\n\n    def size(self):\n"
+        "        return len(self.rows)\n\n    def first(self):\n        return self.rows[0]\n"
+    )
+    many = "".join(
+        f"def test_{n}():\n    assert Rows(list(range({n}, 0, -1))).size() == {n}\n" for n in range(90, 0, -1)
+    )
+    tests = f"from rows import Rows\n{many}def test_none():\n    assert Rows([]).size() == 0\n"
+    _, out = project({"rows.py": code, "test_rows.py": tests}, "rows.py", "--tests", "test_rows.py")
+    assert "IndexError: list index out of range" in out
+    assert "after Rows.first()" in out

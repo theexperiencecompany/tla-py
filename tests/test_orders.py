@@ -203,6 +203,12 @@ def a_step_put_off_is_taken_some_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(orders.Orders, "_comes_back", lambda self, state, branch: False)
 
 
+def a_task_has_one_step_to_take(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its other step is one more order that can't matter."""
+    true = orders._by_task
+    monkeypatch.setattr(orders, "_by_task", lambda place: [branches[:1] for branches in true(place)])
+
+
 def timers_wait_for_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(orders, "GOES_BY_THE_LOOP", Footprint())
 
@@ -566,6 +572,33 @@ async def work() -> None:
 
 def works() -> bool:
     return not is_broken
+""",
+    ),
+    "a task cancelled before its call is answered": Trap(
+        a_task_has_one_step_to_take,
+        """
+async def _claim() -> None:
+    try:
+        await r.set("claim", "1")
+    except asyncio.CancelledError:
+        if await r.get("claim") is None:
+            await r.set("bad", "1")
+        raise
+
+
+@tla.max_calls(1)
+async def cancel() -> None:
+    claiming = asyncio.create_task(_claim())
+    await r.get("x")
+    claiming.cancel()
+    try:
+        await claiming
+    except asyncio.CancelledError:
+        pass
+
+
+def is_claimed() -> bool:
+    return _peek("bad") is None
 """,
     ),
     "a timeout that fires while a request waits": Trap(

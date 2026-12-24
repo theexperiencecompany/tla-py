@@ -1,9 +1,12 @@
 """Skip the orders of steps that can't change any result.
 
-Where the next step of one task meets nothing any other task does from there on, that step alone stands for every
-order: taking it later would lead to the same states. The search takes it first and leaves the others for the
-state it leads to. Two steps meet when one writes what the other reads or writes (footprints.py), and a step that
-writes something a rule reads is never skipped over, as the rule could tell the orders apart.
+Where whatever one task can do next meets nothing any other task does from there on, that task's steps alone stand
+for every order: taking them later would lead to the same states. The search takes them first and leaves the others
+for the states they lead to. Two steps meet when one writes what the other reads or writes (footprints.py), and a
+step that writes something a rule reads is never skipped over, as the rule could tell the orders apart.
+
+A task can have two steps to choose from: when it is cancelled while a call of its is out, the call may still be
+answered, or the task may go on without it. Both are taken, or neither stands for anything.
 
 What tasks do later isn't known when the choice is made. So the search makes it at once, and takes it back when a
 step it finds further on, or a rule, turns out to meet the chosen one: then it takes the other steps from that
@@ -55,8 +58,8 @@ class _State:
     # The states a step leads here from.
     before: list["_State"] = field(default_factory=list)
     taken: list[Branch] = field(default_factory=list)
-    # The branch whose steps stand for every order.
-    chosen: Branch | None = None
+    # The branches of the task whose steps stand for every order; empty when every branch is taken.
+    chosen: list[Branch] = field(default_factory=list)
 
 
 class Orders:
@@ -80,9 +83,10 @@ class Orders:
             # Any step may let a timer fire or a library task run, or keep it from that.
             state.ahead = self._bits_of(None, GOES_BY_THE_LOOP)
 
-    def candidates(self, node: Node) -> list[Branch]:
-        """The branches not yet taken that step one task."""
-        return [branch for branch in _candidates(node.place) if branch not in self.states[node.place.key].taken]
+    def candidates(self, node: Node) -> list[list[Branch]]:
+        """The branches of each task that hasn't been stepped from a node yet."""
+        taken = self.states[node.place.key].taken
+        return [branches for branches in _by_task(node.place) if branches[0] not in taken]
 
     def untaken(self, node: Node) -> list[Branch]:
         return [branch for branch in node.place.branches if branch not in self.states[node.place.key].taken]
@@ -91,12 +95,12 @@ class Orders:
         reopened, self.reopened = self.reopened, []
         return reopened
 
-    def choose(self, node: Node, branch: Branch) -> bool:
-        """Let the steps of a branch, all taken, stand for every order from a node, if they do as far as is known."""
+    def choose(self, node: Node, branches: list[Branch]) -> bool:
+        """Let the steps of a task, all taken, stand for every order from a node, if they do as far as is known."""
         state = self.states[node.place.key]
-        if not self._holds(state, branch) or self._comes_back(state, branch):
+        if not self._holds(state, branches) or self._comes_back(state, branches):
             return False
-        state.chosen = branch
+        state.chosen = branches
         return True
 
     def learn(self, node: Node, branch: Branch, edge: Edge) -> None:
@@ -122,34 +126,36 @@ class Orders:
     def prefer(self, place: Place) -> Branch | None:
         """The branch a walk goes on with: the one the search is likely to ask for next."""
         state = self.states.get(place.key)
-        if state is not None and state.chosen is not None:
+        if state is not None and state.chosen:
             return None
-        for branch in _candidates(place):
-            if not branch.edges:
-                return branch
-            if (state is None or branch not in state.taken) and self._may_hold(branch):
+        for branches in _by_task(place):
+            for branch in branches:
+                if not branch.edges:
+                    return branch
+            if (state is None or branches[0] not in state.taken) and self._may_hold(branches):
                 return None
         return place.next_branch()
 
     def skipped(self) -> int:
         """How many steps were never taken, as the order they come in changes nothing."""
-        chosen = [state for state in self.states.values() if state.chosen is not None]
+        chosen = [state for state in self.states.values() if state.chosen]
         return sum(len(state.node.place.branches) - len(state.taken) for state in chosen)
 
     # ---------------------------------------------------------------- checking
 
-    def _holds(self, state: _State, branch: Branch) -> bool:
-        """Whether nothing seen so far meets a step of the branch, nor could a rule tell when it is taken."""
-        afters = [None if edge.after is None else self.states.get(edge.after.key) for edge in branch.edges]
-        return None not in afters and state not in afters and self._may_hold(branch)
+    def _holds(self, state: _State, branches: list[Branch]) -> bool:
+        """Whether nothing seen so far meets a step of the task, nor could a rule tell when it is taken."""
+        edges = [edge for branch in branches for edge in branch.edges]
+        afters = [None if edge.after is None else self.states.get(edge.after.key) for edge in edges]
+        return None not in afters and state not in afters and self._may_hold(branches)
 
-    def _may_hold(self, branch: Branch) -> bool:
-        """Whether nothing seen so far speaks against letting the steps taken of a branch stand for every order."""
-        for edge in branch.edges:
+    def _may_hold(self, branches: list[Branch]) -> bool:
+        """Whether nothing seen so far speaks against letting a task's steps taken so far stand for every order."""
+        for edge in (edge for branch in branches for edge in branch.edges):
             if edge.outcome is not Applied.STEPPED or edge.after is None or edge.footprint.writes & self.visible:
                 return False
             after = self.states.get(edge.after.key)
-            if after is not None and self._meets(branch.owner, edge.footprint, after.ahead):
+            if after is not None and self._meets(branches[0].owner, edge.footprint, after.ahead):
                 return False
         return True
 
@@ -162,19 +168,19 @@ class Orders:
             met |= self.of_use.get((thing, False), 0)
         return bool(ahead & met & ~self.of_owner.get(owner, 0))
 
-    def _comes_back(self, state: _State, branch: Branch) -> bool:
-        """Whether following choices from the branch's first step leads back here, putting the others off forever."""
-        current = self._after_first(branch)
+    def _comes_back(self, state: _State, branches: list[Branch]) -> bool:
+        """Whether following choices from the task's first step leads back here, putting the others off forever."""
+        current = self._after_first(branches)
         while current is not state:
-            if current.chosen is None:
+            if not current.chosen:
                 return False
             current = self._after_first(current.chosen)
         return True
 
-    def _after_first(self, branch: Branch) -> _State:
-        after = branch.edges[0].after
+    def _after_first(self, branches: list[Branch]) -> _State:
+        after = branches[0].edges[0].after
         if after is None:
-            raise AssertionError("a branch that stands for every order took a step")
+            raise AssertionError("steps that stand for every order lead somewhere")
         return self.states[after.key]
 
     def _grow(self, state: _State, ahead: int) -> None:
@@ -189,8 +195,8 @@ class Orders:
                 pending.append((earlier, state.ahead))
 
     def _check(self, state: _State) -> None:
-        if state.chosen is not None and not self._holds(state, state.chosen):
-            state.chosen = None
+        if state.chosen and not self._holds(state, state.chosen):
+            state.chosen = []
             self.reopened.append(state.node)
 
     def _bits_of(self, owner: Owner | None, step: Footprint) -> int:
@@ -206,10 +212,13 @@ class Orders:
         return found
 
 
-def _candidates(place: Place) -> list[Branch]:
-    """The branches that step one task: first the answers to I/O calls, as a command reads no Python state."""
-    stepping = [branch for branch in place.branches if branch.owner is not None]
-    return sorted(stepping, key=lambda branch: not isinstance(branch.transition, Settle))
+def _by_task(place: Place) -> list[list[Branch]]:
+    """The branches that step a task, by the task: first those that answer a call, which reads no variable."""
+    tasks: dict[Owner, list[Branch]] = {}
+    for branch in place.branches:
+        if branch.owner is not None:
+            tasks.setdefault(branch.owner, []).append(branch)
+    return sorted(tasks.values(), key=lambda branches: not isinstance(branches[0].transition, Settle))
 
 
 @dataclass
@@ -233,9 +242,10 @@ class _FewerOrders(Search):
         return failed
 
     def _steps(self, node: Node) -> Iterator[tuple[Branch, Edge]]:
-        for branch in self.orders.candidates(node):
-            yield from self._learned(node, branch)
-            if self.orders.choose(node, branch):
+        for branches in self.orders.candidates(node):
+            for branch in branches:
+                yield from self._learned(node, branch)
+            if self.orders.choose(node, branches):
                 return
         for branch in self.orders.untaken(node):
             yield from self._learned(node, branch)

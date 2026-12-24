@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/theexperiencecompany/tla-py/compare/v0.5.0...v0.6.0) (2026-12-24)
+
+
+### Features
+
+* check functions without type hints, by working out what they take ([#72](https://github.com/theexperiencecompany/tla-py/issues/72)) ([a7ef2d5](https://github.com/theexperiencecompany/tla-py/commit/a7ef2d53307ed7d7aac633d602851cf41e7ed123))
+
+
+### Bug Fixes
+
+* TLC downloads again on a new machine ([#74](https://github.com/theexperiencecompany/tla-py/issues/74)) ([4dbb004](https://github.com/theexperiencecompany/tla-py/commit/4dbb00409c42331e4f42c432e06c12d0847c2a82))
+
+
+### Documentation
+
+* add four fixed GAIA bugs in saving and sharing data ([#71](https://github.com/theexperiencecompany/tla-py/issues/71)) ([3edc7d4](https://github.com/theexperiencecompany/tla-py/commit/3edc7d4def26a54e76501c982b0925030fbfe3e6))
+* the site moves to tla-py.com ([#69](https://github.com/theexperiencecompany/tla-py/issues/69)) ([a5f3f10](https://github.com/theexperiencecompany/tla-py/commit/a5f3f10cc78c97024d439ec2fcec36d31fd48aaf))
+
 ## [0.5.0](https://github.com/theexperiencecompany/tla-py/compare/v0.4.1...v0.5.0) (2026-12-23)
 
 

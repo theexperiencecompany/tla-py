@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Score a set of packages three ways: main, this checkout, and this checkout with each package's own tests.
+# Usage: tests/reach/compare.sh VENV MAIN_CHECKOUT WORK_DIR NAME PACKAGE...
+# Tests and what they need are fetched once into WORK_DIR; scores go to WORK_DIR/NAME. --names in REACH_NAMES=1.
+set -euo pipefail
+venv=$(realpath "$1") main=$(realpath "$2") work=$(realpath "$3") name=$4
+shift 4
+root=$(realpath "$(dirname "$0")/../..")
+mkdir -p "$work"/{tests,depswork/deps,depswork/cache} "$work/$name"
+python=$(dirname "$(dirname "$(dirname "$(readlink -f "$venv/bin/python")")")")
+uv=$(realpath "$(command -v uv)")
+export REACH_JOBS=${REACH_JOBS:-5} REACH_SECONDS=${REACH_SECONDS:-100}
+# The user's id, so what is written can be removed; every container has the same limits but these two have network.
+networked=(docker run --rm --read-only --tmpfs /tmp:exec --memory 2g --cpus 1 --pids-limit 256
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e "PYTHONPATH=$root/src:$root" -w /tmp
+  -v "$venv:$venv:ro" -v "$python:$python:ro" -v "$root:$root:ro")
+
+"${networked[@]}" --name "tlascore-fetch-$name" -v "$work/tests:$work/tests" python:3.12-slim \
+  "$venv/bin/python" -m tests.reach.fetch "$work/tests" "$@" >>"$work/$name/fetch.log" 2>&1
+
+need() {
+  [ -d "$work/tests/$1/tree" ] && [ ! -f "$work/depswork/deps/$1.done" ] || return 0
+  docker run --rm --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 --pids-limit 256 \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp -e "PYTHONPATH=$root/src:$root" -w /tmp \
+    -e "UV_CACHE_DIR=$work/depswork/cache" -e UV_LINK_MODE=hardlink -v "$venv:$venv:ro" -v "$python:$python:ro" \
+    -v "$root:$root:ro" -v "$uv:/uv:ro" -v "$work/depswork:$work/depswork" -v "$work/tests/$1:$work/tests/$1:ro" \
+    python:3.12-slim timeout 900 "$venv/bin/python" -m tests.reach.deps /uv "$work/tests/$1/tree" \
+    "$work/depswork/deps/$1" "$1" >"$work/depswork/deps/$1.log" 2>&1 || echo "$1: dependencies cut short"
+  touch "$work/depswork/deps/$1.done"
+}
+export -f need
+export work venv python root uv
+printf '%s\n' "$@" | xargs -P "$REACH_JOBS" -I{} bash -c 'need "$1"' _ {}
+
+rm -rf "${work:?}/$name"/{main,branch,tests}
+REACH_ROOT=$main "$root/tests/reach/run.sh" "$venv" "$work/$name/main" "$@"
+"$root/tests/reach/run.sh" "$venv" "$work/$name/branch" "$@"
+REACH_TESTS=$work/tests REACH_DEPS=$work/depswork/deps "$root/tests/reach/run.sh" "$venv" "$work/$name/tests" "$@"
+PYTHONPATH=$root/src:$root "$venv/bin/python" -m tests.reach.compare "$work/$name" "$work/tests" \
+  ${REACH_NAMES:+--names} "$@" | tee "$work/$name/summary.txt"

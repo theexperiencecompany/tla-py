@@ -17,7 +17,7 @@ tla-py calls each action with every value of its parameter types, and starts fro
 | `list[T]`, `tuple[T, ...]` | every sequence of `T` up to 3 long |
 | `set[T]`, `dict[K, V]` | every subset or mapping with up to 3 keys |
 | `float`, `bytes`, `UUID`, `datetime`, `date`, `PurePath` | a few values each (`src/tla_py/domains.py`) |
-| `tuple[A, B]`, `Enum`, `X \| None`, a bound or constrained `TypeVar` | every combination |
+| `tuple[A, B]`, `Enum`, `X | None`, a bound or constrained `TypeVar` | every combination |
 | dataclass, Pydantic v2 model, attrs class, `TypedDict`, `NamedTuple` | every combination of field values the class itself accepts |
 | `*args: T`, `**kwargs: T` | every tuple of `T` up to 3 long; every dict of `T` under the keys `a`, `b` |
 

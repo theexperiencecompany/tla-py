@@ -189,7 +189,7 @@ tla-py can't try every possible `int` or `str`, so it tries a few values of each
 | `Literal[...]` | exactly the values you list |
 | `list[T]`, `tuple[T, ...]` | every list of `T` up to 3 long |
 | `set[T]`, `dict[K, V]` | every set or dict with up to 3 keys |
-| `tuple[A, B]`, `Enum`, `X \| None` | every combination |
+| `tuple[A, B]`, `Enum`, `X | None` | every combination |
 | dataclass, Pydantic model, attrs class, `TypedDict`, `NamedTuple` | every combination of field values the class accepts |
 | `*args: T`, `**kwargs: T` | every tuple of `T` up to 3 long; every dict of `T` under keys `a`, `b` |
 

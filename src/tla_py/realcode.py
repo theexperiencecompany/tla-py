@@ -20,7 +20,7 @@ import types
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Protocol, TypeVar
+from typing import Protocol, TypeVar, runtime_checkable
 
 from tla_py import determinism
 from tla_py.determinism import clock
@@ -96,6 +96,13 @@ class StandIn(Protocol):
     def deadlines(self) -> Iterable[float]: ...
     def key_object(self, value: object) -> object | None: ...
     def owns(self, value: object) -> bool: ...
+
+
+@runtime_checkable
+class KeyedStandIn(StandIn, Protocol):
+    """A stand-in whose contents are keys, and which can note the ones a block of code touches."""
+
+    def tell_keys_apart(self, is_on: bool, *, ignores_order: bool) -> None: ...
 
 
 @dataclass
@@ -184,6 +191,49 @@ class OpaqueObject:
         return value is self.target
 
 
+# --------------------------------------------------------------------------- what a block touched
+
+
+class KeyHolder(Protocol):
+    """Where a stand-in keeps some of its keys."""
+
+    def expires(self, key: object) -> bool: ...
+
+
+@dataclass
+class Access:
+    """What a block of code did to the stand-ins that tell their keys apart, such as a Redis server."""
+
+    # Each key it touched, as the stand-in, the database and the key, and what holds it.
+    keys: dict[tuple[object, ...], KeyHolder] = field(default_factory=dict)
+    is_write: bool = False
+    # Whether a key it touched expires, so what the block did depends on the time.
+    reads_clock: bool = False
+    # What it did that may touch any key; empty when it touched only these.
+    whole: str = ""
+
+
+_access: Access | None = None
+
+
+def current_access() -> Access | None:
+    """The record of the block running now, if someone asked for one."""
+    return _access
+
+
+@contextmanager
+def noting_access() -> Iterator[Access]:
+    """Record what the block does to the stand-ins that tell their keys apart."""
+    global _access
+    noted = Access()
+    previous, _access = _access, noted
+    try:
+        yield noted
+    finally:
+        _access = previous
+    noted.reads_clock = noted.reads_clock or any(holder.expires(key[-1]) for key, holder in noted.keys.items())
+
+
 # --------------------------------------------------------------------------- calls
 
 
@@ -197,6 +247,18 @@ class Point:
     is_quiet: bool = False  # runs atomically, never fails and never suspends: cleanup such as releasing a connection
     on_loop: bool = False  # the stand-in waits on futures, so it runs on an event loop
     describe: Callable[[tuple[object, ...], dict[str, object]], str] | None = None
+    # Notes what the call may touch beside the keys the stand-in sees it touch; None for code tla-py can't see into.
+    note: Callable[[tuple[object, ...], Access], None] | None = None
+
+    @property
+    def runs_unseen_code(self) -> bool:
+        """Whether answering it runs code that may read anything: the stand-in's own, or an exception class's."""
+        errors = (fault.error if isinstance(fault.error, type) else type(fault.error) for fault in self.faults)
+        return self.note is None or any(error.__module__ not in ("builtins", "redis.exceptions") for error in errors)
+
+    def noted(self, arguments: tuple[object, ...]) -> None:
+        if _access is not None and self.note is not None:
+            self.note(arguments, _access)
 
     def description(self, arguments: tuple[object, ...], keywords: dict[str, object]) -> str:
         if self.describe is not None:
@@ -391,6 +453,7 @@ def _perform(point: Point, original: Callable[..., object], arguments: tuple, ke
         context.notes.append(f"{description} raised {fault.describe()}")
     if fault is not None and not fault.after:
         raise fault.make(description)
+    point.noted(arguments)
     result = original(*arguments, **keywords)
     if inspect.isawaitable(result):
         if not point.is_async:
@@ -425,6 +488,7 @@ def _wrap(point: Point, original: Callable[..., object]) -> Callable[..., object
         @functools.wraps(original)
         def call_async(*arguments: object, **keywords: object) -> object:
             if _current is None or _inside_stand_in:
+                point.noted(arguments)
                 return original(*arguments, **keywords)
             return _io(point, original, arguments, keywords)
 
@@ -452,6 +516,19 @@ class Environment:
     points: list[Point] = field(default_factory=list)
     bindings: list[tuple[object, str, object]] = field(default_factory=list)
 
+    def tell_keys_apart(self, is_on: bool, *, ignores_order: bool = False) -> None:
+        """Have the stand-ins that can note which of their keys a block touches.
+
+        ignores_order says nothing looks at all keys at once, so the order they were made in is no part of the state.
+        """
+        for stand_in in self.stand_ins:
+            if isinstance(stand_in, KeyedStandIn):
+                stand_in.tell_keys_apart(is_on, ignores_order=ignores_order)
+
+    def keyed(self) -> frozenset[int]:
+        """Which of the stand-ins, by position, can tell their keys apart."""
+        return frozenset(index for index, item in enumerate(self.stand_ins) if isinstance(item, KeyedStandIn))
+
     def capture(self) -> None:
         for stand_in in self.stand_ins:
             stand_in.capture()
@@ -474,7 +551,7 @@ class Environment:
         }
 
     def next_deadline(self) -> float | None:
-        later = [moment for stand_in in self.stand_ins for moment in stand_in.deadlines() if moment > clock.now()]
+        later = [moment for stand_in in self.stand_ins for moment in stand_in.deadlines() if moment > clock.moment]
         return min(later, default=None)
 
     def key_object(self, value: object) -> object | None:

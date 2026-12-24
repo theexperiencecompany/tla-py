@@ -3,6 +3,7 @@
 import sys
 import time
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from tla_py.liveness import Tracker, Unit
@@ -29,9 +30,13 @@ class Search:
     queue: deque[Node] = field(default_factory=deque)
     # States a constraint excludes: their invariants held, and the search goes no further from them.
     outside: set[object] = field(default_factory=set)
+    # The states some step leads out of.
+    left: set[object] = field(default_factory=set)
     # The actions that changed state somewhere.
     stepped: set[str] = field(default_factory=set)
     generated: int = 0
+    # Why no order of steps was skipped, though skipping was asked for.
+    why_every_order: str = ""
 
     def run(self) -> Result:
         for index in range(len(self.model.initial_states)):
@@ -49,8 +54,7 @@ class Search:
 
     def _expand(self, node: Node) -> Result | None:
         """Take every step from a node; the result when one of them ends the search."""
-        has_successor = False
-        for branch, edge in self.walker.steps_from(node):
+        for branch, edge in self._steps(node):
             schedule = (*node.schedule, edge.transition)
             if isinstance(edge.outcome, Failed):
                 message = describe_failure(edge.outcome, self.model)
@@ -63,7 +67,7 @@ class Search:
             self.generated += 1
             if edge.after.key == node.place.key:
                 continue
-            has_successor = True
+            self.left.add(node.place.key)
             self.stepped.add(branch.action_name)
             child = Node(edge.after, node, edge.label, node.depth + 1, node.initial, schedule)
             if failed := self._add(child) or self._broken_step(child, edge):
@@ -76,9 +80,13 @@ class Search:
                 transition=edge.transition,
                 is_kept=child.place.key in self.seen,
             )
-        if self.should_check_deadlock and not has_successor:
+        if self.should_check_deadlock and node.place.key not in self.left:
             return self._finish(Outcome.DEADLOCK, "Deadlock reached.", _trace(node), at=node)
         return None
+
+    def _steps(self, node: Node) -> Iterator[tuple[Branch, Edge]]:
+        """The steps to take from a node."""
+        return self.walker.steps_from(node)
 
     def _add(self, node: Node) -> Result | None:
         """Report a new state that breaks a rule; search on from it when every constraint holds, as TLC does."""
@@ -113,9 +121,8 @@ class Search:
         silent = tuple(action.name for action in self.model.actions if action.name not in self.stepped)
         depth = max((node.depth for node in self.seen.values()), default=0)
         replay = format_schedule(at.initial, at.schedule) if at is not None else ""
-        return Result(
-            outcome, message, trace or [], self.generated, len(self.seen), depth, len(self.queue), silent, replay
-        )
+        counts = (self.generated, len(self.seen), depth, len(self.queue))
+        return Result(outcome, message, trace or [], *counts, silent, replay, why_every_order=self.why_every_order)
 
     def _say_progress(self, seconds: float) -> None:
         print(

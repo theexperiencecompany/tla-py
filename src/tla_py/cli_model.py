@@ -396,6 +396,8 @@ def _settings(model: Model, options: argparse.Namespace) -> tuple[dict[str, obje
     real_code: dict[str, object] = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
     if options.every_order:
         real_code["every_order"] = True
+    if not options.every_state and options.replay is None:
+        real_code["skip_orders"] = True
     if options.crashes:
         try:
             expected = tuple(_exception_class(name, model) for name in options.expect)
@@ -533,6 +535,15 @@ def _report(
             f"{result.queued:,} states left on queue."
         )
     print(f"The depth of the state graph search is {result.depth}. Finished in {seconds:.2f}s.")
+    if result.skipped_steps:
+        print(
+            f"Skipped {result.skipped_steps:,} steps, as the order they come in can't change any result. "
+            "--every-state takes them all."
+        )
+    if result.may_be_shorter:
+        print("There may be a shorter way there: the search for the shortest one stopped at --max-states.")
+    if result.why_every_order:
+        print(f"Took async steps in every order: {result.why_every_order}.")
     if result.outcome is Outcome.PASSED and result.silent_actions:
         print(
             "These actions never changed state, so their bodies past the guard went unchecked: "

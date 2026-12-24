@@ -13,6 +13,7 @@ before an await), so two schedules that reach the same configuration are searche
 
 import asyncio
 import contextlib
+import contextvars
 import copy
 import ctypes
 import enum
@@ -69,7 +70,10 @@ ITERATOR_TYPES = tuple(
         iter({}.items()),
     )
 )
+IMMUTABLE = (str, bytes, bool, int, float, type(None))
 BAD_YIELD = "got bad yield"
+# What tells a task from the others: its slot, or for one the code created its name, the same on every way to a state.
+Owner = int | str
 
 
 @types.coroutine
@@ -188,6 +192,10 @@ class _Task:
         return self.task.get_coro()
 
     @property
+    def owner(self) -> Owner:
+        return self.name if self.is_child else self.number
+
+    @property
     def root(self) -> "_Task":
         return self if self.parent is None else self.parent.root
 
@@ -223,8 +231,11 @@ class Run:
         crashes: bool = False,
         expected: tuple[type[BaseException], ...] = (),
         every_order: bool = False,
+        keys_names: bool = False,
     ) -> None:
         self.model = model
+        # Whether a task's name, which says what random numbers it draws, is part of the state.
+        self.keys_names = keys_names
         self.every_order = every_order
         self.own_code = str(_package_root(model.path))
         self.loop = loop
@@ -232,6 +243,8 @@ class Run:
         self.tasks: list[_Task | None] = [None] * max_tasks
         self.children: list[_Task] = []
         self.environment: Environment | None = environment_of(model.module)
+        self.outer_context = contextvars.copy_context()
+        self.keyed_stand_ins = frozenset() if self.environment is None else self.environment.keyed()
         self.faults_left = max_faults
         self.clock_steps_left = max_clock_steps
         self.crashes = crashes
@@ -243,6 +256,10 @@ class Run:
         self.options: tuple[int, ...] = ()
         self.notes: list[str] = []
         self.last_slot: int | None = None
+        # The tasks that hold an object another task holds too, as core_key last saw them.
+        self.sharing: frozenset[Owner] = frozenset()
+        # What holds state no key shows though other tasks may reach it, if core_key last saw any.
+        self.unseen = ""
         self._by_task: dict[int, _Task] = {}
         self.closing = False
         loop.on_task_created = self._adopt
@@ -388,10 +405,25 @@ class Run:
 
     def position(self, transition: Transition) -> tuple[tuple[object, int], ...]:
         """The code, frame by frame, at which the task a transition steps stands; empty when it is in none."""
-        slot = transition.slot if isinstance(transition, Resume | Settle) else self.last_slot
-        task = None if slot is None else self._task_at(slot)
+        task = self.stepping(transition) or self.started()
         frames = [] if task is None else self._frames(task)
         return tuple((_code_of(frame), _frame_of(frame).f_lasti) for frame in frames)  # type: ignore[union-attr]
+
+    def stepping(self, transition: Transition) -> _Task | None:
+        """The task a transition steps; None for a new request, a plain call and passing time."""
+        return self._task_at(transition.slot) if isinstance(transition, Resume | Settle) else None
+
+    def started(self) -> _Task | None:
+        """The task the last transition started or stepped, if it hasn't ended."""
+        return None if self.last_slot is None else self._task_at(self.last_slot)
+
+    def runs_unseen_code(self, transition: Transition) -> bool:
+        """Whether a transition runs code that may read anything; a Redis command and passing time don't."""
+        if isinstance(transition, Settle):
+            task = self.stepping(transition)
+            pending = None if task is None else self._pending(task)
+            return pending is None or pending.point.runs_unseen_code
+        return not isinstance(transition, Tick)
 
     def label(self, transition: Transition) -> str:
         """The label a trace shows for a transition from this configuration."""
@@ -713,8 +745,8 @@ class Run:
         state: State = copy.deepcopy(dict(zip(self.model.state_names, self._module_values(), strict=True)))
         if self.environment is not None:
             state.update(self.environment.show())
-        if clock.elapsed():
-            state[TIME_NAME] = f"+{clock.elapsed():g}s"
+        if clock.moment > CLOCK_EPOCH:
+            state[TIME_NAME] = f"+{clock.moment - CLOCK_EPOCH:g}s"
         return state
 
     def _module_values(self) -> list[object]:
@@ -731,31 +763,42 @@ class Run:
                 values.append(value)
         return values
 
-    def core_key(self) -> object:
-        """Everything that decides what this configuration does next, except how many calls each action has left."""
+    def core_key(self) -> tuple[object, ...]:
+        """Everything that decides what this configuration does next, except how many calls each action has left.
+
+        In parts: each module variable, each task slot, the tasks the code created, each stand-in, the rest.
+        """
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
         walk = StateWalk(self._hook, self.task_name, self._frame_contents)
         module = tuple(walk.key(value) for value in self._module_values())
-        tasks = tuple(
-            None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
-            for task in self.tasks
-        )
+        tasks = tuple(self._slot_key(slot, task, walk) for slot, task in enumerate(self.tasks, start=1))
         children = tuple(
             sorted(
-                ((child.name, self._task_key(child, walk)) for child in self.children if not child.task.done()),
+                (
+                    (child.name, self._slot_key(child.name, child, walk))
+                    for child in self.children
+                    if not child.task.done()
+                ),
                 key=lambda item: item[0],
             )
         )
-        module_key, tasks, children = walk.resolve((module, tasks, children))  # type: ignore[misc]
-        time_key = (self.clock_steps_left, clock.now()) if self.loop.timers() or self.environment else ()
+        self.sharing, self.unseen = frozenset(walk.sharing), walk.unseen or self._unseen_context()
+        module, tasks, children = walk.resolve((module, tasks, children))  # type: ignore[misc]
+        moment = (self.clock_steps_left, clock.moment) if self.loop.timers() or self.environment else ()
         drawn = streams.positions()
-        if drawn:
-            # The next task of an action draws from a stream named by how many ran before it.
-            children = (*children, ("random", drawn, streams.ticks, tuple(sorted(self.runs.items()))))
-        if self.environment is None:
-            return (module_key, tasks, children, time_key) if children or time_key else (module_key, tasks)
-        environment_key = (self.environment.key(), self.faults_left, *time_key)
-        return (module_key, tasks, children, environment_key)
+        # The next task of an action draws from a stream named by how many ran before it.
+        draws = (drawn, streams.ticks, tuple(sorted(self.runs.items()))) if drawn else ()
+        names = tuple(task.name for task in self.live()) if self.keys_names else ()
+        stand_ins = () if self.environment is None else self.environment.key()
+        return (module, tasks, children, stand_ins, (self.faults_left, moment, draws, names))
+
+    def _unseen_context(self) -> str:
+        """An object code put in a context variable, which every task created from there on can change."""
+        for task in self.live():
+            for variable, value in task.task.get_context().items():
+                if not isinstance(value, IMMUTABLE) and self.outer_context.get(variable) is not value:
+                    return f"the context variable {variable.name}"
+        return ""
 
     def state_key(self) -> object:
         """What a rule can read and so must not change: module state, the stand-ins and the calls made."""
@@ -768,12 +811,15 @@ class Run:
         A framework's state is large, so each part is hashed, as TLC stores a fingerprint of each state; each
         module variable keeps its own hash, so a replay that comes out different can name the variable.
         """
-        compact = _compact(self.core_key())
-        return compact if not self.calls else (compact, tuple(sorted(self.calls.items())))
+        return (*_compact(self.core_key()), tuple(sorted(self.calls.items())))
 
-    def has_drawn_or_forked(self) -> bool:
-        """Whether the code drew a random number or created a task: both are named by how many tasks ran before."""
-        return bool(self.children or streams.positions())
+    def goes_by_the_loop(self) -> bool:
+        """Whether more than each task's own state decides what may run next: a timer, or asyncio's order of tasks."""
+        return bool(self.loop.timers()) or not all(self._runs_own_code(task) for task in self.live())
+
+    def has_drawn(self) -> bool:
+        """Whether the code drew a random number."""
+        return bool(streams.positions())
 
     def unkeyed(self, *, with_names: bool) -> object:
         """What the key leaves out, as two runs almost never differ in it, though a later step may depend on it.
@@ -802,6 +848,10 @@ class Run:
 
     def _hook(self, item: object) -> object | None:
         return _value_hook(item, self.model, self.environment)
+
+    def _slot_key(self, owner: Owner, task: _Task | None, walk: StateWalk) -> object:
+        walk.begin(owner)
+        return None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
 
     def _task_key(self, task: _Task, walk: StateWalk) -> tuple[object, ...]:
         frames = self._frames(task)
@@ -871,6 +921,8 @@ class Run:
 
 
 TICK_NAME = "<clock>"
+# What key() has for a slot with no task in it.
+EMPTY_SLOT = hash(None)
 MAX_CLOSE_ATTEMPTS = 1_000
 CRASH = "crash"
 UNRETRIEVED = "unretrieved"
@@ -1096,29 +1148,21 @@ def describe_failure(failed: Failed, model: Model) -> str:
 
 
 def _compact(core: tuple[object, ...]) -> tuple[object, ...]:
-    """A core key as hashes: one per module variable, then one per other part."""
-    module, *rest = core
-    return (tuple(map(hash, module)), *map(hash, rest))  # type: ignore[call-overload]
+    """A core key as hashes: one per module variable, task slot, stand-in and created task, one for the rest."""
+    module, tasks, children, stand_ins, rest = core
+    each = (tuple(map(hash, part)) for part in (module, tasks, stand_ins))  # type: ignore[call-overload]
+    return (*each, tuple((name, hash(key)) for name, key in children), hash(rest))  # type: ignore[attr-defined]
 
 
-def differing_parts(run: Run, recorded: object) -> str:
+def differing_parts(run: Run, recorded: tuple[object, ...]) -> str:
     """Name the parts of a run's key that differ from a recorded one: module variables, tasks, stand-ins."""
-    replayed = _compact(run.core_key())
+    module, tasks, stand_ins, children, rest, _calls = zip(run.key(), recorded, strict=True)  # type: ignore[arg-type]
     names = run.model.state_names
-    found: list[str] = []
-    replayed_parts = replayed if isinstance(replayed, tuple) else (replayed,)
-    recorded_parts = recorded if isinstance(recorded, tuple) else (recorded,)
-    if replayed_parts[:1] != recorded_parts[:1] and replayed_parts and recorded_parts:
-        module_now, module_then = replayed_parts[0], recorded_parts[0]
-        found += [
-            f"module state {name}"
-            for name, now, then in zip(names, module_now, module_then, strict=False)
-            if now != then
-        ]
-    if replayed_parts[1:3] != recorded_parts[1:3]:
+    found = [f"module state {name}" for name, now, then in zip(names, *module, strict=True) if now != then]
+    if tasks[0] != tasks[1] or children[0] != children[1]:
         found += [f"{task.label()} [task {task.number}] at {_where(run, task)}" for task in run.live()]
-    if len(replayed_parts) > 3 and replayed_parts[3:] != recorded_parts[3:]:
-        found.append("a stand-in's contents or the clock")
+    if stand_ins[0] != stand_ins[1] or rest[0] != rest[1]:
+        found.append("a stand-in's contents, the clock or a random stream")
     return "; ".join(found) or "the configuration"
 
 

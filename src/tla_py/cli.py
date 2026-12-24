@@ -72,6 +72,11 @@ def _parser() -> argparse.ArgumentParser:
         help="let tasks running library code run in any order too, not only asyncio's (much larger search)",
     )
     parser.add_argument(
+        "--every-state",
+        action="store_true",
+        help="take async steps in every order, even one that can't change any result (a larger search)",
+    )
+    parser.add_argument(
         "--crashes",
         action="store_true",
         help="report any exception an action ends with that the model doesn't expect, even with no rules",

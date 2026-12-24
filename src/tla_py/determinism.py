@@ -61,13 +61,22 @@ class Clock:
 
     def __init__(self) -> None:
         self._now = CLOCK_EPOCH
+        # Whether the code under check asked for the time since this was last cleared.
+        self.is_read = False
+
+    @property
+    def moment(self) -> float:
+        """The logical time, for tla-py itself."""
+        return self._now
 
     def now(self) -> float:
+        """The logical time, for the code under check, which is noted to depend on it."""
+        self.is_read = True
         return self._now
 
     def time(self) -> float:
         """The logical time, as time.time() reads it inside a step."""
-        return self._now
+        return self.now()
 
     def reset(self) -> None:
         self._now = CLOCK_EPOCH
@@ -78,7 +87,7 @@ class Clock:
         self._now = moment
 
     def elapsed(self) -> float:
-        return self._now - CLOCK_EPOCH
+        return self.now() - CLOCK_EPOCH
 
 
 clock = Clock()
@@ -148,6 +157,10 @@ class Streams:
                 if stream.is_used
             )
         )
+
+    def drawn(self) -> dict[str, object]:
+        """What changes when code draws a number: where its stream stands, and the count time-ordered ids share."""
+        return {name: where for name, *where in self.positions()} | {"": self.ticks}
 
     def bits(self, count: int) -> int:
         stream = self._drawn()

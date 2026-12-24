@@ -43,6 +43,31 @@ class StateWalk(_Walk):
         # Keys a suspended frame's locals and stack: an async generator an async for holds is its frame.
         self.frame_contents = frame_contents
         self.addresses = False
+        # The task walked now (0: module state) and how many objects were first met in it. Numbering each
+        # part's objects on their own keeps one task's key the same when another makes or drops an object.
+        self.part: int | str = 0
+        self.met = 0
+        # The tasks holding an object another task holds too: only the first one's key says what is in it.
+        self.sharing: set[int | str] = set()
+        # The task that first held each generator, whose own variables no key shows.
+        self.generators: dict[int, int | str] = {}
+        # What holds state no key shows and other tasks may reach, if anything does.
+        self.unseen = ""
+
+    def begin(self, part: int | str) -> None:
+        self.part, self.met = part, 0
+
+    def _next_number(self) -> object:
+        self.met += 1
+        return (self.part, self.met)
+
+    def _reference(self, value: object) -> object | None:
+        found = super()._reference(value)
+        if found is not None:
+            owner = self.numbers[id(value)][0]  # type: ignore[index]
+            if owner != self.part:
+                self.sharing |= {owner, self.part} - {0}
+        return found
 
     def resolve(self, key: object) -> object:
         """Key an int that is the address of an object this walk numbered by that number; others by value."""
@@ -127,6 +152,9 @@ class StateWalk(_Walk):
                 value,
                 lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc]
             )
+        first = self.generators.setdefault(id(value), self.part)
+        if first != self.part:
+            self.sharing |= {first, self.part} - {0}
         return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
 
     def _iterator(self, value: object) -> object:
@@ -151,7 +179,12 @@ class StateWalk(_Walk):
         return self._object(value, {name: getattr(value, name) for name in _slots(type(value)) if hasattr(value, name)})
 
     def _instance(self, value: object) -> object:
-        return self._object(value, _state_fields(value))
+        fields = instance_fields(value)
+        cached = _cached_properties(type(value)) & fields.keys()
+        if cached:
+            # Computed on first use from the other attributes, so left out; but what it holds may be changed since.
+            self.unseen = f"{type(value).__qualname__}.{min(cached)}, a functools.cached_property"
+        return self._object(value, {name: item for name, item in fields.items() if name not in cached})
 
     def _object(self, value: object, fields: dict[str, object]) -> object:
         return self._numbered(
@@ -161,13 +194,9 @@ class StateWalk(_Walk):
 
     def _numbered(self, value: object, contents: Callable[[], object]) -> object:
         """Key an object by its place in the walk, numbered before its contents so a cycle through it ends."""
-        number = self.numbers.get(id(value))
-        if number is not None:
-            return ("ref", number)
-        number = len(self.numbers) + 1
-        self.numbers[id(value)] = number
-        self.held.append(value)
-        return (number, contents())
+        if (found := self._reference(value)) is not None:
+            return found
+        return (self._number(value), contents())
 
     def _cell(self, cell: types.CellType) -> object:
         try:
@@ -183,13 +212,6 @@ class StateWalk(_Walk):
         # The private fields: result() and exception() would mark an error retrieved, which crash mode reads.
         error = future._exception  # type: ignore[attr-defined]
         return ("raised", self.key(error)) if error is not None else ("result", self.key(future._result))  # type: ignore[attr-defined]
-
-
-def _state_fields(value: object) -> dict[str, object]:
-    """An object's attributes, less those a functools.cached_property computed: a cache, filled on first use."""
-    fields = instance_fields(value)
-    cached = _cached_properties(type(value))
-    return {name: item for name, item in fields.items() if name not in cached} if cached else fields
 
 
 @functools.cache

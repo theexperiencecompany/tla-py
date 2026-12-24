@@ -3,12 +3,12 @@
 from collections import deque
 from dataclasses import dataclass
 
+from tla_py.async_check import check_async
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS
 from tla_py.liveness import Tracker
 from tla_py.model import Model, State
 from tla_py.realcode import MAX_CALLS_ATTRIBUTE, environment_of
-from tla_py.tasks import check_async
 from tla_py.verdict import (
     INITIAL_LABEL,
     Outcome,
@@ -115,7 +115,7 @@ def check(
             return None
         if tracker.graph is not None:
             model.restore(node.state)
-            tracker.record_state(key, is_initial=node.parent is None)
+            tracker.record_state(key, tracker.holding(), is_initial=node.parent is None)
         queue.append(key)
         return None
 

@@ -156,6 +156,24 @@ def guarded(names: Mapping[types.CodeType, str], *, only_this_thread: bool = Fal
 
 
 @contextlib.contextmanager
+def tentative() -> Iterator[None]:
+    """Forget a refusal in the block, which runs a call ahead of its turn: it is refused again when it is due."""
+    guard = _active
+    if guard is None:
+        yield
+        return
+    before = (guard.method, guard.reason, guard.last)
+    try:
+        yield
+        if guard.reason and not before[1]:
+            # The code under check swallowed the refusal.
+            raise RefusedCallError(guard.reason)
+    except BaseException:
+        guard.method, guard.reason, guard.last = before
+        raise
+
+
+@contextlib.contextmanager
 def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
     """Refuse a call that hasn't returned in time; elsewhere than a Unix main thread nothing can interrupt it."""
     guard = _in_thread.guard or _active

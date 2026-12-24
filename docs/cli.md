@@ -40,7 +40,7 @@ After a successful cross-check, tla-py also names actions that never changed sta
 | `--every-order` | Let a framework's own tasks run in any order too, not only in asyncio's first-in, first-out order (a much larger search) |
 | `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
 | `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |
-| `--engine tlc\|manyan\|python` | How to check. By default TLC checks a translation to TLA+, or [Manyan](https://github.com/soasme/manyan) does when there is no Java (`pip install 'tla-python[manyan]'`); a model neither can check is checked by running the Python directly, and the run says so. The same goes when TLC can't be downloaded. CI that needs TLC's verdict should pass `--engine tlc`. `tlc` and `manyan` stop with exit code 3 instead; `python` always runs the Python directly |
+| `--engine tlc|manyan|python` | How to check. By default TLC checks a translation to TLA+, or [Manyan](https://github.com/soasme/manyan) does when there is no Java (`pip install 'tla-python[manyan]'`); a model neither can check is checked by running the Python directly, and the run says so. The same goes when TLC can't be downloaded. CI that needs TLC's verdict should pass `--engine tlc`. `tlc` and `manyan` stop with exit code 3 instead; `python` always runs the Python directly |
 | `--no-cross-check` | With `--engine tlc` or `manyan`, skip checking the checker's verdict against Python |
 | `--emit-tla DIR` | Write the TLA+ module, its config and TLC's output to DIR |
 | `--frame` | Print the outline of the model's TLA+ before the check (see below) |
@@ -87,13 +87,13 @@ TLC's own options pass through. A TLA+ spec takes every one of them, just as TLC
 
 | Option | Meaning | Python model |
 | --- | --- | --- |
-| `-workers N\|auto` | Worker threads (TLC's default 1; `auto` uses every core) | Sets the parallel TLC raced against the one-worker run; the verdict and its cross-check are unchanged |
+| `-workers N|auto` | Worker threads (TLC's default 1; `auto` uses every core) | Sets the parallel TLC raced against the one-worker run; the verdict and its cross-check are unchanged |
 | `-simulate [file=X,num=Y]`, `-generate` | Random behaviours instead of every state; `num` caps the traces | Runs as a simulation: a trace it finds is still replayed on the real Python, but nothing is cross-checked, and a pass says it is not a proof |
 | `-depth N` | Length of each simulated trace (default 100) | Passed on |
 | `-seed N`, `-aril N` | Seed of the simulation | Passed on |
 | `-deadlock` | Don't check for deadlocks | Already the default; contradicts `--check-deadlock` |
 | `-maxSetSize N` | Largest set TLC enumerates | Passed on |
-| `-lncheck default\|final\|off` | When to check liveness | Passed on |
+| `-lncheck default|final|off` | When to check liveness | Passed on |
 | `-dump [dot,...] FILE` | Write every reachable state, or the state graph | Passed on; states are in tla-py's encoding. Runs one TLC |
 | `-dumpTrace FORMAT FILE` | Write the error trace in a format | Passed on; runs one TLC |
 | `-userFile FILE` | Log the spec's printed output | Passed on; runs one TLC |

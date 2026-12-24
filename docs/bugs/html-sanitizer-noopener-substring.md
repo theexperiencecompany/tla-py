@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: in __tlapy_html_sanitizer_sanitizer_Sanitizer____init__: tla-py can't translate a value of type function to TLA+"
 found_by: output contract
 ---
-# Sanitizer leaves a target=_blank link with rel="noopenerx" without noopener
+# Sanitizer leaves a `target=_blank` link with `rel="noopenerx"` without `noopener`
 
 `target_blank_noopener` checks `"noopener" not in rel` as a substring, so a `rel` value that merely contains those letters is treated as if it had the `noopener` token. The output link keeps `target="_blank"` but has no real `noopener` token.
 

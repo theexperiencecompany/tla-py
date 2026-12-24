@@ -12,7 +12,7 @@ engine: python
 blocked: "tla-py can't translate the method .getaddresses (line 10)"
 issue: python/cpython#164086
 ---
-# email.utils.getaddresses drops an address when a strict header has a trailing comma.
+# `email.utils.getaddresses` drops an address when a `strict` header has a trailing comma
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

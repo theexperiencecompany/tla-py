@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: in __tlapy_requests_toolbelt_streaming_iterator_StreamingIterator____init__: tla-py can't translate the call to hasattr: hasattr is implemented in C, which tla-py models only for the calls it lists (line 74)"
 found_by: roundtrip
 ---
-# StreamingIterator.read(2) followed by read() returns b"", losing b"llo"
+# `StreamingIterator.read(2)` followed by `read()` returns `b""`, losing `b"llo"`
 
 After a partial `read(size)` has pulled a chunk into the internal buffer, a subsequent `read()` with `size=-1` joins only the remaining iterator and ignores the buffered bytes. The buffered remainder of the upload is silently dropped.
 

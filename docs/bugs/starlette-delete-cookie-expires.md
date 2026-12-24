@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: the property __tlapy_starlette_responses_Response.headers changes state, which tla-py doesn't translate"
 found_by: output contract
 ---
-# Response.delete_cookie("session") emits expires=<current date>, not 01 Jan 1970
+# `Response.delete_cookie("session")` emits `expires=<current date>`, not 01 Jan 1970
 
 `delete_cookie` passes `expires=0` to `http.cookies.SimpleCookie`, which treats an integer `expires` as a number of seconds from now (`_getdate(0)`). The `Set-Cookie` header therefore gets an `Expires` value equal to the current time instead of the Unix epoch.
 

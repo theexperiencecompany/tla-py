@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: JWTClaims subclasses dict, which tla-py doesn't translate"
 found_by: output contract
 ---
-# JWTClaims.validate accepts level=1 when claims_options requires value 0
+# `JWTClaims.validate` accepts `level=1` when `claims_options` requires value `0`
 
 `_validate_claim_value` checks `if option_value and value != option_value`, so a falsy expected `value` such as `0`, `""`, or `False` is treated as if no constraint was configured. A token with any value passes that claim's validation.
 

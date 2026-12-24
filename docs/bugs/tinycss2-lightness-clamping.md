@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 8)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 does not clamp Lab/Oklab lightness or Oklch chroma at parse time.
+# tinycss2 does not clamp Lab/Oklab lightness or Oklch chroma at parse time
 
 `parse_color("lab(150 0 0)")` returns L=150 instead of clamping to 100; `oklab(2 0 0)` returns L=2 and `oklch(-1 -0.5 0)` returns L=-1, C=-0.5. CSS Color 4 requires Lab L, Oklab L and Oklch L/C out-of-range values to be clamped at parsed-value time.
 

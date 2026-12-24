@@ -10,7 +10,7 @@ engine: tlc
 blocked: none
 found_by: documented plural inverse
 ---
-# boltons.singularize("movies") returns "movy", not "movie".
+# `boltons.singularize("movies")` returns `"movy"`, not `"movie"`
 
 `boltons.strutils.singularize("movies")` returns `"movy"`, `singularize("cookies")` returns `"cooky"`, and `singularize("ties")` returns `"ty"`. These plurals come from singulars ending in `-ie`, but the `-ies` rule assumes every `-ies` word comes from `-y`.
 

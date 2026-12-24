@@ -11,7 +11,7 @@ blocked: "in __tlapy_parsedatetime_Calendar____init__: Constants defines __getat
 found_by: boundary
 issue: bear/parsedatetime#309
 ---
-# Calendar.parseDT('Mon, 15 Jun 2020') returns 2020-06-01, not 2020-06-15.
+# `Calendar.parseDT('Mon, 15 Jun 2020')` returns `2020-06-01`, not `2020-06-15`
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

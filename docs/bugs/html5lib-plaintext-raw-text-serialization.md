@@ -11,7 +11,7 @@ blocked: "tla-py can't check model.py with TLC: in html5lib.treebuilders.getTree
 found_by: roundtrip
 issue: html5lib/html5lib-python#617
 ---
-# html5lib serializes `<plaintext>plain` as `<plaintext>plain</plaintext>`, so reparsing turns the end tag into text.
+# html5lib serializes `<plaintext>plain` as `<plaintext>plain</plaintext>`, so reparsing turns the end tag into text
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

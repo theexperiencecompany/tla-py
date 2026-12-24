@@ -176,7 +176,7 @@ def a_shared_object_is_seen_to_change(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         footprints.StepNote,
         "footprint",
-        lambda self, access, before, after, sharing: true(self, access, before, after, frozenset()),
+        lambda self, access, before, after, *_: true(self, access, before, after, {}, {}),
     )
 
 
@@ -366,6 +366,39 @@ async def look() -> None:
 
 
 def is_filled() -> bool:
+    return _peek("bad") is None
+""",
+    ),
+    "an equal list put in the place of another": Trap(
+        a_shared_object_is_seen_to_change,
+        """
+baskets: dict[str, list[str]] = {"b": []}
+is_under_way = False
+
+
+@tla.max_calls(1)
+async def bo() -> None:
+    global is_under_way
+    is_under_way = True
+    await r.get("y")
+    fresh: list[str] = []
+    baskets["b"] = fresh
+    await r.get("y")
+    fresh.append("bo")
+    await r.set("bo", "1")
+
+
+@tla.max_calls(1)
+async def ana() -> None:
+    if not is_under_way:
+        return
+    await r.get("x")
+    basket = baskets["b"]
+    if await r.get("bo") is not None and not basket:
+        await r.set("bad", "1")
+
+
+def ana_sees_what_bo_put_in() -> bool:
     return _peek("bad") is None
 """,
     ),

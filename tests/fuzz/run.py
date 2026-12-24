@@ -10,7 +10,8 @@ With objects, the models hold class instances, dataclasses and Enums, and use ke
 With heap, the models share lists, dicts and sets between names, containers and calls and change them in
 place; heap-async does the same in async actions that await while they hold a shared container.
 With orders, async models of every kind are searched twice by the Python engine, taking every order of steps and
-skipping the orders that can't matter: the verdict and the trace must be the same.
+skipping the orders that can't matter: the verdict and the trace must be the same. Then every two steps it takes to
+share nothing are looked up in both orders (diamonds.py).
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -20,6 +21,7 @@ import time
 import traceback
 from pathlib import Path
 
+from tests.fuzz.diamonds import misjudged_pairs
 from tests.fuzz.generate import generate, generate_async, generate_objects
 from tests.fuzz.generate_env import generate_env
 from tests.fuzz.generate_heap import generate_heap
@@ -35,6 +37,8 @@ from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
+# How much of a model's states the check of pairs of steps goes through.
+MAX_PAIRED_STATES = 400
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
 
@@ -115,14 +119,15 @@ def _compare_orders(source: Path, settings: dict[str, object]) -> tuple[str, str
         if type(every) is type(fewer):
             return "refused", type(every).__name__
         return "DISAGREE", f"every order {_said(every)}, fewer {_said(fewer)}"
-    if every.outcome is Outcome.BOUND:
-        return "bound", f"{every.distinct} states"
-    if _said(every) != _said(fewer):
+    is_bound = every.outcome is Outcome.BOUND
+    if not is_bound and _said(every) != _said(fewer):
         return "DISAGREE", f"every order {_said(every)}, fewer {_said(fewer)}"
-    return (
-        "agree",
-        f"{every.outcome} {every.distinct} states, {fewer.distinct} with {fewer.skipped_steps} steps skipped",
-    )
+    with forgetting_imports():
+        pairs, wrong = misjudged_pairs(load_model(source), {**settings, "max_states": MAX_PAIRED_STATES})
+    if wrong:
+        return "MISJUDGED", f"{len(wrong)} of {pairs} pairs of steps: {wrong[0]}"
+    states = f"{every.distinct} states, {fewer.distinct} with {fewer.skipped_steps} steps skipped"
+    return "bound" if is_bound else "agree", f"{every.outcome} {states}, {pairs} pairs"
 
 
 def _said(found: Result | Exception) -> str:

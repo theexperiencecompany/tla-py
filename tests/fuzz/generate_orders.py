@@ -50,6 +50,7 @@ ready = asyncio.Event()
 inbox: asyncio.Queue = asyncio.Queue()
 n = 0
 flag = False
+is_first_under_way = False
 running = 0
 counts: dict[str, int] = {}
 baskets: dict[str, list[int]] = {}
@@ -81,8 +82,12 @@ async def _take_turn(turns: object, key: str) -> None:
     await r.set(key, mine)
 """
 
-# K and J are redis keys, V a number.
+# K and J are redis keys, V a number. The key 'bad' is only written once a request saw what it shouldn't.
 KEYS = [
+    "await r.set(K, '1')\nawait r.delete(K)",
+    "if await r.get(K) is not None:\n    await r.set('bad', '1')",
+    "if await r.get(K) is None:\n    await r.set(K, '1')\n    if await r.incr(J) == 2:\n"
+    "        await r.set('bad', '1')",
     "await r.set(K, '1', nx=True)",
     "await r.set(K, 'V')",
     "got = await r.get(K)\nif got == '1':\n    await r.set(J, '2')",
@@ -101,6 +106,7 @@ EXPIRY = [
     "await r.set(K, '1', ex=60)",
     "await r.expire(K, 30)",
     "if await r.ttl(K) > 0:\n    n = 2",
+    "await r.set(K, '1', ex=60)\nif await r.get(K) is None:\n    await r.set('bad', '1')",
     "if not await r.set(K, '1', nx=True, ex=60):\n    return\nawait r.incr(J)",
 ]
 MODULE = [
@@ -110,6 +116,8 @@ MODULE = [
     "before = n\nawait r.get(K)\nn = (before + 1) % 4",
     "before = n\nawait asyncio.sleep(0)\nn = (before + V) % 4",
     "counts[K] = (counts.get(K, 0) + 1) % 3",
+    "n = V",
+    "await r.get(K)\nbefore = n\nawait r.get(K)\nif before == V:\n    await r.set('bad', '1')",
     "await asyncio.sleep(0)\nif flag:\n    await r.set(K, '2')",
     "async with lock:\n    before = n\n    await asyncio.sleep(0)\n    n = (before + 1) % 4",
     "async with lock:\n    got = int(await r.get(K) or 0)\n    await r.set(K, got + 1)",
@@ -119,6 +127,10 @@ SHARED = [
     "basket = baskets.setdefault('b', [])\nawait asyncio.sleep(0)\nbaskets.pop('b', None)\nawait asyncio.sleep(0)\n"
     "if len(basket) < 3:\n    basket.append(V)\nawait asyncio.sleep(0)\nn = len(basket) % 4",
     "basket = baskets.setdefault('b', [])\nawait r.get(K)\nn = len(basket)",
+    "basket = baskets.setdefault('b', [])\nawait r.get(K)\nbasket.append(V)\nawait r.get(K)",
+    "basket = baskets.pop('b', [])\nawait r.get(K)\nsize = len(basket)\nawait r.get(K)\nif size == 0:\n"
+    "    await r.set('bad', '1')",
+    "mine = [n]\nawait r.get(K)\nbaskets['b'] = mine\nawait r.get(K)\nmine.append(V)",
     "await store.put(K, V)",
     "got = await store.get(K)\nawait store.put(K, got + 1)",
     "store.note(K)",
@@ -129,6 +141,7 @@ SHARED = [
 WHOLE = [
     "n = await r.dbsize() % 4",
     "found = await r.keys('*')\nif found[:1] == [K]:\n    flag = True",
+    "await r.set(K, '1')\nif (await r.keys('*'))[0] != K:\n    await r.set('bad', '1')",
     "await r.flushdb()",
     "found = [key async for key in r.scan_iter('*')]\nn = len(found) % 4",
     "await r.eval(\"return redis.call('incr', KEYS[1])\", 1, K)",
@@ -145,11 +158,14 @@ CLOCK = [
     "await asyncio.sleep(3)\nn = (n + 1) % 4",
     "try:\n    async with asyncio.timeout(5):\n        await r.incr(K)\nexcept TimeoutError:\n    n = 3",
     "await r.set(K, '1', ex=60)\nawait r.get(J)\nif time.time() > START:\n    await r.incr(J)",
+    "await r.set(K, '1', ex=60)\nnow = time.time()\nawait r.get(J)\nif now > START:\n    await r.set('bad', '1')",
 ]
 RANDOM = [
     "n = random.randrange(4)",
     "await r.set(random.choice('st'), '1')",
     "await r.get(K)\nn = uuid.uuid1().time % 4",
+    "await r.get(K)\nawait r.set('id', uuid.uuid1().time)",
+    "await r.get(K)\nmine = uuid.uuid1().time\nif mine < int(await r.get('id') or 0):\n    await r.set('bad', '1')",
 ]
 WAITING = [
     "ready.set()",
@@ -158,6 +174,7 @@ WAITING = [
     "inbox.put_nowait(V)",
     "got = await inbox.get()\nawait r.set(K, got)",
     "while not flag:\n    await r.get(K)",
+    "while True:\n    await r.get(K)",
     "while await r.get(K) is None:\n    pass\nawait r.set(J, 'V')",
 ]
 TASKS = [
@@ -194,6 +211,8 @@ RULES = [
     "True",
     "_peek(K) != '2'",
     "_peek(K) is None or _peek(J) is None",
+    "_peek(K) is None or _peek(J) is not None",
+    "_peek(K) is None or _peek(J) is not None",
     "not flag or _peek(K) is not None",
     "flag or _peek(K) is None",
     "n < 2 or _peek(K) == '1'",
@@ -220,18 +239,27 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
     sharing = rng.choice([0.0, 0.2, 0.2, 0.5, 1.0])
     families = [family for family, _ in FAMILIES]
     weights = [weight for _, weight in FAMILIES]
-    if rng.random() < 0.3:
+    focus = rng.random()
+    if focus < 0.3:
         families, weights = [KEYS], [1]
+    elif focus < 0.6:
+        # Two requests that do the same kind of thing to the same keys.
+        families, weights, sharing = [rng.choice(families)], [1], 1.0
     count = rng.choice([1, 2, 2, 2, 3])
+    # Requests that do nothing unless the first is under way only ever meet it half done.
+    is_gated = count > 1 and rng.random() < 0.3
     lines = [HEADER]
-    own_keys: list[str] = []
+    used: list[str] = []
     for index in range(count):
         has_user = rng.random() < 0.1
         own = [f"'a{index}'", f"'b{index}'"] if not has_user else ["f'a{user}'", "f'b{user}'"]
-        own_keys += [] if has_user else own
 
-        def key(own: list[str] = own) -> str:
-            return rng.choice(SHARED_KEYS if rng.random() < sharing else own)
+        def key(own: list[str] = own, has_user: bool = has_user) -> str:
+            is_shared = rng.random() < sharing
+            chosen = rng.choice(SHARED_KEYS if is_shared else own)
+            if is_shared or not has_user:
+                used.append(chosen)
+            return chosen
 
         body = []
         for _ in range(rng.choice([1, 1, 2]) if count < 3 else 1):
@@ -239,7 +267,13 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
             body += _filled(statement, rng, key).split("\n")
         lines += ["", "", f"@tla.max_calls({2 if count == 1 or rng.random() < 0.15 else 1})"]
         lines += [f"async def act{index}({'user: Literal[1, 2]' if has_user else ''}) -> None:"]
-        lines += ["    global n, flag, running"]
+        lines += ["    global n, flag, running, is_first_under_way"]
+        if is_gated:
+            lines += (
+                ["    is_first_under_way = True"]
+                if index == 0
+                else ["    if not is_first_under_way:", "        return"]
+            )
         if rng.random() < 0.3:
             lines += ["    running += 1", "    try:", *("        " + line for line in body)]
             lines += ["    finally:", "        running -= 1"]
@@ -252,10 +286,13 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         lines += ["", "", "def flip() -> None:", "    global flag", "    flag = not flag"]
 
     def any_key() -> str:
-        return rng.choice([*SHARED_KEYS, *own_keys])
+        return rng.choice(used or SHARED_KEYS)
 
-    for index in range(rng.choice([1, 1, 2])):
-        lines += ["", "", f"def rule{index}() -> bool:", f"    return {_filled(rng.choice(RULES), rng, any_key)}"]
+    rules = [_filled(rng.choice(RULES), rng, any_key) for _ in range(rng.choice([1, 1, 2]))]
+    if any("'bad'" in line for line in lines) and rng.random() < 0.8:
+        rules = ["_peek('bad') is None"]
+    for index, rule in enumerate(rules):
+        lines += ["", "", f"def rule{index}() -> bool:", f"    return {rule}"]
     if rng.random() < 0.08:
         lines += ["", "", "@tla.constraint", "def bounded() -> bool:", "    return n < 3"]
     settings: dict[str, object] = {

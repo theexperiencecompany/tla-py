@@ -35,12 +35,12 @@ jobs:
           - {name: shared containers, first: 500000, count: 100, mode: heap, accept: agree}
           - {name: properties, first: 300000, count: 100, mode: props, accept: agree}
           - {name: async properties, first: 400000, count: 20, mode: props-async, accept: agree|refused}
-          - {name: skipped orders 1, first: 600000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 2, first: 601000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 3, first: 602000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 4, first: 603000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 5, first: 604000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 6, first: 605000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 1, first: 610000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 2, first: 611000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 3, first: 612000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 4, first: 613000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 5, first: 614000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 6, first: 615000, count: 1000, mode: orders, accept: agree|refused|bound}
     name: fuzz (${{ matrix.name }})
     runs-on: ubuntu-latest
     steps:

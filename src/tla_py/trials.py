@@ -22,6 +22,7 @@ from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.raising import is_raised_by_statement
 from tla_py.signatures import arguments_of, calls_seen, parameter_domains
 from tla_py.usage import Use
+from tla_py.varied import variations
 
 if TYPE_CHECKING:
     from tla_py.model import Action, Model
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 ROUNDS = 8
 CALLS = 8
 CALL_SECONDS = 0.25
+# How many of the tests' calls their variations start from.
+SEEDS = 24
 # A guess stands when at least this share of its calls end the way a call may.
 ENOUGH = 0.5
 MAX_STEPS = 50
@@ -69,6 +72,8 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
             notes.pop(action.name, None)
             continue
         settled_action, said = found
+        if model.recorded is not None:
+            settled_action = _with_variations(model, settled_action)
         if said:
             notes[action.name] = said
         if is_guarded:
@@ -76,6 +81,31 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
         actions.append(settled_action)
     model.restore(model.initial_states[0])
     return replace(model, actions=tuple(actions), skipped=tuple(skipped), notes=notes)
+
+
+def _with_variations(model: "Model", action: "Action") -> "Action":
+    """The action with the calls that changing what the tests pass leads to, when they do something new."""
+    seeds = calls_seen(action.definition, inspect.signature(action.function).parameters)
+
+    def failure(arguments: tuple[object, ...]) -> object | None:
+        ending = _ending(model, action, arguments)
+        if isinstance(ending, str) or ending.error is None:
+            return ending if isinstance(ending, str) else None
+        return type(ending.error), _place(ending.error)
+
+    allowed = [arguments for arguments in spread(seeds, SEEDS) if not isinstance(failure(arguments), str)]
+    if not allowed:
+        return action
+    with model.untouched.watching():
+        kept = [found for found in variations(action.name, allowed, failure) if not isinstance(failure(found), str)]
+    return replace(action, argument_lists=(*action.argument_lists, *kept)) if kept else action
+
+
+def _place(error: BaseException) -> tuple[str, int]:
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    return (trace.tb_frame.f_code.co_filename, trace.tb_lineno) if trace is not None else ("", 0)
 
 
 def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
@@ -93,8 +123,7 @@ def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
 def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]] | str":
     """The action with a guess that works and what to say of it, or why none does."""
     if not action.is_guessed:
-        stopped = [ending for ending in _try(model, action) if isinstance(ending, str)]
-        return stopped[0] if stopped else (action, model.notes.get(action.name, ()))
+        return _without_refused_calls(model, action, model.notes.get(action.name, ()))
     evidence = evidence_of(action.definition)
     why = ""
     for _ in range(ROUNDS):
@@ -106,6 +135,11 @@ def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]]
         parameters = inspect.signature(action.function).parameters
         seen = calls_seen(action.definition, parameters)
         action = replace(action, domains=tuple(domains), argument_lists=arguments_of(domains, notes, seen))
+        if seen:
+            found = _without_refused_calls(model, action, tuple(notes))
+            if isinstance(found, str):
+                return found
+            action, notes = found[0], list(found[1])
         endings = list(_try(model, action))
         if not endings:
             return "one of its parameters has no value at all"
@@ -124,30 +158,51 @@ def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]]
     return (replace(action, argument_lists=tuple(seen)), tuple(notes)) if seen else why
 
 
+def _without_refused_calls(
+    model: "Model", action: "Action", notes: tuple[str, ...]
+) -> "tuple[Action, tuple[str, ...]] | str":
+    """The action without the argument lists that make it reach outside the program, or why none is left."""
+    endings = [_ending(model, action, argument_list) for argument_list in action.argument_lists]
+    refused = {position: ending for position, ending in enumerate(endings) if isinstance(ending, str)}
+    if not refused:
+        return action, notes
+    kept = tuple(lists for position, lists in enumerate(action.argument_lists) if position not in refused)
+    why = next(iter(refused.values()))
+    if not kept:
+        return why
+    note = f"without {len(refused):,} of its argument lists: {why}"
+    return replace(action, argument_lists=kept), (*notes, note)
+
+
 def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:
     """Call with a few of the argument lists; a str instead of an ending says the calls had to stop."""
     for argument_list in spread(action.argument_lists, CALLS):
-        model.restore(model.initial_states[0])
-        arguments: tuple[object, ...] | None = None
-        try:
-            with guarded({}), time_limit(seconds=CALL_SECONDS):
-                # Inside the guard too: copying runs the code of the inputs' classes.
-                arguments = copy.deepcopy(argument_list)
-                result = action.call_with(arguments)
-                if inspect.iscoroutine(result):
-                    _run(result)
-        except RefusedCallError as error:
-            yield str(error)
+        ending = _ending(model, action, argument_list)
+        yield ending
+        if isinstance(ending, str):
             return
-        except CALL_ERRORS as error:
-            if arguments is None:
-                yield f"tla-py can't copy the inputs it worked out for it: {error}"
-                return
-            yield Ending(arguments, None if is_raised_by_statement(error) else error)
-        else:
-            yield Ending(arguments, None)
-        finally:
-            model.untouched.restore()
+
+
+def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...]) -> Ending | str:
+    """How one call from the first state ends, or why it can't be made."""
+    model.restore(model.initial_states[0])
+    arguments: tuple[object, ...] | None = None
+    try:
+        with guarded({}), time_limit(seconds=CALL_SECONDS):
+            # Inside the guard too: copying runs the code of the inputs' classes.
+            arguments = copy.deepcopy(argument_list)
+            result = action.call_with(arguments)
+            if inspect.iscoroutine(result):
+                _run(result)
+    except RefusedCallError as error:
+        return str(error)
+    except CALL_ERRORS as error:
+        if arguments is None:
+            return f"tla-py can't copy the inputs it worked out for it: {error}"
+        return Ending(arguments, None if is_raised_by_statement(error) else error)
+    finally:
+        model.untouched.restore()
+    return Ending(arguments, None)
 
 
 def _run(coroutine: types.CoroutineType) -> None:

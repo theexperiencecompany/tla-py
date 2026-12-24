@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
+from tla_py.copying import LOCKS
+from tla_py.display import show
 from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
@@ -87,7 +89,7 @@ class Action:
 
     def label(self, arguments: tuple[object, ...]) -> str:
         positional, keywords = self._split(arguments)
-        shown = [repr(value) for value in positional] + [f"{name}={value!r}" for name, value in keywords.items()]
+        shown = [show(value) for value in positional] + [f"{name}={show(value)}" for name, value in keywords.items()]
         return f"{self.name}({', '.join(shown)})"
 
 
@@ -410,6 +412,8 @@ def _is_data(value: object) -> bool:
 
 def _untrackable(value: object) -> str:
     """Return why tla-py can't copy and compare a value across states, or an empty string."""
+    if isinstance(value, LOCKS):
+        return "a lock by itself is no state of the model"
     try:
         fingerprint(copy.deepcopy(value))
     except (UnsupportedValueError, TypeError) as error:

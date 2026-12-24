@@ -34,8 +34,8 @@ TOOL = 4
 # How many calls of one function are copied: in all, and in one test, so that one long test doesn't take every place.
 COPIED = 400
 COPIED_PER_TEST = 8
-# Copying one function's arguments may take this long in all: some hold half the program.
-COPY_SECONDS = 2.0
+# Copying and comparing what one function is given may take this long in all: some of it holds half the program.
+COPY_SECONDS = 0.5
 SHOWN_LINES = 15
 EVENTS = sys.monitoring.events
 
@@ -67,14 +67,6 @@ class _Watched:
     in_test: Counter[str] = field(default_factory=Counter)
 
 
-@dataclass
-class _Open:
-    """A call that has not ended: its arguments as it started, and the object it was made on."""
-
-    arguments: dict[str, object] | None
-    receiver: int | None
-
-
 def record(files: Sequence[Path], tests: Sequence[str]) -> Recorded:
     """Run the tests once with pytest and record what they call the files' functions and methods with.
 
@@ -100,7 +92,8 @@ class _Recorder:
         self.found = Recorded()
         self.watched: dict[int, _Watched] = {}
         self.classes: set[type] = set()
-        self.open: dict[int, _Open] = {}
+        # The arguments of each call that has not ended, by its frame.
+        self.open: dict[int, dict[str, object]] = {}
         self.object_keys: dict[type, set[object]] = {}
         self.test = ""
         # Copying runs the code of the values' classes, which may be watched too.
@@ -173,29 +166,29 @@ class _Recorder:
         item = self.watched.get(id(code))
         if item is None or getattr(self.copying, "is_on", False):
             return
+        if item.copies >= COPIED or item.seconds >= COPY_SECONDS:
+            sys.monitoring.set_local_events(TOOL, code, 0)
+            return
+        if item.in_test[self.test] >= COPIED_PER_TEST:
+            return
+        item.in_test[self.test] += 1
         frame = sys._getframe(1)
         names = code.co_varnames[: _parameter_count(code)]
         held = {name: frame.f_locals[name] for name in names if name in frame.f_locals}
         receiver = held.pop(names[0], None) if item.is_method and names else None
-        if receiver is not None:
-            # Inside a call on the same object it may be half changed, which no caller ever sees.
-            is_outermost = all(other.receiver != id(receiver) for other in self.open.values())
-            if is_outermost and type(receiver) in self.classes:
-                self._keep_object(item, receiver)
-        self.open[id(frame)] = _Open(self._copied(item, held), None if receiver is None else id(receiver))
+        if type(receiver) in self.classes and not _is_inside_a_call_on(receiver, frame.f_back):
+            self._keep_object(item, receiver)
+        copied = self._copied(item, held)
+        if copied is not None:
+            self.open[id(frame)] = copied
 
     def _returns(self, code: types.CodeType, _offset: int, _result: object) -> None:
         item = self.watched.get(id(code))
-        ended = self.open.pop(id(sys._getframe(1)), None) if item is not None else None
-        if item is None or ended is None or ended.arguments is None:
+        arguments = self.open.pop(id(sys._getframe(1)), None)
+        if item is None or arguments is None:
             return
-        try:
-            key = fingerprint(tuple(ended.arguments.values()))
-        except (UnsupportedValueError, *CALL_ERRORS):
-            key = object()
-        if key not in item.keys:
-            item.keys.add(key)
-            item.calls.append(ended.arguments)
+        if self._is_new(item, tuple(arguments.values()), item.keys) is not False:
+            item.calls.append(arguments)
 
     def _raises(self, code: types.CodeType, _offset: int, _error: BaseException) -> None:
         if id(code) in self.watched:
@@ -203,38 +196,53 @@ class _Recorder:
 
     # ---------------------------------------------------------------- copying
 
-    def _copied(self, item: _Watched, value: object) -> object | None:
-        """A copy, or None when it can't be copied or enough were."""
-        if item.copies >= COPIED or item.in_test[self.test] >= COPIED_PER_TEST or item.seconds >= COPY_SECONDS:
-            return None
+    def _copied[Value](self, item: _Watched, value: Value) -> Value | None:
+        """A copy, or None when it can't be copied."""
         item.copies += 1
-        item.in_test[self.test] += 1
+        with self._timed(item):
+            try:
+                return copy.deepcopy(value)
+            except CALL_ERRORS:
+                return None
+
+    def _is_new(self, item: _Watched, value: object, keys: set[object]) -> bool | None:
+        """Whether no value like this one was kept yet; None when it can't be compared."""
+        with self._timed(item):
+            try:
+                key = fingerprint(value)
+            except (UnsupportedValueError, *CALL_ERRORS):
+                return None
+        if key in keys:
+            return False
+        keys.add(key)
+        return True
+
+    @contextlib.contextmanager
+    def _timed(self, item: _Watched) -> Iterator[None]:
+        """Count the time against the function's, and watch none of the calls made meanwhile."""
         started = time.perf_counter()
         self.copying.is_on = True
         try:
-            return copy.deepcopy(value)
-        except CALL_ERRORS:
-            return None
+            yield
         finally:
             self.copying.is_on = False
             item.seconds += time.perf_counter() - started
 
     def _keep_object(self, item: _Watched, receiver: object) -> None:
         made = self._copied(item, receiver)
-        if made is None:
-            return
-        self.copying.is_on = True
-        try:
-            key = fingerprint(made)
-        except (UnsupportedValueError, *CALL_ERRORS):
-            # An object that can't be compared is no state.
-            return
-        finally:
-            self.copying.is_on = False
-        keys = self.object_keys.setdefault(type(receiver), set())
-        if key not in keys:
-            keys.add(key)
+        # One that can't be compared is no state.
+        if made is not None and self._is_new(item, made, self.object_keys.setdefault(type(receiver), set())):
             self.found.objects.setdefault(type(receiver), []).append(made)
+
+
+def _is_inside_a_call_on(value: object, frame: types.FrameType | None) -> bool:
+    """Whether a method of the object is running: it may be half changed then, which no caller ever sees."""
+    while frame is not None:
+        first = frame.f_code.co_varnames[:1] if frame.f_code.co_argcount else ()
+        if first and frame.f_locals.get(first[0]) is value:
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _parameter_count(code: types.CodeType) -> int:

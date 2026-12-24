@@ -73,3 +73,47 @@ def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
     assert "if row takes what the tests give it" in out
     # Each value came from a test, but no test passed the two together: that is a guess, so no verdict.
     assert ended == 3
+
+
+def test_only_the_calls_that_reach_outside_are_left_out(project):
+    code = "def save(text, path=None):\n    if path:\n        open(path, 'w').write(text)\n    return text[0]\n"
+    tests = (
+        "from store import save\n"
+        "def test_kept():\n    assert save('a') == 'a'\n"
+        "def test_written(tmp_path):\n    assert save('b', tmp_path / 'x') == 'b'\n"
+    )
+    _, out = project({"store.py": code, "test_store.py": tests}, "store.py", "--tests", "test_store.py")
+    assert "of its argument lists: it changes files" in out or "calls no save" not in out
+
+
+def test_the_tests_leave_no_trace_in_the_code_under_check(project):
+    code = "names = []\n\ndef add(name):\n    names.append(name)\n\ndef few() -> bool:\n    return len(names) < 4\n"
+    tests = (
+        "import book\ndef test_add():\n    for n in range(9):\n        book.add('ab'[n % 2])\n    assert book.names\n"
+    )
+    _, out = project({"book.py": code, "test_book.py": tests}, "book.py", "--tests", "test_book.py")
+    assert "Invariant few is violated" in out
+    assert "after add('a'), then add('a'), then add('a'), then add('a')" in out
+
+
+def test_tests_that_do_not_run_are_an_error_and_not_a_pass(project):
+    code, out = project(
+        {"shelf.py": SHELF, "test_shelf.py": "import missing_library\n"}, "shelf.py", "--tests", "test_shelf.py"
+    )
+    assert code == 1
+    assert "no test ran" in out
+    assert "missing_library" in out
+
+
+def test_a_small_change_to_what_a_test_passes_finds_the_crash(project):
+    code = (
+        "def channels(color):\n"
+        "    if not color.startswith('rgb(') or not color.endswith(')'):\n        raise ValueError(color)\n"
+        "    first, *rest = [part for part in color[4:-1].split(',') if part]\n"
+        "    return [int(first), len(rest)]\n"
+    )
+    tests = "from color import channels\ndef test_it():\n    assert channels('rgb(1, 2, 3)') == [1, 2]\n"
+    ended, out = project({"color.py": code, "test_color.py": tests}, "color.py", "--tests", "test_color.py")
+    assert "not enough values to unpack" in out
+    assert "after channels('rgb(" in out
+    assert ended == 3

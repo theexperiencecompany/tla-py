@@ -11,12 +11,12 @@ from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.classes import (
-    CLASS_MAX_STATES,
     UncheckableClassError,
     check_class,
     class_models,
     has_classes,
     marks_its_methods,
+    most_states,
 )
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
@@ -155,7 +155,7 @@ def _check_class(model: Model, options: argparse.Namespace) -> int | None:
     """Check one class; None when all tla-py could do was guess, which is no verdict."""
     name = model.checked_class
     settings, real_code = _settings(model, options)
-    settings["max_states"] = options.max_states or CLASS_MAX_STATES
+    settings["max_states"] = options.max_states or most_states(model)
     warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
 
     def run(tracked: Model) -> Result:

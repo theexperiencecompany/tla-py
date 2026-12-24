@@ -399,8 +399,8 @@ def test_a_time_limit_keeps_the_timer_it_interrupts():
 
 def test_an_object_that_can_not_be_copied_costs_only_itself(run):
     code, out = run(
-        "import threading\n\nclass Pool:\n    def __init__(self, locked: bool) -> None:\n"
-        "        self.lock = threading.Lock() if locked else None\n        self.n = 0\n\n"
+        "class Pool:\n    def __init__(self, busy: bool) -> None:\n"
+        "        self.steps = (step for step in ()) if busy else None\n        self.n = 0\n\n"
         "    def take(self) -> None:\n        self.n = min(self.n + 1, 2)\n"
     )
     assert code == 0

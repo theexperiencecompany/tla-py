@@ -13,6 +13,7 @@ import decimal
 import enum
 import functools
 import io
+import logging
 import pathlib
 import re
 import types
@@ -20,6 +21,8 @@ import typing
 import uuid
 from collections import deque
 from collections.abc import Callable
+
+from tla_py.copying import LOCKS, times_held
 
 PLAIN_TYPES = (bool, int, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.time, datetime.timedelta, decimal.Decimal, uuid.UUID, pathlib.PurePath)
@@ -161,6 +164,14 @@ class _Walk:
             return ("Pattern", value.pattern, value.flags)
         if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
             return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
+        if isinstance(value, types.ModuleType | logging.Logger):
+            return (type(value).__name__, value.__name__ if isinstance(value, types.ModuleType) else value.name)
+        if isinstance(value, types.MappingProxyType):
+            return ("mappingproxy", self.key(dict(value)))
+        if isinstance(value, LOCKS):
+            if id(value) in self.numbers:
+                return ("ref", self.numbers[id(value)])
+            return ("lock", self._number(value), times_held(value))
         if isinstance(value, io.BytesIO | io.StringIO | bytearray | functools.partial):
             if id(value) in self.numbers:
                 return ("ref", self.numbers[id(value)])

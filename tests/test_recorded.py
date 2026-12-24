@@ -449,3 +449,14 @@ def test_a_long_argument_is_shown_short(project):
     _, out = project({"last.py": code, "test_last.py": tests}, "last.py", "--tests", "test_last.py")
     assert "IndexError" in out
     assert max(map(len, out.splitlines())) < 500
+
+
+def test_a_library_refusing_what_the_code_gives_it_is_a_finding(project):
+    code = (
+        "from pathlib import Path\n\ndef read(text=None, path=None):\n"
+        "    return text.split() if text else Path(path).read_text().split()\n"
+    )
+    tests = "from words import read\ndef test_it():\n    assert read('a b') == ['a', 'b']\n"
+    _, out = project({"words.py": code, "test_words.py": tests}, "words.py", "--tests", "test_words.py")
+    assert "TypeError: argument should be a str or an os.PathLike" in out
+    assert "after read('', None)" in out

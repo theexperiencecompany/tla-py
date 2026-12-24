@@ -16,6 +16,7 @@ from tla_py.evidence import Guess
 from tla_py.fingerprint import BUILT_IN
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.model import Action, Model, ModelError
+from tla_py.outside import is_project_file
 from tla_py.raising import NotAStepError, is_raised_by_statement, place_of
 from tla_py.trials import GuessRefusedError, refuses_what_was_passed, values_at_fault
 from tla_py.verdict import Outcome, Result
@@ -307,10 +308,12 @@ def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:
 
     What a test passes has the right type, and so has a small change of it.
     """
+    is_from_test = any(guess.is_from_tests for guess in guesses)
     if is_raised_by_statement(error):
-        return True
+        # A library that refuses a type refuses what the project's code gave it: a None where a path should be, say.
+        return not (is_from_test and type(error) is TypeError and not is_project_file(place_of(error)[0]))
     guessed = {kind for guess in guesses if not guess.is_from_tests for kind in guess.kinds}
-    if not guessed and any(guess.is_from_tests for guess in guesses):
+    if not guessed and is_from_test:
         return False
     if isinstance(error, AttributeError):
         return type(error.obj) in guessed

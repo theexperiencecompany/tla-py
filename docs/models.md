@@ -142,7 +142,7 @@ Worth a look: tla-py also called 1 more, whose inputs it worked out from the cod
     if row takes a dict with 'kind', 'items', going by how the code uses it
 ```
 
-Add a type hint to make a function part of the verdict. Guessed calls never write files, use the network or start a process.
+A file where everything is guessed exits with 3, like one that couldn't be checked. Add a type hint to make a function part of the verdict. Guessed calls never write files, use the network or start a process.
 
 ## Checking a class
 

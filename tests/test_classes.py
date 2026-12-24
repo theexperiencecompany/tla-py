@@ -406,3 +406,13 @@ def test_an_object_that_can_not_be_copied_costs_only_itself(run):
     assert code == 0
     assert "class Pool: 1 starting objects" in out
     assert "tla-py calls Pool: without 1 of its objects, which it can't copy and compare" in out
+
+
+def test_a_constructor_that_closes_its_file_costs_only_those_objects(run):
+    code, out = run(
+        "from typing import TextIO\n\nclass Reads:\n    def __init__(self, stream: TextIO | None) -> None:\n"
+        "        self.stream = stream\n        self.n = 0\n        if stream:\n            stream.close()\n\n"
+        "    def up(self) -> None:\n        self.n = 1\n"
+    )
+    assert code == 0
+    assert "class Reads: 1 starting objects" in out

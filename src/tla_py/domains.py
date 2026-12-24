@@ -53,7 +53,7 @@ SEQUENCE_ORIGINS = (
 )
 MAPPING_ORIGINS = (collections.abc.Mapping, collections.abc.MutableMapping)
 SET_ORIGINS = (collections.abc.Set, collections.abc.MutableSet)
-ITERATORS = (collections.abc.Iterator, collections.abc.Generator)
+ITERATORS = (collections.abc.Iterator,)
 FILE_METHODS = frozenset({"read", "write", "readline", "readinto"})
 MAX_LENGTH = 3
 # How many different answers a callback is tried with.
@@ -273,7 +273,9 @@ class _Lister:
             return self._type_variable(hint, expanding)
         origin = get_origin(hint)
         args = get_args(hint)
-        if origin in (os.PathLike, re.Pattern):
+        if origin is re.Pattern and args == (bytes,):
+            return [re.compile(b"a"), re.compile(b"")]
+        if origin in (os.PathLike, re.Pattern) and args != (bytes,):
             return self._plain(origin, expanding)
         if origin is type:
             return [args[0]] if isinstance(args[0], type) else self._plain(type, expanding)
@@ -589,14 +591,16 @@ def _stream(hint: object) -> list[object] | None:
     raw = [io.BytesIO(b""), io.BytesIO(b"a\n")]
     if origin in (typing.TextIO, io.TextIOBase, io.StringIO) or (origin is typing.IO and str in get_args(hint)):
         return list(text)
-    if origin in (typing.IO, typing.BinaryIO, io.IOBase, io.RawIOBase, io.BufferedIOBase, io.BytesIO):
+    if origin in (typing.IO, typing.BinaryIO, io.IOBase, io.BufferedIOBase, io.BytesIO):
         return list(raw)
     if not getattr(origin, "_is_protocol", False):
         return None
     wanted = list(getattr(origin, "__protocol_attrs__", ()) or _own_methods(origin))
     if not wanted or not all(hasattr(io.BytesIO, name) for name in wanted) or not FILE_METHODS & set(wanted):
         return None
-    return list(text if str in get_args(hint) else raw)
+    named = [part for name in wanted for part in type_hints(getattr(origin, name)).values()]
+    is_text = str in get_args(hint) or (str in named and bytes not in named)
+    return list(text if is_text else raw)
 
 
 def _own_methods(protocol: type) -> list[str]:

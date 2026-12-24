@@ -180,8 +180,10 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
             # One deepcopy, so what the object and the module share stays shared.
             state = copy.deepcopy({**model.snapshot(), held: made})
             states.setdefault(fingerprint(state), state)
-        except (UnsupportedValueError, TypeError) as error:
-            refused.append(f"tla-py can't copy and compare its objects: {error}")
+        except (*CALL_ERRORS, UnsupportedValueError) as error:
+            is_said = isinstance(error, UnsupportedValueError | TypeError)
+            why = str(error) if is_said else f"{type(error).__name__}: {error}"
+            refused.append(f"tla-py can't copy and compare its objects: {why}")
 
     for initial in model.initial_states:
         try:

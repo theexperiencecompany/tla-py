@@ -146,7 +146,7 @@ A file where everything is guessed exits with 3, like one that couldn't be check
 
 ## Checking a class
 
-tla-py checks a class as it is. It makes every object the constructor accepts, then calls the public methods in every order:
+tla-py checks a class as it is. It makes every object the constructor accepts, leaves out (and counts) any it can't copy and compare, then calls the public methods in every order:
 
 ```python
 import asyncio

@@ -1,10 +1,15 @@
 """Put a graph of objects back as it was, in place, so every name and object that shares one still does."""
 
+import functools
 import io
+import types
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 
-from tla_py.fingerprint import NOT_INSTANCES, instance_slots
+from tla_py.fingerprint import NOT_INSTANCES, instance_slots, stream_state
+
+# Not state themselves, but what they hold may be.
+HOLDERS = (types.MethodType, functools.partial)
 
 
 class Snapshot:
@@ -20,7 +25,7 @@ class Snapshot:
         pending = list(roots)
         while pending:
             value = pending.pop()
-            if id(value) in self.nodes or isinstance(value, NOT_INSTANCES):
+            if id(value) in self.nodes or (isinstance(value, NOT_INSTANCES) and not isinstance(value, HOLDERS)):
                 continue
             children, refills = _contents(value)
             if children or refills:
@@ -29,8 +34,15 @@ class Snapshot:
                 pending += children
 
     def restore(self) -> None:
+        """Put everything back; what can't be, a file whose buffer is in use say, is raised after all the rest is."""
+        failed: Exception | None = None
         for refill in self._refills:
-            refill()
+            try:
+                refill()
+            except Exception as error:  # noqa: BLE001 - whichever it is, the others must still go back
+                failed = failed or error
+        if failed is not None:
+            raise failed
 
 
 def _contents(value: object) -> tuple[list[object], list[Callable[[], None]]]:
@@ -56,9 +68,12 @@ def _contents(value: object) -> tuple[list[object], list[Callable[[], None]]]:
         refills.append(lambda: _refill(deque, value, entries))
     elif isinstance(value, tuple | frozenset):
         children += value
-    elif isinstance(value, io.BytesIO | io.StringIO) and not value.closed:
-        text, place = value.getvalue(), value.tell()
-        refills.append(lambda: _refill_stream(value, text, place))
+    elif isinstance(value, types.MethodType):
+        children.append(value.__self__)
+    elif isinstance(value, functools.partial):
+        children += [value.func, *value.args, value.keywords]
+    elif isinstance(value, io.BytesIO | io.StringIO) and (state := stream_state(value)) is not None:
+        refills.append(lambda: _refill_stream(value, state))
     # The attributes themselves, past any __setattr__ of the class: a frozen or validating one must go back too.
     attributes = getattr(value, "__dict__", None)
     if isinstance(attributes, dict):
@@ -88,13 +103,11 @@ def _refill_dict(value: dict[object, object], pairs: list[tuple[object, object]]
         base.__setitem__(value, key, item)  # type: ignore[index]
 
 
-def _refill_stream(value: io.BytesIO | io.StringIO, text: bytes | str, place: int) -> None:
+def _refill_stream(value: io.BytesIO | io.StringIO, held: tuple[object, ...]) -> None:
     # One closed since can't be opened again; its key says it changed.
-    if not value.closed:
-        value.seek(0)
-        value.truncate()
-        value.write(text)  # type: ignore[arg-type]
-        value.seek(place)
+    if stream_state(value) not in (held, None):
+        built_in = io.BytesIO if isinstance(value, io.BytesIO) else io.StringIO
+        built_in.__setstate__(value, (*held, None))  # type: ignore[arg-type]
 
 
 def _refill_slots(value: object, slots: list[str], filled: dict[str, object]) -> None:

@@ -4,6 +4,7 @@ import collections.abc
 import copy
 import datetime
 import decimal
+import functools
 import io
 import os
 import pathlib
@@ -12,7 +13,7 @@ import typing
 
 import pytest
 
-from tla_py.domains import list_values
+from tla_py.domains import UnlistableTypeError, list_values
 from tla_py.fingerprint import fingerprint
 from tla_py.snapshot import Snapshot
 
@@ -113,3 +114,71 @@ def test_streams_and_callable_objects_are_put_back():
     calls.n = 5
     snapshot.restore()
     assert (stream.getvalue(), stream.tell(), calls.n) == ("ab", 0, 1)
+
+
+class Refuses(io.StringIO):
+    def write(self, text: str) -> int:
+        raise io.UnsupportedOperation("read only")
+
+
+@pytest.mark.parametrize("stream", [io.StringIO("a\nb", newline="\r\n"), Refuses("ab"), io.BytesIO(b"ab")])
+def test_a_stream_goes_back_exactly_as_it_was(stream: io.StringIO):
+    before = stream.getvalue()
+    snapshot = Snapshot([stream])
+    stream.seek(1)
+    stream.truncate()
+    snapshot.restore()
+    assert (stream.getvalue(), stream.tell()) == (before, 0)
+
+
+def test_one_value_that_can_not_go_back_does_not_stop_the_others():
+    stuck, calls = io.BytesIO(b"ab"), Calls(1)
+    snapshot = Snapshot([calls, stuck, [calls]])
+    stuck.seek(1)
+    view = stuck.getbuffer()
+    calls.n = 5
+    with pytest.raises(BufferError):
+        snapshot.restore()
+    assert (calls.n, len(view)) == (1, 2)
+
+
+def test_what_a_method_or_a_partial_holds_is_put_back():
+    one, other = Calls(1), Calls(1)
+    held = [one.twice, functools.partial(print, other)]
+    snapshot = Snapshot([held])
+    one.n = other.n = 5
+    snapshot.restore()
+    assert (one.n, other.n) == (1, 1)
+
+
+def tagged(value: object, tag: str) -> object:
+    value.tag = tag
+    return value
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        (tagged(io.StringIO("a"), "x"), tagged(io.StringIO("a"), "y")),
+        (io.StringIO("a", newline="\n"), io.StringIO("a", newline="\r\n")),
+        (tagged(functools.partial(print), "x"), tagged(functools.partial(print), "y")),
+        (bytearray(b"a"), bytearray(b"b")),
+        (iter((1, 2)), iter((1, 3))),
+    ],
+    ids=["stream attribute", "newline", "partial attribute", "bytearray", "iterator"],
+)
+def test_values_that_differ_have_different_keys(one: object, other: object):
+    assert fingerprint(one) != fingerprint(other)
+    assert fingerprint(one) == fingerprint(copy.deepcopy(one))
+
+
+class WritesText(typing.Protocol):
+    def write(self, data: str) -> object: ...
+
+
+def test_a_value_is_what_its_type_says():
+    assert isinstance(list_values(WritesText)[0], io.StringIO)
+    assert all(isinstance(pattern.pattern, bytes) for pattern in list_values(re.Pattern[bytes]))
+    for hint in (io.RawIOBase, collections.abc.Generator[int, None, None], os.PathLike[bytes]):
+        with pytest.raises(UnlistableTypeError):
+            list_values(hint)

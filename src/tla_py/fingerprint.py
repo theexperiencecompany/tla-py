@@ -50,6 +50,7 @@ def fingerprint_each(values: list[object], hook: Hook | None = None) -> tuple[ob
 BUILT_IN = frozenset({bool, int, float, complex, str, bytes, list, dict, set, tuple, frozenset, deque})
 # CPython's Py_TPFLAGS_HEAPTYPE: set on every class a class statement creates.
 HEAP_TYPE = 1 << 9
+SEQUENCE_ITERATORS = (type(iter(())), type(iter([])), type(iter("")))
 NOT_INSTANCES = (
     BaseException,
     type,
@@ -92,6 +93,18 @@ def instance_fields(value: object) -> dict[str, object]:
         if extra:
             fields[name] = extra
     return fields
+
+
+def stream_state(value: io.BytesIO | io.StringIO) -> tuple[object, ...] | None:
+    """An in-memory file's text, newline mode and position; None when it is closed.
+
+    From the built-in type, as a subclass may override what reads or writes it.
+    """
+    built_in = io.BytesIO if isinstance(value, io.BytesIO) else io.StringIO
+    try:
+        return built_in.__getstate__(value)[:-1]  # type: ignore[arg-type]
+    except ValueError:
+        return None
 
 
 def instance_slots(value: object) -> list[str]:
@@ -148,16 +161,16 @@ class _Walk:
             return ("Pattern", value.pattern, value.flags)
         if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
             return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
-        if isinstance(value, io.BytesIO | io.StringIO):
-            # Its text and position are no attributes, so two streams would otherwise look the same.
+        if isinstance(value, io.BytesIO | io.StringIO | bytearray | functools.partial):
             if id(value) in self.numbers:
                 return ("ref", self.numbers[id(value)])
-            held = ("closed",) if value.closed else (value.getvalue(), value.tell())
-            return (type(value).__name__, self._number(value), held)
+            number = self._number(value)
+            return (type(value).__name__, number, self._held_by(value))
         if isinstance(value, types.MethodType):
             return ("method", value.__func__.__qualname__, self.key(value.__self__))
-        if isinstance(value, functools.partial):
-            return ("partial", self.key(value.func), self.key(value.args), self.key(value.keywords))
+        if isinstance(value, SEQUENCE_ITERATORS):
+            # What it will still yield is what its reduction names.
+            return ("iterator", type(value).__name__, self.key(value.__reduce__()[1:]))
         if isinstance(value, VALUE_TYPES):
             return (type(value).__name__, repr(value))
         if isinstance(value, enum.Enum):
@@ -182,6 +195,15 @@ class _Walk:
                 tuple((name, self.key(fields[name])) for name in sorted(fields)),
             )
         raise UnsupportedValueError(f"tla-py can't compare values of type {type(value).__qualname__}")
+
+    def _held_by(self, value: object) -> object:
+        """What a stream, a bytearray or a partial holds, none of which is an attribute, and its attributes."""
+        if isinstance(value, bytearray):
+            return bytes(value)
+        attributes = tuple((name, self.key(item)) for name, item in sorted(vars(value).items()))
+        if isinstance(value, functools.partial):
+            return (self.key(value.func), self.key(value.args), self.key(value.keywords), attributes)
+        return (stream_state(value), attributes)  # type: ignore[arg-type]
 
     def _number(self, value: object) -> int:
         number = len(self.numbers) + 1

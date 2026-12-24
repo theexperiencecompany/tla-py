@@ -3,6 +3,8 @@
   {%- set bugs = page.url[:5] == "bugs/" -%}
   {%- set image = config.site_url ~ ("assets/og/bugs.png" if bugs else "assets/og/home.png") -%}
   {%- set index = page.url == "bugs/" -%}
+  {#- A title with code in it arrives with "<" and ">" already escaped; undo that so it is escaped once. -#}
+  {%- set name = page.title | replace("&lt;", "<") | replace("&gt;", ">") | replace("&amp;", "&") -%}
   {%- if page.is_homepage -%}
     {%- set title = "tla-py: formal verification for Python" -%}
     {%- set description = "Finds the bugs your Python tests miss. tla-py turns your Python into TLA+ and checks every input and every order your code can run in." -%}
@@ -10,10 +12,10 @@
     {%- set title = page.meta.bug_count ~ " bugs tla-py found in open-source Python" -%}
     {%- set description = "Bugs in requests, CPython, httpx, Click, urllib3 and more, each with the model that found it and a small suggested fix." -%}
   {%- elif bugs -%}
-    {%- set title = page.title -%}
+    {%- set title = name -%}
     {%- set description = "A bug tla-py found, with the model that found it, tla-py's output and a small suggested fix." -%}
   {%- else -%}
-    {%- set title = page.title ~ " · tla-py" -%}
+    {%- set title = name ~ " · tla-py" -%}
     {%- set description = "tla-py finds the bugs your Python tests miss by checking every input and every order your code can run in." -%}
   {%- endif -%}
   <meta property="og:type" content="website">
@@ -29,4 +31,13 @@
   <meta name="twitter:title" content="{{ title | e }}">
   <meta name="twitter:description" content="{{ description | e }}">
   <meta name="twitter:image" content="{{ image }}">
+{% endblock %}
+{% block site_nav %}
+  {#- Bug pages are not in the nav, so mark "Bugs found" as their section in the rendered sidebar. -#}
+  {%- if page.url[:5] == "bugs/" and page.url != "bugs/" -%}
+    {%- set link = '<a href="' ~ ("bugs/" | url) ~ '" class="md-nav__link' -%}
+    {{ super() | replace(link ~ '">', link ~ ' md-nav__link--active" aria-current="true">') | safe }}
+  {%- else -%}
+    {{ super() }}
+  {%- endif -%}
 {% endblock %}

@@ -117,6 +117,8 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 /* Code: a faint surface with a hairline, no shadow; quiet copy buttons. */
 .md-typeset code { font-size: 0.84em; border-radius: 0.3rem; padding: 0.12em 0.38em; }
 .md-typeset :not(pre) > code { box-shadow: inset 0 0 0 1px var(--tp-border); background: var(--md-code-bg-color); }
+/* Code in a heading reads as part of it: monospace, sized to the serif, no box. */
+.md-typeset :is(h1, h2, h3) code { font-size: 0.8em; padding: 0; background: none; box-shadow: none; overflow-wrap: anywhere; }
 .md-typeset pre > code { border-radius: var(--tp-radius); padding: 0.9em 1.1em; font-size: 0.8em; line-height: 1.65; }
 .md-typeset .highlight, .md-typeset pre { border-radius: var(--tp-radius); }
 .md-typeset pre > code { box-shadow: inset 0 0 0 1px var(--tp-border); }

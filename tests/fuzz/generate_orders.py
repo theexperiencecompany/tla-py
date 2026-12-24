@@ -1,0 +1,235 @@
+"""Generate random async models whose steps share state in every way two steps can, or in none.
+
+Each request does a few things to keys of its own, to keys another request uses, to module state, to an object two
+requests hold, to a stand-in, to the clock, to a lock, to its own tasks, or to the whole database. Some rules read a
+key only while something else holds. The search that skips equivalent orders and the one that takes them all must say
+the same about each model.
+"""
+
+import random
+import re
+from collections.abc import Callable
+
+HEADER = """import asyncio
+import random
+import time
+import uuid
+from typing import Literal
+
+import fakeredis
+from redis.exceptions import RedisError, WatchError
+
+import tla_py as tla
+
+server = fakeredis.FakeServer()
+r = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+
+
+class Store:
+    def __init__(self) -> None:
+        self.data: dict[str, int] = {}
+
+    async def get(self, k: str) -> int:
+        return self.data.get(k, 0)
+
+    async def put(self, k: str, v: int) -> None:
+        self.data[k] = v % 3
+
+    def note(self, k: str) -> None:
+        self.data[k] = (self.data.get(k, 0) + 1) % 3
+
+
+store = Store()
+ledger: list[int] = []
+tla.environment(r, store)
+tla.state(ledger, name="ledger")
+START = 1_767_225_600.0
+lock = asyncio.Lock()
+n = 0
+flag = False
+running = 0
+counts: dict[str, int] = {}
+baskets: dict[str, list[int]] = {}
+
+
+def _peek(key: str) -> str | None:
+    return tla.peek(r.get(key))
+
+
+async def _touch(key: str) -> None:
+    global n
+    await r.incr(key)
+    n = (n + 1) % 4
+"""
+
+# K and J are redis keys, V a number.
+KEYS = [
+    "await r.set(K, '1', nx=True)",
+    "await r.set(K, 'V')",
+    "got = await r.get(K)\nif got == '1':\n    await r.set(J, '2')",
+    "await r.incr(K)",
+    "await r.delete(K)",
+    "if not await r.set(K, '1', nx=True):\n    return",
+    "got = int(await r.get(K) or 0)\nawait r.set(K, got + 1)",
+    "await r.hset('h' + K, 'f', 'V')\ngot = await r.hgetall('h' + K)",
+    "await r.rpush('l' + K, 'V')\ngot = await r.lrange('l' + K, 0, -1)\nif len(got) > 1:\n    await r.set(J, '2')",
+    "await r.mset({K: '1', J: '2'})",
+    "got = await r.mget(K, J)\nif got[0] == got[1]:\n    await r.incr(J)",
+    "try:\n    await r.set(K, '1')\nexcept RedisError:\n    await r.delete(J)",
+    "for step in range(V + 1):\n    await r.set(f'{K}{step}', '1')",
+]
+EXPIRY = [
+    "await r.set(K, '1', ex=60)",
+    "await r.expire(K, 30)",
+    "if await r.ttl(K) > 0:\n    n = 2",
+    "if not await r.set(K, '1', nx=True, ex=60):\n    return\nawait r.incr(J)",
+]
+MODULE = [
+    "n = (n + 1) % 4",
+    "flag = not flag",
+    "if n == V:\n    flag = True",
+    "before = n\nawait r.get(K)\nn = (before + 1) % 4",
+    "before = n\nawait asyncio.sleep(0)\nn = (before + V) % 4",
+    "counts[K] = (counts.get(K, 0) + 1) % 3",
+    "await asyncio.sleep(0)\nif flag:\n    await r.set(K, '2')",
+    "async with lock:\n    before = n\n    await asyncio.sleep(0)\n    n = (before + 1) % 4",
+    "async with lock:\n    got = int(await r.get(K) or 0)\n    await r.set(K, got + 1)",
+]
+SHARED = [
+    "basket = baskets.setdefault('b', [])\nawait asyncio.sleep(0)\nif len(basket) < 3:\n    basket.append(V)",
+    "basket = baskets.setdefault('b', [])\nawait asyncio.sleep(0)\nbaskets.pop('b', None)\nawait asyncio.sleep(0)\n"
+    "if len(basket) < 3:\n    basket.append(V)\nawait asyncio.sleep(0)\nn = len(basket) % 4",
+    "basket = baskets.setdefault('b', [])\nawait r.get(K)\nn = len(basket)",
+    "await store.put(K, V)",
+    "got = await store.get(K)\nawait store.put(K, got + 1)",
+    "store.note(K)",
+    "if await store.get(K) == 1:\n    await r.set(J, '1')",
+    "if len(ledger) < 3:\n    ledger.append(V)",
+    "size = len(ledger)\nawait r.get(K)\nif len(ledger) == size and size < 3:\n    ledger.append(V)",
+]
+WHOLE = [
+    "n = await r.dbsize() % 4",
+    "found = await r.keys('*')\nif found[:1] == [K]:\n    flag = True",
+    "await r.flushdb()",
+    "found = [key async for key in r.scan_iter('*')]\nn = len(found) % 4",
+    "await r.eval(\"return redis.call('incr', KEYS[1])\", 1, K)",
+    "async with r.pipeline() as pipe:\n    pipe.incr(K)\n    pipe.get(J)\n    got = await pipe.execute()\n"
+    "if got[1] == '1':\n    flag = True",
+    "try:\n    async with r.pipeline() as pipe:\n        await pipe.watch(K)\n"
+    "        got = int(await pipe.get(K) or 0)\n"
+    "        pipe.multi()\n        pipe.set(K, got + 1)\n        await pipe.execute()\n"
+    "except WatchError:\n    flag = True",
+    "await r.rename(K, J)",
+]
+CLOCK = [
+    "if time.time() > START + 10:\n    flag = True",
+    "await asyncio.sleep(3)\nn = (n + 1) % 4",
+    "try:\n    async with asyncio.timeout(5):\n        await r.incr(K)\nexcept TimeoutError:\n    n = 3",
+    "await r.set(K, '1', ex=60)\nawait r.get(J)\nif time.time() > START:\n    await r.incr(J)",
+]
+RANDOM = [
+    "n = random.randrange(4)",
+    "await r.set(random.choice('st'), '1')",
+    "await r.get(K)\nn = uuid.uuid1().time % 4",
+]
+TASKS = [
+    "await asyncio.gather(_touch(K), _touch(J))",
+    "child = asyncio.create_task(_touch(K))\nawait asyncio.sleep(0)\nchild.cancel()",
+]
+ERRORS = [
+    "if n == 3:\n    raise ValueError('three')",
+    "if await r.get(K) == '2':\n    raise RuntimeError('two')",
+    "if flag:\n    n = counts['missing']",
+]
+FAMILIES = [
+    (KEYS, 40),
+    (EXPIRY, 6),
+    (MODULE, 14),
+    (SHARED, 12),
+    (WHOLE, 6),
+    (CLOCK, 4),
+    (RANDOM, 3),
+    (TASKS, 3),
+    (ERRORS, 6),
+]  # fmt: skip
+RULES = [
+    "True",
+    "True",
+    "_peek(K) != '2'",
+    "_peek(K) is None or _peek(J) is None",
+    "not flag or _peek(K) is not None",
+    "flag or _peek(K) is None",
+    "n < 2 or _peek(K) == '1'",
+    "_peek(K) != '1' or running > 0",
+    "n != 3",
+    "not (flag and n == 2)",
+    "tla.peek(r.dbsize()) < 4",
+    "tla.peek(r.keys('*'))[:1] != ['s']",
+    "b's' not in server.dbs[0] or b't' not in server.dbs[0]",
+    "store.data.get('s', 0) != 2",
+    "len(ledger) < 2",
+    "running < 2 or not flag",
+]
+SHARED_KEYS = ["'s'", "'t'"]
+MAX_STATES = 1_500
+
+
+def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
+    """Return the source of one random model and the settings to check it with."""
+    rng = random.Random(seed)
+    # How likely a key is one other requests use: in some models never, in some always.
+    sharing = rng.choice([0.0, 0.2, 0.2, 0.5, 1.0])
+    families = [family for family, _ in FAMILIES]
+    weights = [weight for _, weight in FAMILIES]
+    if rng.random() < 0.3:
+        families, weights = [KEYS], [1]
+    count = rng.choice([1, 2, 2, 2, 3])
+    lines = [HEADER]
+    own_keys: list[str] = []
+    for index in range(count):
+        has_user = rng.random() < 0.1
+        own = [f"'a{index}'", f"'b{index}'"] if not has_user else ["f'a{user}'", "f'b{user}'"]
+        own_keys += [] if has_user else own
+
+        def key(own: list[str] = own) -> str:
+            return rng.choice(SHARED_KEYS if rng.random() < sharing else own)
+
+        body = []
+        for _ in range(rng.choice([1, 1, 2]) if count < 3 else 1):
+            statement = rng.choice(rng.choices(families, weights)[0])
+            body += _filled(statement, rng, key).split("\n")
+        lines += ["", "", f"@tla.max_calls({2 if count == 1 or rng.random() < 0.15 else 1})"]
+        lines += [f"async def act{index}({'user: Literal[1, 2]' if has_user else ''}) -> None:"]
+        lines += ["    global n, flag, running"]
+        if rng.random() < 0.3:
+            lines += ["    running += 1", "    try:", *("        " + line for line in body)]
+            lines += ["    finally:", "        running -= 1"]
+        else:
+            lines += ["    " + line for line in body]
+    if rng.random() < 0.15:
+        lines += ["", "", "@tla.max_calls(1)", "def poke() -> None:", "    global n, flag"]
+        lines += ["    n = (n + 1) % 4", "    flag = not flag"]
+
+    def any_key() -> str:
+        return rng.choice([*SHARED_KEYS, *own_keys])
+
+    for index in range(rng.choice([1, 1, 2])):
+        lines += ["", "", f"def rule{index}() -> bool:", f"    return {_filled(rng.choice(RULES), rng, any_key)}"]
+    if rng.random() < 0.08:
+        lines += ["", "", "@tla.constraint", "def bounded() -> bool:", "    return n < 3"]
+    settings: dict[str, object] = {
+        "is_strict_throws": rng.random() < 0.1,
+        "should_check_deadlock": rng.random() < 0.15,
+        "crashes": rng.random() < 0.15,
+        "max_states": MAX_STATES,
+        "max_tasks": count if count > 1 else 2,
+        "max_faults": rng.choice([0, 0, 1]),
+        "max_clock_steps": rng.choice([0, 1]),
+    }
+    return "\n".join(lines) + "\n", settings
+
+
+def _filled(statement: str, rng: random.Random, key: Callable[[], str]) -> str:
+    """The statement with its keys and number filled in, each one the same wherever it stands."""
+    chosen = {"K": key(), "J": key(), "V": str(rng.randint(1, 2))}
+    return re.sub(r"\b[KJV]\b", lambda found: chosen[found[0]], statement)

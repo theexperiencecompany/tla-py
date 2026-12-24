@@ -1,6 +1,6 @@
 """Check random models with TLC and with Python; every disagreement is a tla-py bug.
 
-Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|objects|heap|heap-async|props|props-async]
+Usage: python -m tests.fuzz.run START COUNT OUTPUT_DIR [async|env|objects|heap|heap-async|props|props-async|orders]
 With async, the models' actions are async functions and up to two tasks are in flight.
 With props (props-async), sync (async) models also declare liveness properties, an always rule,
 fair actions and constraints; a liveness verdict's detail line names both lassos' lengths and shapes.
@@ -9,6 +9,8 @@ it must match its desugared twin's, and the twin is cross-checked against TLC as
 With objects, the models hold class instances, dataclasses and Enums, and use keywords and decorators.
 With heap, the models share lists, dicts and sets between names, containers and calls and change them in
 place; heap-async does the same in async actions that await while they hold a shared container.
+With orders, async models of every kind are searched twice by the Python engine, taking every order of steps and
+skipping the orders that can't matter: the verdict and the trace must be the same.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -21,15 +23,17 @@ from pathlib import Path
 from tests.fuzz.generate import generate, generate_async, generate_objects
 from tests.fuzz.generate_env import generate_env
 from tests.fuzz.generate_heap import generate_heap
+from tests.fuzz.generate_orders import generate_orders
 from tests.fuzz.generate_properties import generate_with_properties
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
-from tla_py.tasks import UnschedulableAwaitError
+from tla_py.outside import forgetting_imports
+from tla_py.tasks import UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
-from tla_py.verdict import Outcome, Result
+from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
@@ -52,7 +56,11 @@ def main() -> None:
             source = output / "models" / f"seed_{seed}.py"
             twin = output / "models" / f"seed_{seed}_twin.py"
             source.parent.mkdir(exist_ok=True)
-            if mode == "env":
+            settings = SETTINGS
+            if mode == "orders":
+                source_text, settings = _orders_model(seed)
+                source.write_text(source_text)
+            elif mode == "env":
                 env_source, twin_source = generate_env(seed)
                 source.write_text(env_source)
                 twin.write_text(twin_source)
@@ -62,6 +70,8 @@ def main() -> None:
             try:
                 if mode == "env":
                     verdict, detail = _compare_env(load_model(source), load_model(twin), output / "work" / str(seed))
+                elif mode == "orders":
+                    verdict, detail = _compare_orders(source, settings)
                 else:
                     verdict, detail = _compare(load_model(source), output / "work" / str(seed))
             except Exception as error:
@@ -74,6 +84,52 @@ def main() -> None:
             results.write(f"{seed}\t{verdict}\t{time.monotonic() - started:.2f}\t{detail}\n")
             results.flush()
     (output / "DONE").touch()
+
+
+def _orders_model(seed: int) -> tuple[str, dict[str, object]]:
+    """An async model and how to check it: mostly one that shares state in many ways, or one of another lane's."""
+    bounded = {**SETTINGS, "max_states": 1_500}
+    match seed % 8:
+        case 0:
+            return generate_env(seed)[0], bounded
+        case 1:
+            return generate_heap(seed, is_async=True), bounded
+        case 2:
+            return generate_with_properties(seed, is_async=True), bounded
+        case 3:
+            return generate_async(seed), bounded
+    return generate_orders(seed)
+
+
+def _compare_orders(source: Path, settings: dict[str, object]) -> tuple[str, str]:
+    """Search a model with every order of its steps and without those that can't matter; both must say the same."""
+    found: list[Result | Exception] = []
+    for skip_orders in (False, True):
+        try:
+            with forgetting_imports():
+                found.append(check(load_model(source), **settings, skip_orders=skip_orders))
+        except (UnschedulableAwaitError, UnsupportedValueError, UnkeyableValueError, ModelBehaviorError) as error:
+            found.append(error)
+    every, fewer = found
+    if isinstance(every, Exception) or isinstance(fewer, Exception):
+        if type(every) is type(fewer):
+            return "refused", type(every).__name__
+        return "DISAGREE", f"every order {_said(every)}, fewer {_said(fewer)}"
+    if every.outcome is Outcome.BOUND:
+        return "bound", f"{every.distinct} states"
+    if _said(every) != _said(fewer):
+        return "DISAGREE", f"every order {_said(every)}, fewer {_said(fewer)}"
+    return (
+        "agree",
+        f"{every.outcome} {every.distinct} states, {fewer.distinct} with {fewer.skipped_steps} steps skipped",
+    )
+
+
+def _said(found: Result | Exception) -> str:
+    """A verdict with what it is about and the steps that lead there."""
+    if isinstance(found, Exception):
+        return f"{type(found).__name__}: {found}"
+    return " / ".join([found.outcome, found.message, *(step.label for step in found.trace)])
 
 
 def _compare(model: Model, work: Path) -> tuple[str, str]:

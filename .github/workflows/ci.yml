@@ -23,6 +23,8 @@ jobs:
 
   fuzz:
     # Random models checked by TLC and by running the Python: any disagreement fails. One job per kind, side by side.
+    # The skipped orders jobs search each model twice by running the Python: with every order of its steps, and
+    # without the orders tla-py takes to change nothing.
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +35,12 @@ jobs:
           - {name: shared containers, first: 500000, count: 100, mode: heap, accept: agree}
           - {name: properties, first: 300000, count: 100, mode: props, accept: agree}
           - {name: async properties, first: 400000, count: 20, mode: props-async, accept: agree|refused}
+          - {name: skipped orders 1, first: 600000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 2, first: 601000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 3, first: 602000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 4, first: 603000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 5, first: 604000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 6, first: 605000, count: 1000, mode: orders, accept: agree|refused|bound}
     name: fuzz (${{ matrix.name }})
     runs-on: ubuntu-latest
     steps:

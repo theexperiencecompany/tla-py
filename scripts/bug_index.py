@@ -158,6 +158,11 @@ def library_cell(bug: Bug) -> str:
     return f"{svg(LOGOS / f'{bug.logo}.svg', 'tp-logo')}<span>{html.escape(bug.library)}</span>"
 
 
+def plain(text: str) -> str:
+    """Prose without `code` marks, escaped for a title attribute."""
+    return html.escape(text.replace("`", ""))
+
+
 def numbers(bug: Bug) -> str:
     downloads = compact(bug.downloads) if bug.downloads is not None else '<span class="tp-muted">stdlib</span>'
     return f'<td class="tp-num">{compact(bug.stars)}</td><td class="tp-num">{downloads}</td>'
@@ -165,12 +170,12 @@ def numbers(bug: Bug) -> str:
 
 def bug_row(bug: Bug, href: str, child: bool) -> str:
     search = html.escape(f"{bug.library} {bug.title}".lower())
-    first = '<td class="tp-lib"></td>' if child else f'<td class="tp-lib">{library_cell(bug)}</td>'
+    first = '<td class="tp-lib"></td>' if child else f'<td class="tp-lib" title="{plain(bug.library)}">{library_cell(bug)}</td>'
     nums = "<td></td><td></td>" if child else numbers(bug)
     return (
         f'<tr class="tp-bug{" tp-child" if child else ""}" data-href="{href}{bug.slug}/" '
         f'data-cat="{bug.category}" data-fixed="{str(bug.fixed).lower()}" data-search="{search}"{" hidden" if child else ""}>'
-        f'{first}<td class="tp-title"><a href="{href}{bug.slug}/" title="{html.escape(bug.title.replace("`", ""))}">'
+        f'{first}<td class="tp-title"><a href="{href}{bug.slug}/" title="{plain(bug.title)}">'
         f"{inline_code(bug.title)}</a></td>"
         f'{nums}<td class="tp-num tp-fix">{fix_badge(bug)}</td><td class="tp-status">{status_cell(bug)}</td></tr>'
     )
@@ -182,7 +187,7 @@ def group_rows(library: list[Bug], href: str) -> str:
     head = library[0]
     chevron = svg(ICONS / "chevron-right-16.svg", "tp-chevron")
     header = (
-        f'<tr class="tp-head" aria-expanded="false" tabindex="0"><td class="tp-lib">{library_cell(head)}</td>'
+        f'<tr class="tp-head" aria-expanded="false" tabindex="0"><td class="tp-lib" title="{plain(head.library)}">{library_cell(head)}</td>'
         f'<td class="tp-title">{chevron}<span class="tp-count-label" data-total="{len(library)}">'
         f"{len(library)} bugs</span></td>{numbers(head)}<td></td><td></td></tr>"
     )
@@ -244,7 +249,7 @@ def cards(bugs: list[Bug]) -> str:
         f'<a class="tp-card" href="bugs/{b.slug}/"><span class="tp-card-head">{library_cell(b)}'
         f'<span class="tp-fix">{fix_badge(b)}</span></span>'
         f'<span class="tp-card-title">{inline_code(b.title)}</span>'
-        f'<span class="tp-card-text">{inline_code(summary(b))}</span></a>'
+        f'<span class="tp-card-text" title="{plain(summary(b))}">{inline_code(summary(b))}</span></a>'
         for b in featured
     )
     more = len(bugs) - len(featured)
@@ -253,6 +258,14 @@ def cards(bugs: list[Bug]) -> str:
 
 def withdrawn_list(bugs: list[Bug]) -> str:
     return "\n".join(f"- **{b.library}**: [{b.title}]({b.slug}.md). {b.withdrawn}" for b in bugs)
+
+
+def set_field(path: Path, key: str, value: int) -> None:
+    """Rewrite one frontmatter line, which the theme override reads as page.meta."""
+    text, found = re.subn(rf"^{key}: .*$", f"{key}: {value}", path.read_text(), count=1, flags=re.M)
+    if not found:
+        raise ValueError(f"{path.relative_to(DOCS)} has no {key}: line in its frontmatter")
+    path.write_text(text)
 
 
 def replace_block(path: Path, name: str, block: str) -> None:
@@ -273,6 +286,7 @@ def main() -> int:
         return 1
     bugs = [bug for bug in pages if not bug.withdrawn]
     withdrawn = [bug for bug in pages if bug.withdrawn]
+    set_field(BUGS / "index.md", "bug_count", len(bugs))
     replace_block(BUGS / "index.md", BUGS_BLOCK, table(bugs))
     replace_block(BUGS / "index.md", WITHDRAWN_BLOCK, withdrawn_list(withdrawn))
     count = f'<span class="tp-count">{len(bugs)}</span>'

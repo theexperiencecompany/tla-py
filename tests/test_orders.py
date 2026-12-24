@@ -716,7 +716,7 @@ def _registry() -> dict[str, str]:
     return service.registry
 """,
         "pass",
-        "Service.registry, a functools.cached_property",
+        "",
     ),
     "a context variable": (
         """
@@ -727,7 +727,7 @@ def _registry() -> dict[str, str]:
     return current.get()
 """,
         "current.set({})",
-        "the context variable current",
+        "",
     ),
 }
 

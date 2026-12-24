@@ -24,7 +24,7 @@ from typing import Protocol, TypeVar, runtime_checkable
 
 from tla_py import determinism
 from tla_py.determinism import clock
-from tla_py.fingerprint import UnsupportedValueError, fingerprint, object_numbers
+from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
 ENVIRONMENT_ATTRIBUTE = "__tla_environment__"
 MAX_CALLS_ATTRIBUTE = "__tla_max_calls__"
@@ -528,17 +528,6 @@ class Environment:
     def keyed(self) -> frozenset[int]:
         """Which of the stand-ins, by position, can tell their keys apart."""
         return frozenset(index for index, item in enumerate(self.stand_ins) if isinstance(item, KeyedStandIn))
-
-    def objects(self) -> Iterator[tuple[str, dict[int, object]]]:
-        """The objects in each stand-in that is a plain object: a number for each address."""
-        for index, stand_in in enumerate(self.stand_ins):
-            contents = getattr(stand_in, "contents", None)
-            if contents is not None:
-                held = contents()
-                numbers = object_numbers(held)
-                # The stand-in itself, which is always the same, or a list made just now of what is in it.
-                numbers.pop(id(held), None)
-                yield f"stand-in {index}", numbers
 
     def capture(self) -> None:
         for stand_in in self.stand_ins:

@@ -17,6 +17,7 @@ from tla_py.footprints import Footprint, Shared, StepNote, of_access
 from tla_py.guard import tentative
 from tla_py.liveness import Tracker
 from tla_py.model import Model, State
+from tla_py.named_state import NamedState
 from tla_py.realcode import Access, noting_access
 from tla_py.schedule import SCHEDULE_SEPARATOR, Transition, format_schedule
 from tla_py.tasks import Applied, Failed, Owner, ReplayDivergedError, Run, UnkeyableValueError, differing_parts
@@ -144,6 +145,7 @@ class Walker:
         names_matter: bool,
         draws_matter: bool = False,
         key_order_matters: bool = True,
+        named_state: NamedState | None = None,
     ) -> None:
         self.model = model
         self.tracker = tracker
@@ -152,6 +154,8 @@ class Walker:
         self.names_matter = names_matter
         self.draws_matter = draws_matter
         self.key_order_matters = key_order_matters
+        # State no key shows, watched while the steps are noted.
+        self.named_state = named_state
         # Every place by its key, then by what the key leaves out that a later step may depend on.
         self.places: dict[object, dict[object, Place]] = {}
         self.taken = 0
@@ -256,8 +260,8 @@ class Walker:
             raise OrdersMatterError(f"{access.whole} may touch any key")
         if access.keys and note.runs_unseen_code:
             raise OrdersMatterError("the code reads a redis server's keys itself")
-        if run.unseen:
-            raise OrdersMatterError(f"tla-py doesn't see what changes in {run.unseen}")
+        if unseen := run.unseen or (self.named_state.changed() if self.named_state is not None else ""):
+            raise OrdersMatterError(f"tla-py doesn't see all that changes in {unseen}")
         return note.footprint(access, before.key, after.key)  # type: ignore[arg-type]
 
     def _place_of(self, run: Run) -> Place:

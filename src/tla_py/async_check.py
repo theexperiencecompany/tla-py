@@ -3,14 +3,16 @@
 import warnings
 from dataclasses import dataclass, field
 
+from tla_py.fingerprint import UnsupportedValueError
 from tla_py.liveness import Tracker
 from tla_py.loop import CheckedLoop
 from tla_py.model import Model
+from tla_py.named_state import NamedState
 from tla_py.orders import search_fewer_orders
 from tla_py.realcode import environment_of
 from tla_py.schedule import Transition
 from tla_py.search import Search
-from tla_py.tasks import Run
+from tla_py.tasks import ReplayDivergedError, Run, UnkeyableValueError
 from tla_py.verdict import Result
 from tla_py.walks import DrawsMatterError, KeyOrderMattersError, NamesMatterError, WalkAgainError, Walker
 
@@ -53,7 +55,7 @@ def check_async(
             expected=expected,
             every_order=every_order,
             keys_names=assumed.draws_matter,
-            notes_holdings=assumed.is_skipping,
+            shows_all=assumed.is_skipping,
         )
 
     if environment is not None:
@@ -73,6 +75,7 @@ def check_async(
             names_matter=assumed.names_matter,
             draws_matter=assumed.draws_matter,
             key_order_matters=assumed.key_order_matters,
+            named_state=NamedState(model) if assumed.is_skipping else None,
         )
         every = Search(model, tracker, walker, should_check_deadlock, max_states, why_every_order=assumed.why)
         return search_fewer_orders(every) if assumed.is_skipping else every.run()
@@ -86,6 +89,11 @@ def check_async(
                     return search()
                 except WalkAgainError as error:
                     assumed.correct(error)
+                except (ReplayDivergedError, UnkeyableValueError, UnsupportedValueError):
+                    if not assumed.is_skipping:
+                        raise
+                    # It may be about something only a search that skips orders keys; the other one tells.
+                    assumed.stop_skipping("some of the state can't be compared as closely as that takes")
     finally:
         loop.close()
         # Leave the module and its stand-ins as loading found them, so loading it again starts from the same state.
@@ -129,5 +137,5 @@ def _why_every_order(model: Model) -> str:
     if model.declarations.has_liveness or model.declarations.step_rules:
         return "the model declares a property about steps or about the future"
     if model.untouched.clear_caches:
-        return "tla-py doesn't see what changes in a functools cache"
+        return "tla-py doesn't see all that changes in a functools cache"
     return ""

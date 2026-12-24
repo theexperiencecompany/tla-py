@@ -70,7 +70,6 @@ ITERATOR_TYPES = tuple(
         iter({}.items()),
     )
 )
-IMMUTABLE = (str, bytes, bool, int, float, type(None))
 BAD_YIELD = "got bad yield"
 # What tells a task from the others: its slot, or for one the code created its name, the same on every way to a state.
 Owner = int | str
@@ -234,12 +233,13 @@ class Run:
         expected: tuple[type[BaseException], ...] = (),
         every_order: bool = False,
         keys_names: bool = False,
-        notes_holdings: bool = False,
+        shows_all: bool = False,
     ) -> None:
         self.model = model
         # Whether a task's name, which says what random numbers it draws, is part of the state.
         self.keys_names = keys_names
-        self.notes_holdings = notes_holdings
+        # Whether keys also hold what they otherwise leave out: then a step shows all it changed (footprints.py).
+        self.shows_all = shows_all
         self.every_order = every_order
         self.own_code = str(_package_root(model.path))
         self.loop = loop
@@ -773,10 +773,11 @@ class Run:
         In parts: each module variable, each task slot, the tasks the code created, each stand-in, the rest.
         """
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
-        walk = StateWalk(self._hook, self.task_name, self._frame_contents)
-        for name in self.model.state_names:
-            if isinstance(value := getattr(self.model.module, name), asyncio.Lock):
-                walk.hold(value)
+        walk = StateWalk(self._hook, self.task_name, self._frame_contents, shows_all=self.shows_all)
+        primitives = [getattr(self.model.module, name) for name in self.model.state_names] if self.shows_all else []
+        primitives = [value for value in primitives if isinstance(value, ASYNCIO_PRIMITIVES)]
+        for value in primitives:
+            walk.hold(value)
         module = tuple(walk.key(value) for value in self._module_values())
         tasks = tuple(self._slot_key(slot, task, walk) for slot, task in enumerate(self.tasks, start=1))
         children = tuple(
@@ -789,27 +790,36 @@ class Run:
                 key=lambda item: item[0],
             )
         )
-        self.unseen = walk.unseen or self._unseen_context()
-        if self.notes_holdings:
-            for name, numbers in () if self.environment is None else self.environment.objects():
-                walk.hold_parts_of(name, numbers)
-            self.holdings = {owner: frozenset(held) for owner, held in walk.holdings.items()}
+        stand_ins = () if self.environment is None else self._stand_in_keys(self.environment, walk)
         module, tasks, children = walk.resolve((module, tasks, children))  # type: ignore[misc]
+        self.unseen = walk.unseen
+        self.holdings = {owner: frozenset(held) for owner, held in walk.holdings.items()}
         moment = (self.clock_steps_left, clock.moment) if self.loop.timers() or self.environment else ()
         drawn = streams.positions()
         # The next task of an action draws from a stream named by how many ran before it.
         draws = (drawn, streams.ticks, tuple(sorted(self.runs.items()))) if drawn else ()
         names = tuple(task.name for task in self.live()) if self.keys_names else ()
-        stand_ins = () if self.environment is None else self.environment.key()
-        return (module, tasks, children, stand_ins, (self.faults_left, moment, draws, names))
+        more: tuple[object, ...] = ()
+        if self.shows_all:
+            unfinished = tuple(getattr(value, "_unfinished_tasks", 0) for value in primitives)
+            more = (frozenset(self.holdings.items()), self.unkeyed(with_names=False), unfinished)
+        return (module, tasks, children, stand_ins, (self.faults_left, moment, draws, names, more))
 
-    def _unseen_context(self) -> str:
-        """An object code put in a context variable, which every task created from there on can change."""
-        for task in self.live():
-            for variable, value in task.task.get_context().items():
-                if not isinstance(value, IMMUTABLE) and self.outer_context.get(variable) is not value:
-                    return f"the context variable {variable.name}"
-        return ""
+    def _stand_in_keys(self, environment: Environment, walk: StateWalk) -> tuple[object, ...]:
+        """Each stand-in's contents; with shows_all, those of a plain object as the state's own objects are keyed."""
+        keys: list[object] = []
+        for index, stand_in in enumerate(environment.stand_ins):
+            contents = getattr(stand_in, "contents", None) if self.shows_all else None
+            if contents is None:
+                keys.append(stand_in.key())
+                continue
+            inner, held = StateWalk(self._hook, self.task_name, self._frame_contents, shows_all=True), contents()
+            keys.append(inner.key(held))
+            # Less the stand-in itself, which is always the same, or a list made just now of what is in it.
+            places = {address: place for address, place in inner.places().items() if address != id(held)}
+            walk.hold_parts_of(f"stand-in {index}", places)
+            walk.unseen = walk.unseen or inner.unseen
+        return tuple(keys)
 
     def state_key(self) -> object:
         """What a rule can read and so must not change: module state, the stand-ins and the calls made."""
@@ -862,7 +872,16 @@ class Run:
 
     def _slot_key(self, owner: Owner, task: _Task | None, walk: StateWalk) -> object:
         walk.begin(owner)
-        return None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
+        if task is None:
+            return None
+        key = (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
+        return (*key, self._context_key(task, walk)) if self.shows_all else key
+
+    def _context_key(self, task: _Task, walk: StateWalk) -> tuple[object, ...]:
+        """What code set in the task's context variables; tasks created from there on hold the same objects."""
+        held = task.task.get_context()
+        changed = [variable for variable in held if self.outer_context.get(variable, self) is not held[variable]]
+        return tuple((variable.name, walk.key(held[variable])) for variable in sorted(changed, key=lambda v: v.name))
 
     def _task_key(self, task: _Task, walk: StateWalk) -> tuple[object, ...]:
         frames = self._frames(task)

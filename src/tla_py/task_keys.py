@@ -12,14 +12,17 @@ import dataclasses
 import decimal
 import enum
 import functools
+import io
 import logging
+import re
+import sys
 import threading
 import types
 import weakref
 from collections import deque
 from collections.abc import Callable
 
-from tla_py.fingerprint import Hook, UnsupportedValueError, _Walk, instance_fields
+from tla_py.fingerprint import HEAP_TYPE, VALUE_TYPES, Hook, UnsupportedValueError, _Walk, instance_fields
 
 THREAD_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
 GENERATOR_TYPES = (types.CoroutineType, types.GeneratorType, types.AsyncGeneratorType)
@@ -32,8 +35,16 @@ SEQUENCE_ITERATORS = tuple(
 
 # The part of a state that is module variables; every other part is a task.
 MODULE = 0
-# Kinds of values that change and that a key shows only by what is in them, or by less.
-UNNUMBERED = frozenset({"generator", "iterator", "thread lock", "context"})
+# Values that never change, or that everyone reaches by name (named_state.py watches the project's own of those).
+CONSTANT_KINDS = frozenset({"contextvar", "token", "descriptor", "module", "typing", "logger", "weakref", "loop"})
+CONSTANT_TYPES = (
+    *(int, str, bytes, float, complex, tuple, frozenset, range, re.Pattern, enum.Enum, *VALUE_TYPES),
+    *(types.BuiltinFunctionType, types.MethodType, types.CodeType, type(Ellipsis), type(NotImplemented)),
+)
+# Built-in types whose key shows all they hold, attributes included.
+SHOWN_WHOLE = frozenset(
+    {object, list, dict, set, deque, bytearray, io.StringIO, io.BytesIO, types.SimpleNamespace, functools.partial}
+)
 
 
 class StateWalk(_Walk):
@@ -44,8 +55,13 @@ class StateWalk(_Walk):
         hook: Hook | None,
         task_name: Callable[[asyncio.Task], str],
         frame_contents: Callable[[object, "StateWalk"], object] | None = None,
+        *,
+        shows_all: bool = False,
     ) -> None:
         super().__init__(hook)
+        # Whether to key what a key otherwise leaves out, such as an exception's notes, and to note who holds each
+        # object whose key doesn't say which one it is. Without it, states that differ only in that are one state.
+        self.shows_all = shows_all
         self.task_name = task_name
         # Keys a suspended frame's locals and stack: an async generator an async for holds is its frame.
         self.frame_contents = frame_contents
@@ -60,7 +76,7 @@ class StateWalk(_Walk):
         self.unnumbered: dict[int, tuple[object, ...]] = {}
         # The objects of the stand-ins looked at so far, each by the stand-in and the place in it.
         self.in_stand_ins: dict[int, tuple[object, ...]] = {}
-        # What holds state no key shows and other tasks may reach, if anything does.
+        # A value that holds something this walk can't key, if it met one.
         self.unseen = ""
 
     def begin(self, part: int | str) -> None:
@@ -81,16 +97,20 @@ class StateWalk(_Walk):
         place = self.unnumbered.get(id(value))
         if place is None:
             self.unnumbered[id(value)] = (self.part, "unnumbered", len(self.unnumbered))
-        elif place[0] == self.part:
-            # Two names for one object, which the key shows as it would two equal ones.
-            self.holdings.setdefault(self.part, set()).add((*place, "twice"))
-        else:
+        elif place[0] != self.part:
             self._note(place)
+        elif self.part == MODULE:
+            # Two names for one object, which the key shows as it would two equal ones.
+            self.holdings.setdefault(MODULE, set()).add((*place, "twice"))
 
     def _note(self, place: tuple[object, ...]) -> None:
         """Note that the part walked now holds the object first met at a place, if that is in another part."""
         if place[0] != self.part:
             self.holdings.setdefault(self.part, set()).add(place)
+
+    def places(self) -> dict[int, object]:
+        """Where each object the walk met was first met, by address."""
+        return {**self.numbers, **self.unnumbered}
 
     def hold_parts_of(self, name: str, numbers: dict[int, object]) -> None:
         """Note who holds an object of a stand-in too, given the numbers of the stand-in's objects."""
@@ -126,15 +146,31 @@ class StateWalk(_Walk):
             # The object a bound method is bound to is keyed in this walk, so what it shares is seen.
             return ("method", value.__func__.__qualname__, self.key(value.__self__))  # type: ignore[attr-defined]
         name = _kind_of(kind)
-        if name in UNNUMBERED or isinstance(value, deque | asyncio.Lock):
-            self.hold(value)
-        if self.hook is not None and (hooked := self.hook(value)) is not None:
+        hooked = None if self.hook is None else self.hook(value)
+        if not self.shows_all:
+            return _KEYERS[name](self, value) if hooked is None else hooked
+        if hooked is not None and hooked[0] in ("stand-in", "opaque"):  # type: ignore[index]
             return hooked
-        return _KEYERS[name](self, value)
+        if isinstance(value, BaseException):
+            return self._numbered(value, lambda: (hooked, self._more(value, (value.args, _attributes(value)))))
+        keyed = _KEYERS[name](self, value) if hooked is None else hooked
+        if id(value) not in self.numbers and not _is_constant(value, name):
+            self.hold(value)
+        return keyed
+
+    def _more(self, value: object, hidden: object) -> object:
+        """Key something a value holds and its key leaves out; what can't be keyed is only noted."""
+        try:
+            return self.key(hidden)
+        except (UnsupportedValueError, RecursionError):
+            self.unseen = f"a {type(value).__qualname__}"
+            return None
 
     def _plain(self, value: object) -> object:
+        if self.shows_all and isinstance(value, type) and not _is_importable(value):
+            self.unseen = f"{value.__qualname__}, a class made as the code runs"
         try:
-            return super().key(value)
+            keyed = super().key(value)
         except UnsupportedValueError as error:
             kind = type(value)
             if str(error).endswith(f"type {kind.__qualname__}"):
@@ -142,9 +178,28 @@ class StateWalk(_Walk):
                     f"tla-py can't compare values of type {kind.__qualname__} (from {kind.__module__})"
                 ) from error
             raise
+        return (keyed, self._state_in_c(value)) if self.shows_all and id(value) in self.numbers else keyed
+
+    def _state_in_c(self, value: object) -> object:
+        """What a value of a class written in C holds beside its attributes, as copying it would tell."""
+        if isinstance(value, CONSTANT_TYPES) or not _keeps_state_in_c(type(value)):
+            return None
+        try:
+            reduced = value.__reduce_ex__(4)
+        except TypeError:
+            self.unseen = f"a {type(value).__qualname__}"
+            return None
+        return self._more(value, reduced[1:3]) if isinstance(reduced, tuple) else reduced
 
     def _task(self, value: asyncio.Task) -> object:
-        return ("task", self.task_name(value), self._outcome(value))
+        keyed = ("task", self.task_name(value), self._outcome(value))
+        if not self.shows_all:
+            return keyed
+        name = value.get_name()
+        attributes = {name: item for name, item in _attributes(value).items() if name != "order"}
+        # asyncio's own names count up over the whole process.
+        given = None if name.startswith("Task-") else name
+        return (*keyed, value.cancelling(), given, self._more(value, attributes))
 
     def _future(self, value: asyncio.Future) -> object:
         return ("future", self._numbered(value, lambda: self._outcome(value)))
@@ -179,11 +234,12 @@ class StateWalk(_Walk):
             (getattr(value, name) for name in ("cr_frame", "gi_frame", "ag_frame") if getattr(value, name, None)),
             None,
         )
-        if isinstance(value, types.AsyncGeneratorType) and frame is not None and self.frame_contents is not None:
+        is_shown = self.shows_all or isinstance(value, types.AsyncGeneratorType)
+        if is_shown and frame is not None and self.frame_contents is not None:
             # Its frame is shared state: the generator object is numbered, and keyed by what its frame holds.
             return self._numbered(
                 value,
-                lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc]
+                lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc, attr-defined]
             )
         return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
 
@@ -200,6 +256,13 @@ class StateWalk(_Walk):
         return ("traceback", tuple(entries))
 
     def _function(self, value: types.FunctionType) -> object:
+        if self.shows_all and not _is_importable(value):
+            hidden = (value.__defaults__, value.__kwdefaults__, _attributes(value))
+            cells = value.__closure__ or ()
+            return self._numbered(
+                value,
+                lambda: ("function", value.__qualname__, tuple(map(self._cell, cells)), self._more(value, hidden)),
+            )
         if not value.__closure__:
             return super().key(value)
         # A closure (a callback a framework keeps) is its code and what it captured.
@@ -209,24 +272,25 @@ class StateWalk(_Walk):
         return self._object(value, {name: getattr(value, name) for name in _slots(type(value)) if hasattr(value, name)})
 
     def _instance(self, value: object) -> object:
-        fields = instance_fields(value)
-        cached = _cached_properties(type(value)) & fields.keys()
-        if cached:
-            # Computed on first use from the other attributes, so left out; but what it holds may be changed since.
-            self.unseen = f"{type(value).__qualname__}.{min(cached)}, a functools.cached_property"
-        return self._object(value, {name: item for name, item in fields.items() if name not in cached})
+        return self._object(value, instance_fields(value) if self.shows_all else _state_fields(value))
 
     def _object(self, value: object, fields: dict[str, object]) -> object:
-        return self._numbered(
-            value,
-            lambda: (type(value).__qualname__, tuple((name, self.key(fields[name])) for name in sorted(fields))),
-        )
+        def contents() -> object:
+            keyed = (type(value).__qualname__, tuple((name, self.key(fields[name])) for name in sorted(fields)))
+            return (*keyed, self._state_in_c(value)) if self.shows_all else keyed
+
+        return self._numbered(value, contents)
 
     def _numbered(self, value: object, contents: Callable[[], object]) -> object:
         """Key an object by its place in the walk, numbered before its contents so a cycle through it ends."""
         if (found := self._reference(value)) is not None:
             return found
         return (self._number(value), contents())
+
+    def _partial(self, value: functools.partial) -> object:
+        if self.shows_all:
+            return self._plain(value)
+        return ("partial", self.key(value.func), self.key(value.args), self.key(value.keywords))
 
     def _cell(self, cell: types.CellType) -> object:
         try:
@@ -242,6 +306,38 @@ class StateWalk(_Walk):
         # The private fields: result() and exception() would mark an error retrieved, which crash mode reads.
         error = future._exception  # type: ignore[attr-defined]
         return ("raised", self.key(error)) if error is not None else ("result", self.key(future._result))  # type: ignore[attr-defined]
+
+
+def _state_fields(value: object) -> dict[str, object]:
+    """An object's attributes, less those a functools.cached_property computed: a cache, filled on first use."""
+    fields = instance_fields(value)
+    cached = _cached_properties(type(value))
+    return {name: item for name, item in fields.items() if name not in cached} if cached else fields
+
+
+def _attributes(value: object) -> dict[str, object]:
+    return dict(getattr(value, "__dict__", None) or {})
+
+
+def _is_constant(value: object, kind: str) -> bool:
+    """Whether no step can change a value, or none that watching what is reached by name wouldn't see."""
+    if isinstance(value, type | types.FunctionType):
+        return _is_importable(value)
+    return kind in CONSTANT_KINDS or isinstance(value, CONSTANT_TYPES)
+
+
+def _is_importable(value: object) -> bool:
+    """Whether a class or function is found under its own name in the module that made it."""
+    found: object = sys.modules.get(getattr(value, "__module__", None) or "")
+    for name in value.__qualname__.split("."):  # type: ignore[attr-defined]
+        found = getattr(found, name, None)
+    return found is value
+
+
+@functools.cache
+def _keeps_state_in_c(cls: type) -> bool:
+    """Whether a class derives from one written in C that may hold more than attributes and items."""
+    return any(not base.__flags__ & HEAP_TYPE and base not in SHOWN_WHOLE for base in cls.__mro__)
 
 
 @functools.cache
@@ -311,7 +407,7 @@ _KEYERS: dict[str, Callable[[StateWalk, object], object]] = {
     "iterator": _keyer("_iterator"),
     "traceback": _keyer("_traceback"),
     "frame": lambda _walk, item: ("frame", item.f_code.co_qualname, item.f_lineno),  # type: ignore[attr-defined]
-    "partial": lambda walk, item: ("partial", walk.key(item.func), walk.key(item.args), walk.key(item.keywords)),  # type: ignore[attr-defined]
+    "partial": _keyer("_partial"),
     "logger": lambda _walk, item: ("logger", item.name),  # type: ignore[attr-defined]
     "module": lambda _walk, item: ("module", item.__name__),  # type: ignore[attr-defined]
     "mappingproxy": lambda walk, item: ("mappingproxy", walk.key(dict(item))),  # type: ignore[call-overload]

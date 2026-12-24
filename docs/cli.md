@@ -36,6 +36,7 @@ After a successful cross-check, tla-py also names actions that never changed sta
 | `--max-faults N` | Injected I/O failures per behaviour (default 1; 0 turns faults off) |
 | `--max-clock-steps N` | Times logical time may jump forward, to a key's expiry or a timeout (default 1) |
 | `--replay SCHEDULE` | Run one printed schedule against the real code, then stop |
+| `--every-state` | Take the steps of async tasks in every order, even when the order can't change any result (see [Orders that can't matter](async-and-real-code.md#orders-that-cant-matter)). A larger search with the same answer |
 | `--every-order` | Let a framework's own tasks run in any order too, not only in asyncio's first-in, first-out order (a much larger search) |
 | `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
 | `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |

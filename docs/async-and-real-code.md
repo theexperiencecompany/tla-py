@@ -173,9 +173,31 @@ The Redis write landed, the reply timed out, and the claim is held with no job d
 | `tla.peek(...)` | Read a stand-in's value inside a rule |
 | `tla.clock` | Time only moves when tla-py moves it, so keys expire and timeouts fire at a chosen moment |
 | `@tla.expected(Error)` | With `--crashes`, this action may end with this exception |
+| `--every-state` | Try every order of steps, even those that can't matter |
 | `--max-faults N` | How many calls may fail in one run (default 1; 0 turns failures off) |
 | `--replay '<schedule>'` | Re-run one printed trace against your real code |
 | `--crashes` | Report any exception the model doesn't expect, even with no rules |
+
+### Orders that can't matter
+
+Two requests that each make four calls to Redis can be interleaved in thousands of ways. When they touch different keys, all of those orders end the same, so one is enough. tla-py skips the others, and says so:
+
+```text
+$ tla-py two_users.py
+…
+Model checking completed. No error has been found.
+57 states generated, 54 distinct states found, 0 states left on queue.
+The depth of the state graph search is 19. Finished in 0.09s.
+Skipped 18 steps, as the order they come in can't change any result. --every-state takes them all.
+```
+
+An order is only skipped when nothing could tell it from the one that was tried:
+
+- **Two steps that share something are tried in both orders.** That is: the same Redis key, a variable, an object, a lock, the clock, or a key that can expire. tla-py sees which keys a Redis command touches. It can't see what Python code reads, so it assumes that code reads every variable and object there is.
+- **A step your rules can see is tried in every order.** If a rule reads a key, a write to that key is never skipped over.
+- **When tla-py isn't sure, it tries every order.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), and a function cached with `functools`. The run says why.
+
+A broken rule still comes with the shortest path to it: once tla-py knows a rule breaks, it looks for the shortest way there in every order. To check a model without skipping anything, pass `--every-state`. The answer is the same, and it takes longer.
 
 ## Code that starts its own tasks
 

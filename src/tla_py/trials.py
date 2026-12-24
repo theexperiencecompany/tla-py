@@ -9,9 +9,10 @@ import ast
 import copy
 import functools
 import inspect
+import itertools
 import types
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,8 @@ SEEN_AGAIN = 600
 # A guess stands when at least this share of its calls end the way a call may.
 ENOUGH = 0.5
 MAX_STEPS = 50
+# The most parts of its arguments looked at, to tell a caller's value from one the code made.
+MOST_PARTS = 2_000
 PACKAGE = str(Path(__file__).resolve().parent)
 
 
@@ -44,6 +47,8 @@ class Ending:
 
     arguments: tuple[object, ...]
     error: BaseException | None
+    # What was passed, before the call could change it.
+    passed: Mapping[int, object] = field(default_factory=dict)
 
 
 class GuessRefusedError(Exception):
@@ -109,7 +114,7 @@ def _with_variations(
         if ending.error is None:
             return None
         # A refusal of the argument itself doesn't stand for one of a value the code made from it.
-        is_refusal = refuses_what_was_passed(ending.error, ending.arguments)
+        is_refusal = refuses_what_was_passed(ending.error, ending.passed)
         return type(ending.error), place_of(ending.error), is_refusal
 
     return variations(action.name, spread(seen, SEEN_AGAIN), failure), refused
@@ -214,6 +219,7 @@ def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...])
         with silent(), guarded({}) as guard, time_limit(seconds=CALL_SECONDS):
             # Inside the guard too: copying runs the code of the inputs' classes.
             arguments = copy.deepcopy(argument_list)
+            passed = parts_of(arguments)
             result = action.call_with(arguments)
             if inspect.iscoroutine(result):
                 _run(result)
@@ -224,7 +230,7 @@ def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...])
             return guard.reason
         if arguments is None:
             return f"tla-py can't copy the inputs it worked out for it: {error}"
-        return Ending(arguments, None if is_raised_by_statement(error) else error)
+        return Ending(arguments, None if is_raised_by_statement(error) else error, passed)
     finally:
         model.untouched.restore()
     # Code that swallows a refusal goes on as no real call would.
@@ -300,12 +306,16 @@ def _parts(value: object, use: Use) -> Iterator[tuple[object, Use]]:
                 yield from _parts(item, use.attributes[name])
 
 
-def refuses_what_was_passed(error: BaseException, given: tuple[object, ...]) -> bool:
+def refuses_what_was_passed(error: BaseException, passed: Mapping[int, object]) -> bool:
     """Whether Python refused a value a caller passed as it was: float("x"), or a key the caller's dict lacks."""
     if not isinstance(error, ValueError | KeyError):
         return False
-    passed = {id(part) for value in given for part in _everything_in(value)}
     return any(id(value) in passed for value in values_at_fault(error))
+
+
+def parts_of(arguments: tuple[object, ...]) -> dict[int, object]:
+    """What a caller passes, by id, with what is in it: noted before the call, which may put things of its own there."""
+    return {id(part): part for part in itertools.islice(_everything_in(arguments), MOST_PARTS)}
 
 
 def _everything_in(value: object, deep: int = 0) -> Iterator[object]:

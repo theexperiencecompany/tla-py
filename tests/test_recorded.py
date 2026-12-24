@@ -471,3 +471,84 @@ def test_code_that_swallows_a_refusal_does_not_go_on_as_if_it_had_failed(project
     _, out = project({"store.py": code, "test_store.py": tests}, "store.py", "--tests", "test_store.py")
     assert "tla-py calls no save: it writes a file" in out
     assert "IndexError" not in out
+
+
+def test_a_method_the_check_of_a_rule_leaves_out_is_named(project):
+    code = (
+        "import tla_py as tla\n\nclass Feed:\n    def __init__(self):\n        self.rows = None\n\n"
+        "    def open(self):\n        self.rows = (n for n in range(3))\n\n"
+        "    def close(self):\n        self.rows = None\n\n"
+        "    @tla.invariant\n    def is_fine(self) -> bool:\n        return True\n"
+    )
+    tests = "from feed import Feed\ndef test_it():\n    Feed().close()\n    Feed().open()\n"
+    _, out = project({"feed.py": code, "test_feed.py": tests}, "feed.py", "--tests", "test_feed.py")
+    assert "tla-py calls no Feed.open: " in out
+    assert "1 starting objects, 1 methods, 1 invariants" in out
+
+
+def test_two_objects_that_print_alike_are_not_taken_for_each_other(project):
+    code = (
+        "class Token:\n    def __init__(self, n):\n        self.n = n\n\n"
+        "    def __repr__(self):\n        return 'Token()'\n\n"
+        "armed = []\n\ndef arm():\n    armed.append(1)\n\n"
+        "def use(token):\n    if token.n:\n        return 1\n    return 6 // (1 - len(armed))\n"
+    )
+    tests = "from tool import Token, arm, use\ndef test_it():\n    use(Token(1))\n    use(Token(0))\n    arm()\n"
+    _, out = project({"tool.py": code, "test_tool.py": tests}, "tool.py", "--tests", "test_tool.py")
+    assert "ZeroDivisionError" in out
+
+
+def test_a_method_that_gives_a_library_the_wrong_type_is_a_finding(project):
+    code = (
+        "from pathlib import Path\n\nclass Reader:\n    def __init__(self):\n        self.count = 0\n\n"
+        "    def read(self, text=None, path=None):\n"
+        "        return text.split() if text else Path(path).read_text().split()\n"
+    )
+    tests = "from words import Reader\ndef test_it():\n    assert Reader().read('a b') == ['a', 'b']\n"
+    _, out = project({"words.py": code, "test_words.py": tests}, "words.py", "--tests", "test_words.py")
+    assert "TypeError: argument should be a str or an os.PathLike" in out
+
+
+def test_nothing_is_taken_from_a_test_that_fails(project):
+    code = "def last(row):\n    return row[-1]\n\ndef first(row):\n    return row[0]\n"
+    tests = (
+        "from ends import first, last\n"
+        "def test_broken():\n    assert last([1]) == 2\n\ndef test_fine():\n    assert first([1]) == 1\n"
+    )
+    _, out = project({"ends.py": code, "test_ends.py": tests}, "ends.py", "--tests", "test_ends.py")
+    assert "Ran 2 tests (1 failed)" in out
+    assert "tla-py calls no last: its tests never call it" in out
+    assert "at ends.py:5" in out
+
+
+def test_an_argument_is_kept_as_it_was_when_the_call_started(project):
+    code = (
+        "items = []\n\ndef consume(held):\n    if len(held) == 3:\n        return held[3]\n"
+        "    return held.pop() + held.pop()\n"
+    )
+    tests = (
+        "from shop import consume, items\ndef test_it():\n    items.extend(['a', 'b'])\n"
+        "    assert consume(items) == 'ba'\n"
+    )
+    _, out = project({"shop.py": code, "test_shop.py": tests}, "shop.py", "--tests", "test_shop.py")
+    # Three items are one change away from the two it was given, and not from the none it left.
+    assert "IndexError: list index out of range at shop.py:5" in out
+
+
+def test_a_value_the_code_puts_in_its_argument_is_its_own(project):
+    code = (
+        "def total(row):\n    if len(row) == 2:\n        row.append('bad')\n    return sum(int(part) for part in row)\n"
+    )
+    tests = "from add import total\ndef test_it():\n    assert total([1]) == 1 and total([1, 2, 3]) == 6\n"
+    _, out = project({"add.py": code, "test_add.py": tests}, "add.py", "--tests", "test_add.py")
+    assert "ValueError: invalid literal for int() with base 10: 'bad'" in out
+
+
+def test_changing_an_input_runs_none_of_its_code(project, tmp_path):
+    code = (
+        "class Item:\n    def __repr__(self):\n        open('seen', 'a').write('x')\n        return 'Item()'\n\n"
+        "def count(items):\n    return len(items)\n"
+    )
+    tests = "from things import Item, count\ndef test_it():\n    assert count({Item()}) == 1\n"
+    project({"things.py": code, "test_things.py": tests}, "things.py", "--tests", "test_things.py")
+    assert not (tmp_path / "seen").exists()

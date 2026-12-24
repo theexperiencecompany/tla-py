@@ -152,6 +152,9 @@ def guarded(names: Mapping[types.CodeType, str], *, only_this_thread: bool = Fal
             _in_thread.guard = previous
         else:
             _active = previous
+        if previous is not None:
+            # What ran last ran under the outer guard as well, which may have to say who is to blame.
+            previous.last = guard.last or previous.last
         _reopen(streams)
         sys.dont_write_bytecode = writes_bytecode
 

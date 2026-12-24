@@ -9,7 +9,7 @@ import functools
 import inspect
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 
 from tla_py.evidence import Guess
@@ -18,7 +18,7 @@ from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.model import Action, Model, ModelError
 from tla_py.outside import is_project_file
 from tla_py.raising import NotAStepError, is_raised_by_statement, place_of
-from tla_py.trials import GuessRefusedError, refuses_what_was_passed, values_at_fault
+from tla_py.trials import GuessRefusedError, parts_of, refuses_what_was_passed, values_at_fault
 from tla_py.verdict import Outcome, Result
 
 # How many findings are shown for one file or class.
@@ -102,18 +102,11 @@ def _happens_again(model: Model, result: Result) -> bool:
     calls = []
     for step in steps:
         named = [action for action in model.actions if step.label.startswith(f"{action.name}(")]
-        call = next(
-            (
-                (action, given)
-                for action in named
-                for given in action.argument_lists
-                if action.label(given) == step.label
-            ),
-            None,
-        )
-        if call is None or call[0].is_async:
+        alike = [(action, given) for action in named for given in action.argument_lists]
+        alike = [(action, given) for action, given in alike if action.label(given) == step.label]
+        if len(alike) != 1 or alike[0][0].is_async:
             return True
-        calls.append(call)
+        calls += alike
     model.untouched.restore()
     model.restore(first.state)
     ended = None
@@ -193,11 +186,11 @@ def _watched(search: _Search, model: Model, action: Action) -> Action:
         if time.process_time() > search.ends:
             search.is_cut_short = True
             raise _TimeUpError
+        passed = parts_of((*arguments, *keywords.values())) if model.recorded is not None else {}
         try:
             return action.function(*arguments, **keywords)
         except CALL_ERRORS as error:
-            given = (*arguments, *keywords.values())
-            is_expected = model.recorded is not None and _is_to_be_expected(error, model, action, given)
+            is_expected = model.recorded is not None and _is_to_be_expected(error, model, action, passed)
             if is_expected or _is_wrong_guess(error, guesses, is_tested=model.recorded is not None):
                 raise NotAStepError from error
             search.saw(error)
@@ -218,23 +211,31 @@ def _is_all_doubtful(model: Model) -> bool:
     return model.is_guessed or model.recorded is not None
 
 
-def check_rules(model: Model, run: Callable[[Model], Result]) -> tuple[Model, Result, tuple[tuple[str, str], ...]]:
+LeftOut = tuple[tuple[str, str], ...]
+
+
+def check_rules(model: Model, run: Callable[[Model], tuple[Model, Result, LeftOut]]) -> tuple[Model, Result, LeftOut]:
     """Check the rules of a model with its tests' inputs, where a call that fails or would reach outside is no step.
 
     Such a call breaks no rule; a crash is looked for apart. An async action can't be passed over a call at a time, so
-    one that fails is left out by name, which comes back with why.
+    one that fails is left out by name, which comes back with why, beside what run left out itself.
     """
     stopped: dict[str, str] = {}
     model = replace(model, actions=tuple(_passing_over(stopped, action) for action in model.actions))
     left_out: list[tuple[str, str]] = []
+    last: list[tuple[Model, LeftOut]] = []
+
+    def run_and_keep(whole: Model) -> Result:
+        checked, result, omitted = run(whole)
+        last[:] = [(checked, omitted)]
+        return result
+
     while True:
-        result, name, reason = _run_guarded(model, run)
+        result, name, reason = _run_guarded(model, run_and_keep)
         if result is not None and result.outcome is not Outcome.EXCEPTION:
-            return (
-                model,
-                result,
-                (*left_out, *((name, f"{why}, in some of its calls") for name, why in stopped.items())),
-            )
+            [(checked, omitted)] = last
+            in_part = [(name, f"{why}, in some of its calls") for name, why in stopped.items()]
+            return checked, result, (*left_out, *omitted, *in_part)
         if result is not None:
             name, reason = result.trace[-1].label.partition("(")[0], result.message
         remaining = tuple(action for action in model.actions if action.name != name)
@@ -272,7 +273,7 @@ def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result |
     return (None, guard.method, guard.reason) if guard.reason else (result, "", "")
 
 
-def _is_to_be_expected(error: BaseException, model: Model, action: Action, given: tuple[object, ...]) -> bool:
+def _is_to_be_expected(error: BaseException, model: Model, action: Action, passed: Mapping[int, object]) -> bool:
     """Whether every caller knows a call may end so: a file that isn't there, or nothing left to pop.
 
     An error class that isn't Python's own was made to be raised, by whatever library it is. A SyntaxError while the
@@ -283,10 +284,11 @@ def _is_to_be_expected(error: BaseException, model: Model, action: Action, given
     is_answer = isinstance(error, OSError | SyntaxError) or type(error) is LookupError
     if is_answer or type(error).__module__ != "builtins":
         return True
-    if refuses_what_was_passed(error, given) or place_of(error)[0] in model.recorded.test_files:  # type: ignore[union-attr]
+    if refuses_what_was_passed(error, passed) or place_of(error)[0] in model.recorded.test_files:  # type: ignore[union-attr]
         return True
-    if isinstance(error, TypeError) and given and _is_called_on_an_object(model, action):
-        # The arguments came from a call on another object, which may hold things of other types.
+    is_mixed = any(id(value) in passed for value in values_at_fault(error) if value is not None)
+    if isinstance(error, TypeError) and is_mixed and _is_called_on_an_object(model, action):
+        # An argument came from a call on another object, which may hold things of other types.
         return True
     if not isinstance(error, LookupError | ValueError | TypeError):
         return False

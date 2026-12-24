@@ -2,14 +2,20 @@
 
 import functools
 import io
+import logging
+import re
 import types
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 
-from tla_py.fingerprint import NOT_INSTANCES, instance_slots, stream_state
+from tla_py.fingerprint import BUILT_IN, NOT_INSTANCES, PLAIN_TYPES, VALUE_TYPES, instance_slots, stream_state
 
 # Not state themselves, but what they hold may be.
 HOLDERS = (types.MethodType, functools.partial)
+# What never changes, or shows every change by what it holds; an empty one holds nothing yet.
+_SEEN_THROUGH = (
+    *PLAIN_TYPES, *VALUE_TYPES, *BUILT_IN, type(None), type(...), re.Pattern, range, slice, bytearray, logging.Logger
+)  # fmt: skip
 
 
 class Snapshot:
@@ -23,12 +29,15 @@ class Snapshot:
         self.nodes: dict[int, object] = {}
         self._refills: list[Callable[[], None]] = []
         self._held: list[tuple[Callable[[], list[object]], list[object]]] = []
+        # Whether everything in reach is of a kind whose changes show: an iterator moves on and looks the same.
+        self._is_all_seen = True
         pending = list(roots)
         while pending:
             value = pending.pop()
             if id(value) in self.nodes or (isinstance(value, NOT_INSTANCES) and not isinstance(value, HOLDERS)):
                 continue
             children, refills = _contents(value)
+            self._is_all_seen &= bool(children or refills) or isinstance(value, _SEEN_THROUGH) or type(value) is object
             if children or refills:
                 self.nodes[id(value)] = value
                 self._refills += refills
@@ -37,7 +46,9 @@ class Snapshot:
                 self._held.append((functools.partial(_changeable, value), _changeable(value)))
 
     def is_unchanged(self) -> bool:
-        """Whether every object still holds the very same things: quick, where comparing contents reads them all."""
+        """Whether every object surely holds the very same things: quick, where comparing contents reads them all."""
+        if not self._is_all_seen:
+            return False
         for read, held in self._held:
             now = read()
             if len(now) != len(held) or any(one is not other for one, other in zip(now, held, strict=True)):

@@ -267,6 +267,9 @@ class ClassResult:
     result: Result
     left_out: tuple[tuple[str, str], ...]
 
+    def parts(self) -> tuple[Model, Result, tuple[tuple[str, str], ...]]:
+        return self.model, self.result, self.left_out
+
 
 def check_class(
     model: Model, run: Callable[[Model], Result], unkeyable: tuple[type[BaseException], ...]

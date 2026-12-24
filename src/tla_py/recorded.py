@@ -16,9 +16,10 @@ import threading
 import time
 import types
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 from tla_py.callables import NotAFunctionError, resolve
 from tla_py.classes import methods_of, own_bases, own_classes, put_back
@@ -61,6 +62,15 @@ class Recorded:
     test_files: set[str] = field(default_factory=set)
 
 
+@dataclass(frozen=True)
+class _Seen:
+    """A call's arguments by name, or an object, and the test that showed it."""
+
+    value: object
+    test: str
+    size: int = 0
+
+
 @dataclass
 class _Watched:
     """One function's calls so far."""
@@ -69,8 +79,8 @@ class _Watched:
     is_method: bool
     # A constructor: what it leaves is wanted, not what it was given.
     is_making: bool = False
-    calls: list[dict[str, object]] = field(default_factory=list)
-    keys: set[object] = field(default_factory=set)
+    calls: list[_Seen] = field(default_factory=list)
+    keys: dict[object, str] = field(default_factory=dict)
     copies: int = 0
     seconds: float = 0.0
     in_test: Counter[str] = field(default_factory=Counter)
@@ -103,9 +113,10 @@ class _Recorder:
         self.classes: set[type] = set()
         # The arguments of each call that has not ended, by its frame.
         self.open: dict[int, dict[str, object]] = {}
-        self.object_keys: dict[type, set[object]] = {}
-        # Each kept object's size, by its id.
-        self.sizes: dict[int, int] = {}
+        self.objects: dict[type, list[_Seen]] = {}
+        self.object_keys: dict[type, dict[object, str]] = {}
+        # What a test that fails has shown may be what it fails for.
+        self.failed_tests: set[str] = set()
         self.test = ""
         # Copying runs the code of the values' classes, which may be watched too.
         self.is_copying = False
@@ -132,10 +143,15 @@ class _Recorder:
             raise TestsError(f"no test ran. pytest said:\n{last}")
         for item in self.watched.values():
             if not item.is_making:
-                evidence_of(item.function).seen[:] = item.calls
-        for made in self.found.objects.values():
+                evidence_of(item.function).seen[:] = [seen.value for seen in self._from_passing(item.calls)]
+        for cls, made in self.objects.items():
             # From the emptiest to the fullest: a few taken evenly then hold both, where most bugs are.
-            made.sort(key=lambda one: self.sizes[id(one)])
+            in_order = sorted(self._from_passing(made), key=lambda seen: seen.size)
+            if in_order:
+                self.found.objects[cls] = [seen.value for seen in in_order]
+
+    def _from_passing(self, seen: list[_Seen]) -> list[_Seen]:
+        return [one for one in seen if one.test not in self.failed_tests]
 
     def pytest_runtest_setup(self, item: object) -> None:
         self.test = item.nodeid  # type: ignore[attr-defined]
@@ -146,7 +162,9 @@ class _Recorder:
 
     def pytest_runtest_logreport(self, report: object) -> None:
         self.found.ran += report.when == "call"  # type: ignore[attr-defined]
-        self.found.failed += report.failed  # type: ignore[attr-defined]
+        if report.failed:  # type: ignore[attr-defined]
+            self.found.failed += 1
+            self.failed_tests.add(report.nodeid)  # type: ignore[attr-defined]
 
     # --------------------------------------------------------------- watching
 
@@ -223,8 +241,8 @@ class _Recorder:
             if type(made) in self.classes and not _is_inside_a_call_on(made, frame.f_back):
                 self._keep_object(item, made)
             return
-        if self._is_new(item, tuple(arguments.values()), item.keys) is not False:
-            item.calls.append(arguments)
+        if self._size_if_new(item, tuple(arguments.values()), item.keys) != 0:
+            item.calls.append(_Seen(arguments, self.test))
 
     def _raises(self, code: types.CodeType, _offset: int, _error: BaseException) -> None:
         if id(code) in self.watched:
@@ -232,31 +250,30 @@ class _Recorder:
 
     # ---------------------------------------------------------------- copying
 
-    def _copied[Value](self, item: _Watched, value: Value) -> Value | None:
-        """A copy, or None when it can't be copied."""
+    def _copied[Value](
+        self, item: _Watched, value: Value, shared: Mapping[int, object] = MappingProxyType({})
+    ) -> Value | None:
+        """A copy that holds the shared objects themselves; None when it can't be copied."""
         item.copies += 1
         with self._timed(item):
             try:
-                # As if copied already: the copy then holds these very objects.
-                shared = {id(it): it for held in self.found.held.values() for it in held.values() if it is not value}
                 with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
-                    return copy.deepcopy(value, shared)
+                    return copy.deepcopy(value, dict(shared))
             except (*CALL_ERRORS, RefusedCallError):
                 return None
 
-    def _is_new(self, item: _Watched, value: object, keys: set[object]) -> bool | None:
-        """Whether no value like this one was kept yet; None when it can't be compared."""
+    def _size_if_new(self, item: _Watched, value: object, keys: dict[object, str]) -> int | None:
+        """How much a value holds, 0 when one like it was kept already, and None when it can't be compared."""
         with self._timed(item):
             try:
                 with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
                     key = fingerprint(value)
             except (*CALL_ERRORS, RefusedCallError):
                 return None
-        if key in keys:
-            return False
-        keys.add(key)
-        self.sizes[id(value)] = len(repr(key))
-        return True
+        if key in keys and keys[key] not in self.failed_tests:
+            return 0
+        keys[key] = self.test
+        return len(repr(key))
 
     @contextlib.contextmanager
     def _timed(self, item: _Watched) -> Iterator[None]:
@@ -270,10 +287,13 @@ class _Recorder:
             item.seconds += time.process_time() - started
 
     def _keep_object(self, item: _Watched, receiver: object) -> None:
-        made = self._copied(item, receiver)
+        # The module's own objects, which it may share: the check puts it beside the module as it was at the start.
+        shared = {id(it): it for held in self.found.held.values() for it in held.values() if it is not receiver}
+        made = self._copied(item, receiver, shared)
+        cls = type(receiver)
         # One that can't be compared is no state.
-        if made is not None and self._is_new(item, made, self.object_keys.setdefault(type(receiver), set())):
-            self.found.objects.setdefault(type(receiver), []).append(made)
+        if made is not None and (size := self._size_if_new(item, made, self.object_keys.setdefault(cls, {}))):
+            self.objects.setdefault(cls, []).append(_Seen(made, self.test, size))
 
 
 def _is_inside_a_call_on(value: object, frame: types.FrameType | None) -> bool:

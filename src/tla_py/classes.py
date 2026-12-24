@@ -169,6 +169,8 @@ def _class_model(model: Model, cls: type) -> Model:
 def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> list[State]:
     """Every distinct state right after making an object: the object may share the module's state, or change it."""
     states: dict[object, State] = {}
+    # Objects that can't be state, one holding a lock say: the others are still worth checking.
+    refused: list[str] = []
     before = _class_data(cls)
 
     def after(made: object) -> None:
@@ -179,13 +181,17 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
             state = copy.deepcopy({**model.snapshot(), held: made})
             states.setdefault(fingerprint(state), state)
         except (UnsupportedValueError, TypeError) as error:
-            raise UncheckableClassError(f"tla-py can't copy and compare its objects: {error}") from error
+            refused.append(f"tla-py can't copy and compare its objects: {error}")
 
     for initial in model.initial_states:
         try:
             list_values(cls, notes, Making(lambda initial=initial: model.restore(initial), after))
         except UnlistableTypeError as error:
             raise UncheckableClassError(f"tla-py can't make one: {error}") from error
+    if refused and not states:
+        raise UncheckableClassError(refused[0])
+    if refused:
+        notes.append(f"without {len(refused)} of its objects, which it can't copy and compare")
     if not states:
         raise UncheckableClassError("tla-py can't make one with its constructor")
     notes[:] = dict.fromkeys(notes)

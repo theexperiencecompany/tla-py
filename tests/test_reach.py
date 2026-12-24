@@ -53,9 +53,12 @@ def test_lines_the_tests_run_count_nothing_and_what_they_pass_counts(tmp_path: P
     (installed / "tiny-1.0.dist-info").mkdir()
     (installed / "tiny-1.0.dist-info" / "METADATA").write_text("Name: tiny\nVersion: 1.0\n")
     (installed / "tiny-1.0.dist-info" / "RECORD").write_text("tiny/__init__.py,,\ntiny/code.py,,\n")
-    (tmp_path / "tests" / "tree").mkdir(parents=True)
-    (tmp_path / "tests" / "tree" / "test_code.py").write_text(TESTS)
-    (tmp_path / "tests" / "source.json").write_text(json.dumps({"paths": ["test_code.py"]}))
+    # A tests package with a conftest, as this repository's own is: the two must not be taken for each other.
+    (tmp_path / "tests" / "tree" / "tests").mkdir(parents=True)
+    (tmp_path / "tests" / "tree" / "tests" / "__init__.py").write_text("")
+    (tmp_path / "tests" / "tree" / "tests" / "conftest.py").write_text("")
+    (tmp_path / "tests" / "tree" / "tests" / "test_code.py").write_text(TESTS)
+    (tmp_path / "tests" / "source.json").write_text(json.dumps({"paths": ["tests"]}))
 
     def score(*tests: str) -> dict[str, object]:
         command = [sys.executable, "-m", "tests.reach.measure", "tiny", *tests]

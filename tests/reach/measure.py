@@ -18,6 +18,7 @@ import copy
 import fcntl
 import gc
 import hashlib
+import importlib
 import importlib.metadata
 import inspect
 import io
@@ -225,6 +226,8 @@ def record_tests(files: Sequence[Path], tests: Path, deps: str) -> tuple[Recorde
         with contextlib.suppress(BaseException), _deadline(LOAD_SECONDS):
             import_file(file)
             loaded.append(file)
+    _forget_this_checkout()
+    source = json.loads((tests / "source.json").read_text())
     before = set(sys.modules)
     if deps:
         site.addsitedir(deps)
@@ -233,7 +236,15 @@ def record_tests(files: Sequence[Path], tests: Path, deps: str) -> tuple[Recorde
     shutil.copytree(tests / "tree", copied, symlinks=True)
     before_tests = Path.cwd()
     os.chdir(copied)
-    recorded = record(loaded, json.loads((tests / "source.json").read_text())["paths"])
+    # Tests that live inside the package but aren't installed with it are found beside the installed modules.
+    extended = {}
+    for package, folder in source.get("inside", {}).items():
+        module = importlib.import_module(package)
+        extended[module] = list(module.__path__)
+        module.__path__.append(str(copied / folder))
+    recorded = record(loaded, source["paths"])
+    for module, path in extended.items():
+        module.__path__[:] = path
     os.chdir(before_tests)
     for module in set(sys.modules) - before:
         if deps and (getattr(sys.modules[module], "__file__", None) or "").startswith(deps):
@@ -250,6 +261,14 @@ def record_tests(files: Sequence[Path], tests: Path, deps: str) -> tuple[Recorde
         "objects": sum(map(len, recorded.objects.values())),
         "threads": threading.active_count() - 1,
     }
+
+
+def _forget_this_checkout() -> None:
+    """Take this repository's tests package off the path: a package's own is called tests too."""
+    checkout = Path(__file__).resolve().parents[2]
+    sys.path[:] = [path for path in sys.path if not path or Path(path).resolve() != checkout]
+    for name in [name for name in sys.modules if name == "tests" or name.startswith("tests.")]:
+        del sys.modules[name]
 
 
 def _functions(recorded: Recorded) -> Iterator[types.FunctionType]:

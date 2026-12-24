@@ -22,7 +22,18 @@ ARCHIVE_BYTES = 500_000_000
 FILE_BYTES = 10_000_000
 TEST_FILE = re.compile(r"(^test_.*|.*_test)\.py$")
 TEST_FOLDERS = {"tests", "test", "testing"}
-NOT_TESTS = {"benchmarks", "benchmark", "examples", "example", "docs", "doc", "vendor", "_vendor", "node_modules"}
+NOT_TESTS = {
+    "bench",
+    "benchmarks",
+    "benchmark",
+    "examples",
+    "example",
+    "docs",
+    "doc",
+    "vendor",
+    "_vendor",
+    "node_modules",
+}
 SOURCE_ROOTS = {"", "src", "lib", "python", "py"}
 TAGS = ("v{v}", "{v}", "{name}-{v}", "{name}-v{v}", "{under}-v{v}", "release-{v}", "rel_{snake}", "{name}_{v}")
 
@@ -59,7 +70,7 @@ def fetch(name: str, folder: Path) -> dict[str, object]:
             archive.unlink(missing_ok=True)
         _remove_source(folder / "tree", {file for file in installed if not NOT_PUBLIC.search(file)})
         if paths := test_paths(folder / "tree", installed):
-            return {"source": url, "paths": paths}
+            return {"source": url, "paths": paths, "inside": inside(folder / "tree", paths, installed)}
         why.append(f"no test files in {url.rsplit('/', 1)[-1]}")
     shutil.rmtree(folder / "tree", ignore_errors=True)
     return {"paths": [], "why": "; ".join(why) or "no sdist and no GitHub link"}
@@ -160,6 +171,23 @@ def _remove_source(tree: Path, installed: set[str]) -> None:
             if rest in installed and (is_root or (len(parts) - start > 1 and not TEST_FOLDERS & set(prefix))):
                 file.unlink()
                 break
+
+
+def inside(tree: Path, paths: list[str], installed: set[str]) -> dict[str, str]:
+    """The installed packages some of the test paths lie in, and the folder of the tree that holds each one's."""
+    found = {}
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        start = 1 if parts[0] in SOURCE_ROOTS else 0
+        package = parts[start] if len(parts) > start + 1 else ""
+        if f"{package}/__init__.py" in installed:
+            folder = PurePosixPath(*parts[: start + 1])
+            found[package] = str(folder)
+            # pytest names a test module by the packages above it, so those stay packages, with nothing in them.
+            for depth in range(start + 1, len(parts)):
+                if (marker := tree.joinpath(*parts[:depth]) / "__init__.py").parent.is_dir():
+                    marker.touch()
+    return found
 
 
 def test_paths(tree: Path, installed: set[str]) -> list[str]:

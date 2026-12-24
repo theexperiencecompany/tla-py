@@ -7,6 +7,7 @@ A replay must rebuild exactly the state its recording reached, so inside a step:
 - random's module functions, a fresh random.Random(), os.urandom (so secrets and uuid4 too), uuid1,
   and any module's uuid6 or uuid7 function draw from a stream seeded by the task that calls them, so
   one task's numbers don't depend on when another task ran, and every replay draws the same ones;
+- asyncio.as_completed starts the coroutines it is given in the order they are given;
 - starting a thread stops the check, naming the call site: tla-py doesn't interleave threads.
 
 Each is replaced under every name a module bound it to (from time import time binds its own), and put
@@ -19,6 +20,7 @@ import contextlib
 import datetime
 import functools
 import hashlib
+import inspect
 import math
 import os
 import random
@@ -29,7 +31,7 @@ import time
 import traceback
 import types
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 UUID_EPOCH_OFFSET = 0x01B21DD213814000  # 100ns intervals from 1582-10-15 to 1970-01-01
@@ -46,6 +48,7 @@ _REAL_DATE = datetime.date
 _REAL_SEED = random.Random.seed
 _REAL_THREAD_START = threading.Thread.start
 _REAL_SUBMIT = concurrent.futures.ThreadPoolExecutor.submit
+_REAL_AS_COMPLETED = asyncio.as_completed
 
 
 # The logical clock starts at a fixed, realistic Unix time so code doing date arithmetic on it behaves.
@@ -291,6 +294,20 @@ class ClockDate(_REAL_DATE, metaclass=_ClockClass):  # type: ignore[misc]
         return _REAL_DATE.fromtimestamp(clock.now())
 
 
+def _as_completed(waited: object, **keywords: object) -> object:
+    """asyncio's own starts coroutines in the order of a set, which goes by address: start them here, as given."""
+    if asyncio.isfuture(waited) or asyncio.iscoroutine(waited):
+        return _REAL_AS_COMPLETED(waited, **keywords)  # type: ignore[arg-type]
+    if inspect.isgeneratorfunction(_REAL_AS_COMPLETED):
+        # Before Python 3.13 nothing starts until the first one is asked for.
+        return (item for given in (waited,) for item in _REAL_AS_COMPLETED(_started(given), **keywords))  # type: ignore[arg-type]
+    return _REAL_AS_COMPLETED(_started(waited), **keywords)  # type: ignore[arg-type]
+
+
+def _started(waited: Iterable[Awaitable[object]]) -> list[asyncio.Future]:
+    return [asyncio.ensure_future(item) for item in dict.fromkeys(waited)]
+
+
 def _refuse_thread(what: str) -> None:
     error = ThreadStartError(
         f"{_call_site()} starts a thread ({what}); tla-py doesn't interleave threads yet, so it can't check this "
@@ -337,6 +354,7 @@ _FAKES: dict[int, object] = {
     id(time.perf_counter_ns): _elapsed_ns,
     id(os.urandom): _urandom,
     id(uuid.uuid1): _uuid1,
+    id(asyncio.as_completed): _as_completed,
 }
 # Replaced only outside the standard library (and in datetime itself), whose modules compare types exactly.
 _DATETIME_FAKES: dict[int, object] = {id(_REAL_DATETIME): ClockDatetime, id(_REAL_DATE): ClockDate}

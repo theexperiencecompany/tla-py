@@ -858,10 +858,11 @@ class Run:
             (name, self._keyed(value, f"local {name} in {where}", walk)) for name, value in values.items()
         )
         handled_key = None if handled is None else self._keyed(handled, f"the exception {where} handles", walk)
-        return locals_key, tuple(self._stack_key(item, where, walk) for item in stack), handled_key
+        awaited = _awaited_by(frame)
+        return locals_key, tuple(self._stack_key(item, awaited, where, walk) for item in stack), handled_key
 
-    def _stack_key(self, item: object, where: str, walk: StateWalk) -> object:
-        if _is_awaiting(item):
+    def _stack_key(self, item: object, awaited: object, where: str, walk: StateWalk) -> object:
+        if item is awaited or (_is_awaiting(item) and not isinstance(item, types.GeneratorType)):
             return ("awaiting",)
         if isinstance(item, types.MethodType) and isinstance(item.__self__, asyncio.Lock):
             return ("lock-exit",)

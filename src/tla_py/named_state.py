@@ -7,20 +7,23 @@ watched: declare it with tla_py.state(...), as for any search.
 
 import asyncio
 import functools
+import io
 import random
 import sys
 import types
 from collections import deque
 from collections.abc import Callable, Iterator
 
-from tla_py.fingerprint import instance_fields
+from tla_py.fingerprint import instance_fields, stream_state
 from tla_py.model import Model
 from tla_py.outside import is_project_module, project_modules
 from tla_py.realcode import environment_of
+from tla_py.task_keys import PIPELINE_ITERATORS, SEQUENCE_ITERATORS
 
 # The modules of the standard library whose objects code shares on purpose.
 SHARING_MODULES = frozenset({"asyncio", "collections", "itertools", "random", "threading", "_thread", "weakref"})
 CONTAINERS = (dict, list, set, deque, bytearray)
+ITERATORS = (*PIPELINE_ITERATORS, *SEQUENCE_ITERATORS)
 
 
 class NamedState:
@@ -90,11 +93,19 @@ class NamedState:
             yield from ((name, item) for item in (value.values() if isinstance(value, dict) else value))
         elif isinstance(value, random.Random):
             self._remember(name, value.getstate)
-        elif type(value).__module__ == "itertools":
+        elif type(value).__module__ == "itertools" or isinstance(value, ITERATORS):
             self._remember(name, lambda: repr(value.__reduce__()))
+        elif isinstance(value, types.GeneratorType):
+            yield from ((name, item) for item in self._remember(name, lambda: _held_by_generator(value)))
+        elif isinstance(value, io.StringIO | io.BytesIO):
+            self._remember(name, lambda: stream_state(value))
+        elif isinstance(value, BaseException):
+            hidden = self._remember(name, lambda: (value.args, getattr(value, "__notes__", None)))
+            yield from ((name, item) for item in hidden)
+            yield from self._watch_attributes(name, value)
         elif type(value).__module__ == "_thread" and hasattr(value, "locked"):
             self._remember(name, value.locked)
-        elif not isinstance(value, BaseException | asyncio.AbstractEventLoop) and self._is_shared_object(value):
+        elif not isinstance(value, asyncio.AbstractEventLoop) and self._is_shared_object(value):
             yield from self._watch_attributes(name, value)
 
     def _watch_attributes(self, name: str, value: object) -> Iterator[tuple[str, object]]:
@@ -125,6 +136,12 @@ class NamedState:
         now = look()
         self.watched.append((name, look, now))
         return now
+
+
+def _held_by_generator(generator: types.GeneratorType) -> tuple[object, ...]:
+    """Where a generator stands and its variables; nothing once it has ended."""
+    frame = generator.gi_frame
+    return () if frame is None else (frame.f_lasti, *frame.f_locals.values())
 
 
 def _held_in(cell: types.CellType) -> tuple[object, ...]:

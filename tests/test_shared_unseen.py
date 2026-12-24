@@ -342,6 +342,15 @@ NAMED = {
     "a function's own default": Named(
         "def _all(seen=[]):\n    return seen", "_all().append(1)", "_all()", "_all().clear()"
     ),
+    "an error's notes": Named(
+        "class Kept:\n    error = ValueError()\n    error.__notes__ = []",
+        'Kept.error.add_note("a")',
+        "Kept.error.__notes__",
+        "Kept.error.__notes__.clear()",
+    ),
+    "where a file is read": Named(
+        'class Kept:\n    file = io.StringIO("ab")', "Kept.file.read(1)", "Kept.file.tell()", "Kept.file.seek(0)"
+    ),
     "what a decorator keeps": Named(
         "def _kept(run):\n    kept = []\n    return lambda: kept\n\n\n@_kept\ndef _all(): ...",
         "_all().append(1)",

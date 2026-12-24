@@ -195,7 +195,7 @@ An order is only skipped when nothing could tell it from the one that was tried:
 
 - **Two steps that share something are tried in both orders.** That is: the same Redis key, a variable, an object, a lock, the clock, or a key that can expire. tla-py sees which keys a Redis command touches. It can't see what Python code reads, so it assumes that code reads every variable and object there is.
 - **A step your rules can see is tried in every order.** If a rule reads a key, a write to that key is never skipped over.
-- **When tla-py isn't sure, it tries every order.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), and state no variable shows, such as what a `functools` cache holds. The run says why.
+- **When tla-py isn't sure, it tries every order.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), a `functools` cache in the model, and a change to something only a name reaches, such as an attribute of a class or a list in a function's default. The run says why.
 
 A broken rule still comes with the shortest path to it: once tla-py knows a rule breaks, it looks for the shortest way there in every order. To check a model without skipping anything, pass `--every-state`. The answer is the same, and it takes longer.
 

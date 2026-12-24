@@ -1,7 +1,8 @@
 """Generate random async models whose steps share state in every way two steps can, or in none.
 
 Each request does a few things to keys of its own, to keys another request uses, to module state, to an object two
-requests hold, to a stand-in, to the clock, to a lock, to its own tasks, or to the whole database. Some rules read a
+requests hold, to a stand-in, to the clock, to a lock, to its own tasks (which it may cancel while they wait), or to
+the whole database. Some rules read a
 key only while something else holds. The search that skips equivalent orders and the one that takes them all must say
 the same about each model.
 """
@@ -11,6 +12,7 @@ import re
 from collections.abc import Callable
 
 HEADER = """import asyncio
+import contextlib
 import random
 import time
 import uuid
@@ -54,6 +56,11 @@ is_first_under_way = False
 running = 0
 counts: dict[str, int] = {}
 baskets: dict[str, list[int]] = {}
+things: dict[str, object] = {}
+
+
+class Limits:
+    most = 0
 
 
 def _peek(key: str) -> str | None:
@@ -69,6 +76,30 @@ async def _touch(key: str) -> None:
 async def _fail(key: str) -> None:
     if await r.get(key) is None:
         raise LookupError(key)
+
+
+async def _claim(key: str, was_made: bool) -> None:
+    try:
+        await r.set(key, "1")
+    except asyncio.CancelledError:
+        # Cancelled while it waited, the call was made or it wasn't.
+        if (await r.get(key) is not None) is was_made:
+            await r.set("bad", "1")
+        raise
+
+
+async def _end(task: asyncio.Task) -> None:
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+def _counting():
+    def seen(*names, all_names=[].copy()):
+        all_names.extend(names)
+        return all_names
+
+    return seen
 
 
 def _turns():
@@ -138,6 +169,29 @@ SHARED = [
     "if len(ledger) < 3:\n    ledger.append(V)",
     "size = len(ledger)\nawait r.get(K)\nif len(ledger) == size and size < 3:\n    ledger.append(V)",
 ]
+# How to make something a key shows only part of, or shows as another that is equal; to change it; to see it changed.
+THINGS = [
+    ("ValueError('a')", "thing.add_note('b')", "hasattr(thing, '__notes__')"),
+    ("ValueError('a')", "thing.args = ('b',)", "thing.args == ('b',)"),
+    ("(lambda: 0)", "thing.seen = 1", "hasattr(thing, 'seen')"),
+    ("_counting()", "thing('b')", "bool(thing())"),
+    ("[].append", "thing(1)", "bool(thing.__self__)"),
+    ("type('Made', (), {'n': 0})", "thing.n = 1", "thing.n == 1"),
+    ("asyncio.Event()", "thing.set()", "thing.is_set()"),
+    ("Limits", "Limits.most = 1", "Limits.most == 1"),
+]
+CHANGE = """thing = things.setdefault('t', {make})
+await r.get(K)
+{change}
+await r.get(K)"""
+LOOK = """if 't' not in things:
+    return
+thing = things.pop('t')
+await r.get(K)
+has_changed = {has_changed}
+await r.get(K)
+if has_changed is (V == 1):
+    await r.set('bad', '1')"""
 WHOLE = [
     "n = await r.dbsize() % 4",
     "found = await r.keys('*')\nif found[:1] == [K]:\n    flag = True",
@@ -180,6 +234,10 @@ WAITING = [
 TASKS = [
     "await asyncio.gather(_touch(K), _touch(J))",
     "child = asyncio.create_task(_touch(K))\nawait asyncio.sleep(0)\nchild.cancel()",
+    "child = asyncio.create_task(_claim(K, V == 1))\nawait r.get('x')\nawait _end(child)",
+    "_, late = await asyncio.wait(\n    {asyncio.create_task(_claim(K, V == 1)), asyncio.create_task(r.get(J))},\n"
+    "    return_when=asyncio.FIRST_COMPLETED,\n)\nfor child in [*late]:\n    await _end(child)",
+    "try:\n    async with asyncio.timeout(5):\n        await _claim(K, V == 1)\nexcept TimeoutError:\n    n = 3",
     "asyncio.create_task(_touch(K))",
     "await asyncio.gather(r.set(K, 'V'), r.get(J))",
     "turns = _turns()\nawait asyncio.gather(_take_turn(turns, K), _take_turn(turns, J))",
@@ -203,7 +261,7 @@ FAMILIES = [
     (CLOCK, 4),
     (RANDOM, 3),
     (WAITING, 8),
-    (TASKS, 6),
+    (TASKS, 10),
     (ERRORS, 6),
 ]  # fmt: skip
 RULES = [
@@ -237,15 +295,21 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
     rng = random.Random(seed)
     # How likely a key is one other requests use: in some models never, in some always.
     sharing = rng.choice([0.0, 0.2, 0.2, 0.5, 1.0])
-    families = [family for family, _ in FAMILIES]
-    weights = [weight for _, weight in FAMILIES]
+    make, change, has_changed = rng.choice(THINGS)
+    one_thing = [CHANGE.format(make=make, change=change), LOOK.format(has_changed=has_changed)]
+    families = [*(family for family, _ in FAMILIES), one_thing]
+    weights = [*(weight for _, weight in FAMILIES), 8]
     focus = rng.random()
     if focus < 0.3:
         families, weights = [KEYS], [1]
     elif focus < 0.6:
         # Two requests that do the same kind of thing to the same keys.
         families, weights, sharing = [rng.choice(families)], [1], 1.0
-    count = rng.choice([1, 2, 2, 2, 3])
+    # One request and its own tasks: beside a second one, most such models have too many states to compare.
+    is_alone = rng.random() < 0.12
+    if is_alone:
+        families, weights = [TASKS, KEYS], [3, 1]
+    count = 1 if is_alone else rng.choice([1, 2, 2, 2, 3])
     # Requests that do nothing unless the first is under way only ever meet it half done.
     is_gated = count > 1 and rng.random() < 0.3
     lines = [HEADER]
@@ -265,7 +329,7 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         for _ in range(rng.choice([1, 1, 2]) if count < 3 else 1):
             statement = rng.choice(rng.choices(families, weights)[0])
             body += _filled(statement, rng, key).split("\n")
-        lines += ["", "", f"@tla.max_calls({2 if count == 1 or rng.random() < 0.15 else 1})"]
+        lines += ["", "", f"@tla.max_calls({2 if (count == 1 and not is_alone) or rng.random() < 0.15 else 1})"]
         lines += [f"async def act{index}({'user: Literal[1, 2]' if has_user else ''}) -> None:"]
         lines += ["    global n, flag, running, is_first_under_way"]
         if is_gated:
@@ -289,7 +353,7 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         return rng.choice(used or SHARED_KEYS)
 
     rules = [_filled(rng.choice(RULES), rng, any_key) for _ in range(rng.choice([1, 1, 2]))]
-    if any("'bad'" in line for line in lines) and rng.random() < 0.8:
+    if any("'bad'" in line or "_claim(" in line for line in lines[1:]) and rng.random() < 0.8:
         rules = ["_peek('bad') is None"]
     for index, rule in enumerate(rules):
         lines += ["", "", f"def rule{index}() -> bool:", f"    return {rule}"]

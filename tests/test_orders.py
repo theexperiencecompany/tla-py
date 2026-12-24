@@ -634,6 +634,172 @@ def test_the_bug_is_lost_under_the_wrong_claim(trap: Trap, tmp_path: Path, monke
     assert run(tmp_path, trap.source).outcome is Outcome.PASSED
 
 
+# ------------------------------------------------------- what else may differ
+
+OTHER_CLIENT = """
+server = fakeredis.FakeServer()
+r = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+other = fakeredis.FakeAsyncRedis(server=server, db={db}, decode_responses=True)
+tla.environment(r, other)
+
+
+def nothing_bad() -> bool:
+    return _peek("bad") is None
+"""
+SAME_VERDICT = {
+    "two databases of one server": (
+        OTHER_CLIENT.format(db=1)
+        + """
+@tla.max_calls(1)
+async def ana() -> None:
+    await other.set("k", "1")
+    await other.delete("k")
+
+
+@tla.max_calls(1)
+async def bo() -> None:
+    if await other.get("k") is not None and await r.get("k") is None:
+        await r.set("bad", "1")
+""",
+        {},
+    ),
+    "a watched key another client writes": (
+        OTHER_CLIENT.format(db=0)
+        + """
+@tla.max_calls(1)
+async def ana() -> None:
+    try:
+        async with r.pipeline() as pipe:
+            await pipe.watch("k")
+            pipe.multi()
+            pipe.set("j", "1")
+            await pipe.execute()
+    except WatchError:
+        await r.set("bad", "1")
+
+
+@tla.max_calls(1)
+async def bo() -> None:
+    await other.set("k", "1")
+    await other.delete("k")
+""",
+        {},
+    ),
+    "a deadline that moves": (
+        """
+@tla.max_calls(1)
+async def keep() -> None:
+    await r.set("k", "1", ex=5)
+    await r.expire("k", 50)
+    if await r.get("k") is None:
+        await r.set("bad", "1")
+
+
+@tla.max_calls(1)
+async def other() -> None:
+    await r.set("j", "1", ex=9)
+    await r.persist("j")
+
+
+def is_kept() -> bool:
+    return _peek("bad") is None
+""",
+        {"max_clock_steps": 1},
+    ),
+    "two failures": (
+        """
+async def _save(key: str) -> None:
+    try:
+        await r.set(key, "1")
+    except RedisError:
+        await r.set(f"lost {key}", "1")
+
+
+@tla.max_calls(1)
+async def ana() -> None:
+    await _save("a")
+
+
+@tla.max_calls(1)
+async def bo() -> None:
+    await _save("b")
+
+
+def one_is_saved() -> bool:
+    return _peek("lost a") is None or _peek("lost b") is None
+""",
+        {"max_faults": 2},
+    ),
+    "a bound on what is searched": (
+        """
+@tla.max_calls(2)
+async def count() -> None:
+    await r.incr("n")
+
+
+@tla.max_calls(1)
+async def look() -> None:
+    await r.set("a", "1")
+    if await r.get("n") == "1":
+        await r.set("bad", "1")
+
+
+@tla.constraint
+def is_small() -> bool:
+    return int(_peek("n") or 0) < 2
+
+
+def nothing_bad() -> bool:
+    return _peek("bad") is None
+""",
+        {},
+    ),
+    "a crash only one order has": (
+        """
+@tla.max_calls(1)
+async def ana() -> None:
+    await r.set("a", "1")
+    await r.delete("a")
+
+
+@tla.max_calls(1)
+async def bo() -> None:
+    if value := await r.get("a"):
+        raise KeyError(value)
+""",
+        {"crashes": True},
+    ),
+    "a loop that writes and undoes it": (
+        """
+@tla.max_calls(1)
+async def spin() -> None:
+    while True:
+        await r.set("x", "1")
+        await r.delete("x")
+
+
+@tla.max_calls(1)
+async def look() -> None:
+    if await r.get("x") is not None:
+        await r.set("bad", "1")
+
+
+def nothing_bad() -> bool:
+    return _peek("bad") is None
+""",
+        {},
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "settings"), SAME_VERDICT.values(), ids=SAME_VERDICT.keys())
+def test_the_shortest_trace_to_a_bug_is_the_same(source: str, settings: dict[str, object], tmp_path: Path):
+    every = run(tmp_path, source, skip_orders=False, **settings)
+    fewer = run(tmp_path, source, **settings)
+    assert every.outcome is fewer.outcome
+    assert labels(every) == labels(fewer) != []
+
+
 # ----------------------------------------------------- when tla-py isn't sure
 
 ANA_THEN_BO = """

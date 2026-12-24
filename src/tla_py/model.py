@@ -19,7 +19,7 @@ from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
 from tla_py.display import show_soon
 from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
-from tla_py.fingerprint import UnsupportedValueError, top_level_key
+from tla_py.fingerprint import NOTHING, UnsupportedValueError, stored, top_level_key
 from tla_py.guard import CALL_ERRORS
 from tla_py.hints import type_hints
 from tla_py.outside import Outside
@@ -194,7 +194,8 @@ def load_model(path: Path, recorded: "Recorded | None" = None) -> Model:
     methods = {
         name: value
         for name in _assigned_names(statements)
-        if isinstance(value := getattr(module, name, None), types.MethodType) or hasattr(value, METHOD_ATTRIBUTE)
+        if isinstance(value := getattr(module, name, None), types.MethodType)
+        or stored(value, METHOD_ATTRIBUTE) is not NOTHING
     }
     for name, value in methods.items():
         declarations = _with_method_mark(declarations, name, value)

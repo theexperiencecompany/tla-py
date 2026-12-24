@@ -83,28 +83,43 @@ def is_instance(value: object) -> bool:
     """True for a class instance whose attributes are its state (not a function, class or module)."""
     if isinstance(value, NOT_INSTANCES):
         return False
-    if hasattr(value, "__dict__") or dataclasses.is_dataclass(value):
+    if stored(value, "__dict__") is not NOTHING or dataclasses.is_dataclass(value):
         return True
     # A class statement's class with __slots__ and no __dict__.
     return bool(type(value).__flags__ & HEAP_TYPE) and any(_slots(base) for base in type(value).__mro__)
 
 
+NOTHING = object()
+
+
+def stored(value: object, name: str) -> object:
+    """An attribute an object holds, or NOTHING, past the class's own __getattr__."""
+    try:
+        return object.__getattribute__(value, name)
+    except Exception:
+        return NOTHING
+
+
+def slots_filled(value: object) -> dict[str, object]:
+    """The slots that hold a value, in the order the classes name them."""
+    found = {name: stored(value, name) for name in instance_slots(value)}
+    return {name: item for name, item in found.items() if item is not NOTHING}
+
+
 def instance_fields(value: object) -> dict[str, object]:
     """An object's attributes; a Pydantic model's private and extra attributes too, when it has any."""
-    if hasattr(value, "__dict__"):
-        fields = dict(vars(value))
+    attributes = stored(value, "__dict__")
+    if attributes is not NOTHING:
         # A class with __slots__ under one without them keeps some attributes in each; Pydantic's own come below.
-        fields |= {
-            name: getattr(value, name) for name in instance_slots(value) if name[:2] != "__" and hasattr(value, name)
-        }
+        in_slots = {name: item for name, item in slots_filled(value).items() if name[:2] != "__"}
+        fields = {**attributes, **in_slots}  # type: ignore[dict-item]
     elif dataclasses.is_dataclass(value):
         fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
     else:
-        # __slots__ alone: the slots that hold a value, in the order the classes name them.
-        fields = {name: getattr(value, name) for name in instance_slots(value) if hasattr(value, name)}
+        fields = slots_filled(value)
     for name in PYDANTIC_EXTRAS:
-        extra = getattr(value, name, None)
-        if extra:
+        extra = stored(value, name)
+        if extra is not NOTHING and extra:
             fields[name] = extra
     return fields
 
@@ -135,7 +150,8 @@ def _added_attributes(value: object) -> dict[str, object]:
     """What an object of a class derived from a built-in value or container holds beside that value."""
     if type(value) in BUILT_IN or isinstance(value, enum.Enum) or not isinstance(value, tuple(BUILT_IN)):
         return {}
-    return instance_fields(value) if hasattr(value, "__dict__") or any(map(_slots, type(value).__mro__)) else {}
+    has_any = stored(value, "__dict__") is not NOTHING or any(map(_slots, type(value).__mro__))
+    return instance_fields(value) if has_any else {}
 
 
 def _slots(cls: type) -> tuple[str, ...]:

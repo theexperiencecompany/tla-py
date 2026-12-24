@@ -8,7 +8,17 @@ import types
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 
-from tla_py.fingerprint import BUILT_IN, NOT_INSTANCES, PLAIN_TYPES, VALUE_TYPES, instance_slots, stream_state
+from tla_py.fingerprint import (
+    BUILT_IN,
+    NOT_INSTANCES,
+    NOTHING,
+    PLAIN_TYPES,
+    VALUE_TYPES,
+    instance_slots,
+    slots_filled,
+    stored,
+    stream_state,
+)
 
 # Not state themselves, but what they hold may be.
 HOLDERS = (types.MethodType, functools.partial)
@@ -97,14 +107,14 @@ def _contents(value: object) -> tuple[list[object], list[Callable[[], None]]]:
     elif isinstance(value, io.BytesIO | io.StringIO) and (state := stream_state(value)) is not None:
         refills.append(lambda: _refill_stream(value, state))
     # The attributes themselves, past any __setattr__ of the class: a frozen or validating one must go back too.
-    attributes = getattr(value, "__dict__", None)
+    attributes = stored(value, "__dict__")
     if isinstance(attributes, dict):
         held = dict(attributes)
         children += held.values()
         refills.append(lambda: _refill(dict, attributes, held))
     slots = instance_slots(value)
     if slots:
-        filled = {name: getattr(value, name) for name in slots if hasattr(value, name)}
+        filled = slots_filled(value)
         children += filled.values()
         refills.append(lambda: _refill_slots(value, slots, filled))
     return children, refills
@@ -121,10 +131,10 @@ def _changeable(value: object) -> list[object]:
         found.append(bytes(value))
     elif isinstance(value, io.BytesIO | io.StringIO):
         found.append(stream_state(value))
-    attributes = getattr(value, "__dict__", None)
+    attributes = stored(value, "__dict__")
     if isinstance(attributes, dict):
         found += [item for pair in attributes.items() for item in pair]
-    return found + [getattr(value, name, _changeable) for name in instance_slots(value)]
+    return found + [stored(value, name) for name in instance_slots(value)]
 
 
 def _refill(base: type[set] | type[deque] | type[dict], value: object, held: object) -> None:
@@ -153,5 +163,5 @@ def _refill_slots(value: object, slots: list[str], filled: dict[str, object]) ->
     for name in slots:
         if name in filled:
             object.__setattr__(value, name, filled[name])
-        elif hasattr(value, name):
+        elif stored(value, name) is not NOTHING:
             object.__delattr__(value, name)

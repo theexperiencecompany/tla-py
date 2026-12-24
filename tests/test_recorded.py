@@ -565,6 +565,18 @@ def test_calls_with_a_long_chain_of_objects_are_compared(project):
     assert "IndexError: list index out of range at chain.py:9" in out
 
 
+def test_an_object_that_answers_no_question_about_itself_is_left_alone(project):
+    """Pydantic keeps one in every model class until the model is built."""
+    code = (
+        "class Unbuilt:\n    __slots__ = ('why',)\n\n    def __init__(self, why):\n        self.why = why\n\n"
+        "    def __getattr__(self, name):\n        raise RuntimeError(self.why)\n\n"
+        "schema = Unbuilt('build me first')\n\ndef first(rows):\n    return rows[0]\n"
+    )
+    tests = "from lazy import first\ndef test_it():\n    assert first(['a']) == 'a'\n"
+    _, out = project({"lazy.py": code, "test_lazy.py": tests}, "lazy.py", "--tests", "test_lazy.py")
+    assert "after first([])" in out
+
+
 def test_nothing_is_taken_from_a_test_that_fails(project):
     code = "def last(row):\n    return row[-1]\n\ndef first(row):\n    return row[0]\n"
     tests = (

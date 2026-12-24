@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 9)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 Color objects compare equal while ignoring alpha, breaking hashing.
+# tinycss2 Color objects compare equal while ignoring alpha, breaking hashing
 
 `parse_color("rgb(255 0 0 / 1)") == parse_color("rgb(255 0 0 / 0.5)")` returns True even though their alpha values differ and their hashes differ, so a set holds two equal objects. Two visibly different colors should not compare equal.
 

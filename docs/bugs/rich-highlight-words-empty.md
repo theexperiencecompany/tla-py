@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py crashed translating rich.text.Text: AttributeError: 'functools._lru_cache_wrapper' object has no attribute '__code__'"
 found_by: documented return contract
 ---
-# Rich Text.highlight_words([]) reports 6 matches and adds 6 empty spans on a 5-character string.
+# Rich `Text.highlight_words([])` reports 6 matches and adds 6 empty spans on a 5-character string
 
 `Text("hello").highlight_words([], style="red")` returns `6` and adds six zero-length spans (one at every offset from 0 through 5) instead of doing nothing. Passing `[""]` does the same, because joining the escaped words produces an empty regular expression.
 

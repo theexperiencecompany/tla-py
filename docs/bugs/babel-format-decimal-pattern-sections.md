@@ -12,7 +12,7 @@ found_by: output contract
 withdrawn: "The specification defines two pattern sections, positive and negative. The third, zero section was our assumption, not a promise Babel makes."
 issue: python-babel/babel#1619
 ---
-# babel.numbers.format_decimal(-1, format='#,##0;(#,##0);0') returns '(1);0', not '(1)'.
+# `babel.numbers.format_decimal(-1, format='#,##0;(#,##0);0')` returns `'(1);0'`, not `'(1)'`
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: _BaseAddress.__eq__ changes state, which tla-py doesn't translate (line 11)"
 found_by: crash
 ---
-# fastjsonschema.compile({"type": "string", "pattern": "^[a-z$]+$"}) raises PatternError, not a validator
+# `fastjsonschema.compile({"type": "string", "pattern": "^[a-z$]+$"})` raises `PatternError`, not a validator
 
 `fastjsonschema.compile` rewrites every unescaped `$` in a `pattern` to `\Z`, including a `$` inside a character class such as `[$]`. The rewritten pattern `^[a-z\Z]+\Z` is not a valid regex, so `re.compile` raises `PatternError: bad escape \Z at position 5`.
 

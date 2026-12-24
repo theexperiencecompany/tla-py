@@ -12,7 +12,7 @@ engine: python
 blocked: "tla-py can't translate the call to is_valid_cidr (line 10)"
 issue: psf/requests#7665
 ---
-# requests.utils.is_valid_cidr rejects the valid /0 network mask.
+# `requests.utils.is_valid_cidr` rejects the valid `/0` network mask
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

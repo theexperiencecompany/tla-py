@@ -12,7 +12,7 @@ found_by: round trip
 issue: none
 issue_reason: skipped
 ---
-# mimetypes.add_type accepts uppercase types and extensions that guess_type and guess_extension can never find.
+# `mimetypes.add_type` accepts uppercase types and extensions that `guess_type` and `guess_extension` can never find
 
 `MimeTypes().add_type("Application/X-Custom", ".xyz")` registers a type that `guess_type("file.xyz")` reports as `"Application/X-Custom"`, while `guess_extension("application/x-custom")` returns `None`. Likewise `add_type("application/x-custom", ".XYZ")` makes `guess_type("file.xyz")` return `None`. Both lookups lowercase their input, but `add_type` stores what it was given.
 

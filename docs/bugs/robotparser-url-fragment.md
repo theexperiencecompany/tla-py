@@ -11,7 +11,7 @@ engine: python
 blocked: "tla-py can't translate the method .RobotFileParser (line 10)"
 issue: python/cpython#164088
 ---
-# urllib.robotparser matches robots rules against URL fragments.
+# `urllib.robotparser` matches robots rules against URL fragments
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

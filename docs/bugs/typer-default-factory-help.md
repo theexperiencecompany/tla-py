@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate a value of type DefaultPlaceholder to TLA+"
 found_by: help output contract
 ---
-# typer.Option(default_factory=list, show_default=True) prints [default: <class 'list'>] in --help.
+# `typer.Option(default_factory=list, show_default=True)` prints `[default: <class 'list'>]` in `--help`
 
 Typer renders the help default for `typer.Option(default_factory=list, show_default=True)` as the class repr `<class 'list'>` instead of its `(dynamic)` placeholder. A lambda factory in the same option prints `(dynamic)`, because Typer only checks for functions rather than for callables.
 

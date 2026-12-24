@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the method .best_prefix (line 10)"
 found_by: idempotent
 issue: timlnx/bitmath#165
 ---
-# bitmath.Mib(1).best_prefix() returns 1024.0 Kib, not 1.0 Mib.
+# `bitmath.Mib(1).best_prefix()` returns `1024.0 Kib`, not `1.0 Mib`
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

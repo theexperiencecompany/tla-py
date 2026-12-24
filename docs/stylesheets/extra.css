@@ -52,6 +52,12 @@
   --tp-faint: var(--md-default-fg-color--lighter);
   --tp-radius: 0.5rem;
   --tp-serif: "Newsreader", "Iowan Old Style", Georgia, serif;
+  /* Diagrams: the same surface, hairlines and text as cards and code. */
+  --md-mermaid-node-bg-color: var(--md-code-bg-color);
+  --md-mermaid-node-fg-color: var(--tp-faint);
+  --md-mermaid-edge-color: var(--tp-muted);
+  --md-mermaid-label-bg-color: var(--md-default-bg-color);
+  --md-mermaid-label-fg-color: var(--md-default-fg-color);
 }
 
 /* The palette's per-primary link colour outranks a scheme root, so links are reset at the same weight. */
@@ -70,6 +76,8 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 .md-nav__link:hover, .md-nav__link:focus { color: var(--md-default-fg-color); }
 .md-nav--primary .md-nav__item .md-nav__link--active { color: var(--md-default-fg-color); background: var(--tp-hover); font-weight: 500; }
 .md-nav__title { color: var(--tp-faint); font-weight: 500; }
+/* The phone's floating contents button: a hairline instead of the theme's drop shadow. */
+.md-sidebar-button { background: var(--md-default-bg-color); box-shadow: 0 0 0 1px var(--tp-border); }
 .md-footer { border-top: 1px solid var(--tp-border); }
 .md-footer-meta { background: var(--md-default-bg-color); border-top: 1px solid var(--tp-border); }
 .md-footer__link { opacity: 0.75; transition: opacity 120ms ease; }
@@ -109,9 +117,11 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 /* Code: a faint surface with a hairline, no shadow; quiet copy buttons. */
 .md-typeset code { font-size: 0.84em; border-radius: 0.3rem; padding: 0.12em 0.38em; }
 .md-typeset :not(pre) > code { box-shadow: inset 0 0 0 1px var(--tp-border); background: var(--md-code-bg-color); }
+/* Code in a heading reads as part of it: monospace, sized to the serif, no box. */
+.md-typeset :is(h1, h2, h3) code { font-size: 0.8em; padding: 0; background: none; box-shadow: none; overflow-wrap: anywhere; }
 .md-typeset pre > code { border-radius: var(--tp-radius); padding: 0.9em 1.1em; font-size: 0.8em; line-height: 1.65; }
 .md-typeset .highlight, .md-typeset pre { border-radius: var(--tp-radius); }
-.md-typeset .highlight pre { box-shadow: inset 0 0 0 1px var(--tp-border); }
+.md-typeset pre > code { box-shadow: inset 0 0 0 1px var(--tp-border); }
 .md-typeset .highlight span.filename {
   background: none;
   border: 1px solid var(--tp-border);
@@ -121,7 +131,7 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
   font-size: 0.72em;
   color: var(--tp-muted);
 }
-.md-typeset .highlight span.filename + pre { box-shadow: inset 0 0 0 1px var(--tp-border); border-top-left-radius: 0; border-top-right-radius: 0; }
+.md-typeset .highlight span.filename + pre { border-top-left-radius: 0; border-top-right-radius: 0; }
 .md-typeset .highlight span.filename + pre > code { border-top-left-radius: 0; border-top-right-radius: 0; }
 .md-code__nav { opacity: 0; transition: opacity 120ms ease; }
 .md-typeset pre:hover .md-code__nav, .md-typeset pre:focus-within .md-code__nav { opacity: 1; }
@@ -141,6 +151,13 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 .md-typeset .md-button:hover, .md-typeset .md-button:focus { background: var(--tp-hover); border-color: var(--tp-border); color: var(--md-default-fg-color); }
 .md-typeset .md-button:active { transform: scale(0.96); }
 
+/* The theme bleeds top-level code to the screen edge on phones; keep it in line with tables and cards. */
+@media screen and (max-width: 44.984375em) {
+  .md-content__inner > .highlight, .md-content__inner > pre { margin: 1em 0; }
+  .md-content__inner > .highlight > pre > code, .md-content__inner > pre > code { border-radius: var(--tp-radius); }
+  .md-content__inner > .highlight > .filename + pre > code { border-top-left-radius: 0; border-top-right-radius: 0; }
+}
+
 /* Plain tables: hairline rows, muted header, no fills. */
 .md-typeset .md-typeset__table { display: block; }
 .md-typeset table:not([class]) {
@@ -151,14 +168,21 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
   border-radius: var(--tp-radius);
   box-shadow: none;
 }
-.md-typeset table:not([class]) th { background: none; color: var(--tp-muted); font-weight: 500; border-bottom: 1px solid var(--tp-border); }
-.md-typeset table:not([class]) td { border-top: 1px solid var(--tp-border); }
+.md-typeset table:not([class]) th, .md-typeset table.tp-table th {
+  background: none;
+  color: var(--tp-muted);
+  font-weight: 500;
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--tp-border);
+}
+.md-typeset table:not([class]) td { padding: 0.55rem 0.8rem; border-top: 1px solid var(--tp-border); }
 .md-typeset table:not([class]) tbody tr:first-child td { border-top: none; }
-.md-typeset table:not([class]) th, .md-typeset table:not([class]) td { padding: 0.6em 1em; }
 .md-typeset table:not([class]) tbody tr:hover { background: var(--tp-hover); box-shadow: none; }
-.md-typeset table:not([class]) a { text-decoration: none; }
+/* Names in the first column never break mid-word; on a wide screen they stay on one line. */
+.md-typeset table:not([class]) td:first-child code { word-break: normal; }
+@media (min-width: 40rem) { .md-typeset table:not([class]) td:first-child code { white-space: nowrap; } }
 
-/* Admonitions: a hairline box, no colored stripe or shadow. */
+/* Admonitions: a hairline box, no fill, stripe or shadow. The doubled class outranks the theme's per-type colours. */
 .md-typeset .admonition, .md-typeset details {
   border: 1px solid var(--tp-border);
   border-radius: var(--tp-radius);
@@ -166,8 +190,11 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
   background: none;
   font-size: 0.74rem;
 }
-.md-typeset .admonition-title, .md-typeset summary { background: none; font-weight: 500; }
-.md-typeset .admonition.note, .md-typeset details.note { background: none; }
+.md-typeset .admonition.admonition, .md-typeset details[class] { border-color: var(--tp-border); background: none; }
+.md-typeset .admonition-title, .md-typeset summary { font-weight: 500; }
+.md-typeset .admonition > .admonition-title.admonition-title, .md-typeset details > summary { background: none; }
+.md-typeset .admonition > .admonition-title.admonition-title::before { background-color: var(--tp-muted); }
+.md-typeset .admonition.failure > .admonition-title.admonition-title::before { background-color: var(--tp-red); }
 
 /* Diff blocks on bug pages: added lines green, removed lines red, both faint. */
 .highlight .gi { color: var(--tp-green); background: color-mix(in oklch, var(--tp-green) 10%, transparent); display: inline-block; width: 100%; }
@@ -182,6 +209,10 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 .gh-open, .gh-closed, .gh-muted, .tp-muted { color: var(--tp-muted); }
 .gh-merged { color: var(--md-accent-fg-color); }
 
+/* Task lists: the parity page's ticks use the site's green. */
+.md-typeset [type="checkbox"] + .task-list-indicator::before { background-color: var(--tp-faint); }
+.md-typeset [type="checkbox"]:checked + .task-list-indicator::before { background-color: var(--tp-green); }
+
 /* Bug pages: the status block reads as two lines of body text. */
 .md-typeset .bug-status-block { margin: -0.2em 0 1.4em; font-size: inherit; color: var(--tp-muted); }
 .md-typeset .bug-status-block p { margin: 0.1em 0; }
@@ -195,7 +226,7 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 .md-typeset details.pr-diff > summary::after { background-color: var(--tp-faint); }
 .md-typeset details.pr-diff[open] > summary { border-bottom: 1px solid var(--tp-border); }
 .md-typeset details.pr-diff .highlight { margin: 0; }
-.md-typeset details.pr-diff .highlight pre { box-shadow: none; }
+.md-typeset details.pr-diff pre > code { box-shadow: none; }
 .md-typeset details.pr-diff > p { padding: 0 0.9em; }
 
 /* Homepage. */
@@ -217,7 +248,8 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
   transition: background-color 120ms ease;
 }
 .md-typeset .tp-card + .tp-card { border-top: 1px solid var(--tp-border); }
-.md-typeset .tp-card:hover { background: var(--tp-hover); color: inherit; }
+.md-typeset .tp-card:hover, .md-typeset .tp-card:focus { background: var(--tp-hover); color: inherit; }
+.md-typeset .tp-card:focus-visible { outline: 2px solid var(--md-accent-fg-color); outline-offset: -2px; }
 .md-typeset .tp-card-head { display: flex; align-items: center; gap: 0.5rem; font-weight: 500; font-size: 0.95em; }
 .md-typeset .tp-card-head .tp-fix { margin-left: auto; font-size: 0.85em; }
 .md-typeset .tp-card-title { font-size: 0.95em; line-height: 1.45; }
@@ -342,12 +374,6 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 .md-typeset table.tp-table col.tp-col-fix { width: 4.4rem; }
 .md-typeset table.tp-table col.tp-col-status { width: 10.5rem; }
 .md-typeset table.tp-table th {
-  background: none;
-  color: var(--tp-faint);
-  font-weight: 400;
-  font-size: 0.92em;
-  padding: 0.55rem 0.8rem;
-  border-bottom: 1px solid var(--tp-border);
   white-space: nowrap;
   text-align: left;
 }
@@ -380,10 +406,15 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 .md-typeset .tp-chevron { width: 0.7rem; height: 0.7rem; vertical-align: -0.08rem; margin-right: 0.35rem; color: var(--tp-faint); transition: transform 150ms ease; }
 .md-typeset .tp-head[aria-expanded="true"] .tp-chevron { transform: rotate(90deg); }
 .md-typeset .tp-head:focus-visible { outline: 2px solid var(--md-accent-fg-color); outline-offset: -2px; }
+/* On a phone the titles wrap, so a whole title can be read without a tooltip. */
+@media (max-width: 40rem) {
+  .md-typeset table.tp-table { min-width: 42rem; }
+  .md-typeset table.tp-table .tp-title { white-space: normal; overflow-wrap: anywhere; padding-block: 0.4rem; }
+}
 .md-typeset .tp-empty { padding: 1.2rem; margin: 0; text-align: center; color: var(--tp-muted); }
 
 /* Layout: a little wider grid so the bugs table has room beside the sidebar. */
 .md-grid { max-width: 68rem; }
 .md-content:has(.tp-bugs) { max-width: none; }
-.md-content:has(.tp-bugs) .md-typeset > p { max-width: 42rem; }
+.md-content:has(.tp-bugs) .md-typeset > p, .md-content:has(.tp-bugs) .md-typeset > ul { max-width: 42rem; }
 .md-typeset p.tp-muted { font-size: 0.74em; line-height: 1.5; color: var(--tp-faint); }

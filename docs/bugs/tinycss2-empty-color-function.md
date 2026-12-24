@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 9)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2.parse_color crashes on an empty color() function.
+# `tinycss2.parse_color` crashes on an empty `color()` function
 
 `parse_color("color()")` raises `ValueError: not enough values to unpack (expected at least 1, got 0)`. `parse_color`'s docstring says it returns None for invalid color values and raises no exception.
 

@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: PrettyTable.__getitem__ changes state, which tla-py doesn't translate (line 17)"
 found_by: output contract
 ---
-# PrettyTable(["a", "b"]).get_string() prints the bottom border twice when the table has no rows.
+# `PrettyTable(["a", "b"]).get_string()` prints the bottom border twice when the table has no rows
 
 `PrettyTable(["a", "b"]).get_string()` returns a string ending with two identical `+---+---+` border lines, with no data row between them. A header-only table should end at the header separator; instead the frame bottom is appended a second time.
 

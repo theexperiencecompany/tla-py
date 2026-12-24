@@ -12,7 +12,7 @@ found_by: equality/hash contract
 issue: none
 issue_reason: skipped
 ---
-# Equal httpx.QueryParams objects have different hashes depending on parameter order.
+# Equal `httpx.QueryParams` objects have different hashes depending on parameter order
 
 `QueryParams("a=1&b=2") == QueryParams("b=2&a=1")` returns `True` because equality sorts the parameter pairs, but their `hash()` values differ because hashing uses the order-sensitive query string. A set or dict keyed by `QueryParams` therefore keeps both equal objects.
 

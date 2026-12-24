@@ -12,7 +12,7 @@ found_by: idempotent
 issue: none
 issue_reason: skipped
 ---
-# tinycss2's bad-string placeholder gains a newline on every serialize/parse pass.
+# tinycss2's bad-string placeholder gains a newline on every serialize/parse pass
 
 `serialize(parse_component_value_list('"\n'))` returns `'"[bad string]\n\n'`; serializing the parsed result again returns `'"[bad string]\n\n\n'`. The placeholder already ends in a newline, and the following whitespace token emits its newline again.
 

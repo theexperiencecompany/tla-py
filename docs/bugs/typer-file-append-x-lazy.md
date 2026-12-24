@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate With statements yet (line 13)"
 found_by: documented lazy contract
 ---
-# Typer FileTextWrite with mode="a" creates its output file before the command runs.
+# Typer `FileTextWrite` with `mode="a"` creates its output file before the command runs
 
 A Typer command option `Out: typer.FileTextWrite = typer.Option(..., mode="a")` creates the missing output file during parsing even when the command never writes to it. Typer's lazy-file logic only recognizes `w` as a write mode, so append and exclusive-create modes stay eager like Click's File.
 

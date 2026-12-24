@@ -12,7 +12,7 @@ found_by: documented fallback behavior
 issue: none
 issue_reason: skipped
 ---
-# werkzeug LanguageAccept.best_match returns 'eng' instead of the supported 'en-US'.
+# werkzeug `LanguageAccept.best_match` returns `'eng'` instead of the supported `'en-US'`
 
 `LanguageAccept([("en", 1)]).best_match(["eng", "en-US"])` returns `"eng"`, an unsupported value, even though `"en-US"` is in the offered list and matches the accepted primary language `en`. The docstring says the fallback matches primary tags and returns the corresponding original value.
 

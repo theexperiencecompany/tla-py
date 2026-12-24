@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the call to BoxList.from_csv (line 13)"
 found_by: empty input boundary
 ---
-# BoxList.from_csv(csv_string="") raises TypeError instead of returning an empty BoxList.
+# `BoxList.from_csv(csv_string="")` raises `TypeError` instead of returning an empty `BoxList`
 
 `BoxList.from_csv(csv_string="")` raises `TypeError: argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'`. Passing a single space or newline returns `BoxList([])`, because `_from_csv` uses a truthiness test and treats the empty string as if no string were supplied.
 

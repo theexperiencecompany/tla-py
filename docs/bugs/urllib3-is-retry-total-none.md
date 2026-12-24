@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate constructing __tlapy_urllib3_util_retry_Retry, whose __init__ is library code"
 found_by: output contract
 ---
-# Retry(total=None).is_retry("GET", 429, has_retry_after=True) returns False, not True
+# `Retry(total=None).is_retry("GET", 429, has_retry_after=True)` returns `False`, not `True`
 
 `Retry` documents `total=None` as removing the total-retry constraint and falling back on the other counters. `is_retry` tests `self.total` for truthiness, so `None` disables the `Retry-After` status-code retry path even though the status is in `RETRY_AFTER_STATUS_CODES` and `respect_retry_after_header` is enabled.
 

@@ -12,7 +12,7 @@ found_by: documented Basic encoding
 issue: none
 issue_reason: skipped
 ---
-# werkzeug Authorization for Basic auth encodes the literal password 'None' when no password is given.
+# werkzeug `Authorization` for Basic auth encodes the literal password `'None'` when no password is given
 
 `Authorization("basic", {"username": "user"}).to_header()` returns `"Basic dXNlcjpOb25l"`, which decodes to `user:None`, instead of `"Basic dXNlcjo="` (which decodes to `user:`). An omitted password should be empty, not the four characters `None`.
 

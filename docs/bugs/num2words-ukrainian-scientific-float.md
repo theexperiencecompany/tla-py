@@ -11,7 +11,7 @@ blocked: "tla-py can't translate keyword arguments to num2words (line 11)"
 found_by: crash
 issue: savoirfairelinux/num2words#732
 ---
-# num2words raises ValueError for small or large Ukrainian floats.
+# num2words raises `ValueError` for small or large Ukrainian floats
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

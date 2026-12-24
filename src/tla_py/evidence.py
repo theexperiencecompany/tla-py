@@ -10,6 +10,7 @@ import functools
 import sys
 import types
 import typing
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import get_args, get_origin
 
@@ -51,7 +52,13 @@ MAX_SIZE = 5_000
 class Guess(str):
     """A note saying what tla-py took an input to be, so that whatever used it is known to rest on a guess."""
 
-    __slots__ = ()
+    kinds: frozenset[type]
+
+    @classmethod
+    def about(cls, what: str, taken: "OneOf") -> "Guess":
+        note = cls(f"{what} {taken!r}, going by {taken.source}")
+        note.kinds = frozenset(_kinds(taken))
+        return note
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,25 @@ class OneOf:
 
     def __repr__(self) -> str:
         return " or ".join(_in_words(hint) for hint in self.hints)
+
+
+def _kinds(hint: object) -> Iterator[type]:
+    """The classes a type's values are of, and those of what is in them."""
+    if isinstance(hint, OneOf):
+        for part in hint.hints:
+            yield from _kinds(part)
+    elif typing.is_typeddict(hint):
+        yield dict
+        for part in hint.__annotations__.values():
+            yield from _kinds(part)
+    elif get_origin(hint) is typing.Literal:
+        yield from map(type, get_args(hint))
+    else:
+        if get_origin(hint) not in (typing.Annotated, typing.Required, *_UNIONS):
+            found = get_origin(hint) or hint
+            yield from (found,) if isinstance(found, type) else ()
+        for part in get_args(hint):
+            yield from _kinds(part)
 
 
 def _in_words(hint: object) -> str:

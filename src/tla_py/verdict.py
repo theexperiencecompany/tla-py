@@ -60,6 +60,8 @@ class Result:
     silent_actions: tuple[str, ...] = ()
     # The trace as a schedule `tla-py --replay` runs again; set by the direct engine for async and real code.
     replay: str = ""
+    # The error an EXCEPTION outcome of the direct engine is about.
+    error: BaseException | None = field(default=None, repr=False, compare=False)
     # Set for a liveness counterexample: where the behaviour loops or stutters after the trace.
     lasso: Lasso | None = None
     # The property a TEMPORAL or STEP_RULE outcome is about.

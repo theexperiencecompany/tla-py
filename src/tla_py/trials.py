@@ -173,7 +173,7 @@ def _learn(evidence: Evidence, action: "Action", ending: Ending) -> bool:
             use.required.add(key)
         if lacking:
             return bool(fresh)
-    return _reject(held, _values_at_fault(error))
+    return _reject(held, values_at_fault(error))
 
 
 def _reject(held: list[tuple[object, Use]], at_fault: list[object]) -> bool:
@@ -204,7 +204,7 @@ def _parts(value: object, use: Use) -> Iterator[tuple[object, Use]]:
                 yield from _parts(item, use.attributes[name])
 
 
-def _values_at_fault(error: BaseException | None) -> list[object]:
+def values_at_fault(error: BaseException | None) -> list[object]:
     """The values the expression that raised works on, in the innermost call where one can be read."""
     traces = []
     trace = error.__traceback__ if error is not None else None
@@ -247,6 +247,11 @@ def _read(node: ast.expr, names: dict[str, object]) -> list[object]:
         return [names[node.id]] if node.id in names else []
     if isinstance(node, ast.Starred):
         return _read(node.value, names)
+    if isinstance(node, ast.BinOp):
+        # What it was computed from answers for it.
+        return [*_read(node.left, names), *_read(node.right, names)]
+    if isinstance(node, ast.UnaryOp):
+        return _read(node.operand, names)
     if not isinstance(node, ast.Attribute | ast.Subscript):
         return []
     holders = _read(node.value, names)

@@ -349,7 +349,7 @@ class _Lister:
         values: list[object] = []
         # A dict's own parts are named with it; a class made with a guess is worth naming.
         if expanding and not _is_typeddict(expanding[-1]):
-            self.notes.append(Guess(f"{_name(expanding[-1])} is made with {hint!r}, going by {hint.source}"))
+            self.notes.append(Guess.about(f"{_name(expanding[-1])} is made with", hint))
         reasons: list[str] = []
         for possible in hint.hints:
             try:

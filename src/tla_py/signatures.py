@@ -50,7 +50,7 @@ def _domains(
                 raise UnlistableTypeError(f"its parameter {name} is a {hint}, which the running module doesn't define")
             values = list_values(hint, notes)
             if isinstance(hint, OneOf):
-                notes.append(Guess(f"{name} takes {hint!r}, going by {hint.source}"))
+                notes.append(Guess.about(f"{name} takes", hint))
         except UnlistableTypeError as error:
             if not (has_default or is_variadic):
                 raise

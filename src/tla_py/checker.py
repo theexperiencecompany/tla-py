@@ -137,9 +137,10 @@ def check(
                     action.call(arguments)
                 except CALL_ERRORS as error:
                     if is_strict_throws or not is_user_throw(error, model):
-                        return finish(
-                            Outcome.EXCEPTION, describe_error(error, model), [*trace_from(node), Step(label, {})]
-                        )
+                        trace = [*trace_from(node), Step(label, {})]
+                        result = finish(Outcome.EXCEPTION, describe_error(error, model), trace)
+                        result.error = error
+                        return result
                     continue
                 after = model.snapshot()
                 try:

@@ -9,10 +9,14 @@ from dataclasses import dataclass, replace
 
 from tla_py.evidence import Guess
 from tla_py.model import Action, Model, ModelError
+from tla_py.raising import is_raised_by_statement
+from tla_py.trials import values_at_fault
 from tla_py.verdict import Outcome, Result
 
 # How many different calls are reported; each one found is set aside and the search goes on without it.
 MAX_DOUBTS = 5
+# How many calls are looked into, wrong guesses included.
+MAX_RUNS = 25
 FINDINGS = frozenset({Outcome.INVARIANT, Outcome.STEP_RULE, Outcome.EXCEPTION, Outcome.TEMPORAL})
 
 
@@ -38,17 +42,41 @@ def without_guesses(model: Model) -> Model | None:
 
 
 def doubts_of(model: Model, run: Callable[[Model], Result]) -> list[Doubt]:
-    """What the whole model leads to, its guesses included, one finding for each call."""
+    """What the whole model leads to, its guesses included, one finding for each call.
+
+    An error about the guessed input itself says the guess was wrong, and nothing of the code: that call is dropped.
+    """
     found: list[Doubt] = []
-    while model.actions and len(found) < MAX_DOUBTS:
+    for _ in range(MAX_RUNS):
+        if not model.actions or len(found) == MAX_DOUBTS:
+            break
         result = run(model)
         blamed = _last_doubtful(model, result) if result.outcome in FINDINGS else None
         if blamed is None:
             break
         notes = (*model.notes.get(model.checked_class, ()), *model.notes.get(blamed.name, ()))
-        found.append(Doubt(result, blamed, tuple(dict.fromkeys(note for note in notes if isinstance(note, Guess)))))
+        guesses = tuple(dict.fromkeys(note for note in notes if isinstance(note, Guess)))
+        if result.error is None or not _is_wrong_guess(result.error, guesses):
+            found.append(Doubt(result, blamed, guesses))
         model = replace(model, actions=tuple(action for action in model.actions if action is not blamed))
     return found
+
+
+def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:
+    """Whether an error is about a guessed input: refused on purpose, or of a type that can't do what is asked."""
+    if is_raised_by_statement(error):
+        return True
+    guessed = {kind for guess in guesses for kind in guess.kinds}
+    if isinstance(error, AttributeError):
+        return type(error.obj) in guessed
+    if isinstance(error, TypeError | KeyError):
+        at_fault = values_at_fault(error)
+        # Nothing to read at the place: it can't be told from a wrong guess, so it isn't claimed.
+        return not at_fault or any(type(value) in guessed for value in at_fault)
+    if isinstance(error, ValueError | OSError):
+        # The interpreter or the system refused a value it was given: no caller need pass that one.
+        return any(type(value) in guessed for value in values_at_fault(error))
+    return False
 
 
 def _last_doubtful(model: Model, result: Result) -> Action | None:

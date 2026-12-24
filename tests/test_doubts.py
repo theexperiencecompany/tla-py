@@ -97,3 +97,37 @@ def test_with_hints_the_same_class_fails(run):
     code, out = run(CLASS.replace("items) ->", "items: list[str]) ->"))
     assert code == 12
     assert "Worth a look" not in out
+
+
+WRONG_GUESS = {
+    "an attribute it lacks": "def read(stream, really):\n    return handle(stream) if really == 'yes' else None\n\n"
+    "def handle(it):\n    return getattr(it, 'chunks')()\n",
+    "an operation it can't do": "import operator\n\ndef grow(size, really):\n"
+    "    return operator.add(size, 1) if really == 'yes' else size\n",
+    "a key it lacks": "import operator\n\ndef name(row, really):\n"
+    "    return operator.itemgetter('name')(row) if really == 'yes' else row.items()\n",
+    "a value a built-in refuses": "import datetime\n\ndef start(year, really):\n"
+    "    return datetime.date(year - 0, 1, 1) if really == 'yes' else year\n",
+    "a refusal": "import helper\n\ndef load(text, really):\n"
+    "    return helper.only_x(text) if really == 'yes' else text\n",
+}
+
+
+@pytest.mark.parametrize("why", WRONG_GUESS)
+def test_an_error_about_the_guess_itself_is_no_finding(run, tmp_path, why: str):
+    (tmp_path / "helper.py").write_text("def only_x(text):\n    if text != 'x':\n        raise ValueError('only x')\n")
+    code, out = run(CERTAIN.format(limit=2) + WRONG_GUESS[why])
+    assert code == 0
+    assert "Worth a look" not in out, out
+
+
+def test_a_missing_value_of_the_code_s_own_is_a_finding(run):
+    source = "\nNAMES = {'a': 'x'}\n\ndef greet(who):\n    return NAMES.get(who).upper() if who.strip() else ''\n"
+    _, out = run(CERTAIN.format(limit=2) + source)
+    assert "AttributeError: 'NoneType' object has no attribute 'upper'" in out.partition("Worth a look")[2]
+
+
+def test_a_file_that_does_not_load_is_said_plainly(run):
+    code, out = run("import no_such_module\n")
+    assert code == 3
+    assert "can't load model.py: ModuleNotFoundError: No module named 'no_such_module'" in out

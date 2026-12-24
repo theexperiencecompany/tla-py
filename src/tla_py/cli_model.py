@@ -24,6 +24,7 @@ from tla_py.display import show
 from tla_py.doubts import doubts_of, without_guesses
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
+from tla_py.guard import CALL_ERRORS
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, ModelError, load_model
@@ -83,7 +84,7 @@ def check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcOp
     except _Stop as stop:
         return stop.code
     except (ModelError, ModelBehaviorError) as error:
-        print(f"tla-py can't check {path.name}: {error}")
+        print(f"tla-py {error}" if str(error).startswith("can't load") else f"tla-py can't check {path.name}: {error}")
         return EXIT_UNTRANSLATABLE
 
 
@@ -93,7 +94,12 @@ def _check_model(path: Path, options: argparse.Namespace, tlc_options: list[TlcO
     except TlcOptionError as error:
         print(f"tla-py: {error}")
         return EXIT_COMMAND_LINE
-    model = load_model(path)
+    try:
+        model = load_model(path)
+    except ModelError:
+        raise
+    except CALL_ERRORS as error:
+        raise ModelError(f"can't load {path.name}: {type(error).__name__}: {error}") from error
     has_functions = bool(model.actions or _rules(model))
     if options.only_class:
         return _check_classes(model, options, tlc_options)

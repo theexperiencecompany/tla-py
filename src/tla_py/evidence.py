@@ -48,6 +48,12 @@ MAX_LITERALS = 12
 MAX_SIZE = 5_000
 
 
+class Guess(str):
+    """A note saying what tla-py took an input to be, so that whatever used it is known to rest on a guess."""
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True)
 class OneOf:
     """The types a parameter may take when no hint says; those with no list of values are passed over."""
@@ -56,8 +62,21 @@ class OneOf:
     source: str
 
     def __repr__(self) -> str:
-        shown = [get_args(hint)[0] if get_origin(hint) is typing.Annotated else hint for hint in self.hints]
-        return " | ".join(hint.__name__ if type(hint) is type else repr(hint).replace("typing.", "") for hint in shown)
+        return " or ".join(_in_words(hint) for hint in self.hints)
+
+
+def _in_words(hint: object) -> str:
+    """A type as a person would write it: str, list[int], or a dict with the keys the code reads."""
+    if isinstance(hint, OneOf):
+        return repr(hint)
+    if get_origin(hint) in (typing.Annotated, typing.Required):
+        return _in_words(get_args(hint)[0])
+    if typing.is_typeddict(hint):
+        return f"a dict with {', '.join(repr(key) for key in hint.__annotations__)}"
+    if get_origin(hint) in (list, set, dict, tuple):
+        inside = ", ".join("..." if part is Ellipsis else _in_words(part) for part in get_args(hint))
+        return f"{get_origin(hint).__name__}[{inside}]"  # type: ignore[union-attr]
+    return hint.__name__ if isinstance(hint, type) else repr(hint).replace("typing.", "")
 
 
 @dataclass(frozen=True)

@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
-from tla_py.evidence import OneOf, ToldApart, hints_with_evidence
+from tla_py.evidence import Guess, OneOf, ToldApart, hints_with_evidence
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.hints import UnresolvedHint, type_hints
@@ -347,6 +347,9 @@ class _Lister:
 
     def _one_of(self, hint: OneOf, expanding: tuple[object, ...]) -> list[object]:
         values: list[object] = []
+        # A dict's own parts are named with it; a class made with a guess is worth naming.
+        if expanding and not _is_typeddict(expanding[-1]):
+            self.notes.append(Guess(f"{_name(expanding[-1])} is made with {hint!r}, going by {hint.source}"))
         reasons: list[str] = []
         for possible in hint.hints:
             try:

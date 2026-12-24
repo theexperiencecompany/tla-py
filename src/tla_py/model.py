@@ -23,7 +23,7 @@ from tla_py.hints import type_hints
 from tla_py.outside import Outside
 from tla_py.properties import KIND_ATTRIBUTE, DeclarationError, Declarations, PropertyKind, read_declarations
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE, METHOD_ATTRIBUTE, environment_of
-from tla_py.signatures import arguments_of, guessed_parameters, parameter_domains
+from tla_py.signatures import arguments_of, parameter_domains, rests_on_a_guess
 from tla_py.toplevel import live_definitions
 from tla_py.trials import settled
 from tla_py.writes import state_writes
@@ -118,6 +118,8 @@ class Model:
     unmarked_rules: tuple[tuple[str, str], ...] = ()
     # The class this model is one object of; empty for a file's functions.
     checked_class: str = ""
+    # Whether its starting states hold something tla-py guessed how to make.
+    is_guessed: bool = False
     # The project's values the search doesn't track, which a check must leave as they were, and its caches.
     untouched: Outside = field(default_factory=Outside)
 
@@ -163,7 +165,8 @@ def load_model(path: Path) -> Model:
     outside = Outside.of(module)
     # One deepcopy of all state keeps two names that hold one object holding one object.
     base = copy.deepcopy({name: getattr(module, name) for name in data_names if name not in untracked})
-    unset_values = _unset_values(unset_hints, untracked)
+    unset_notes: list[str] = []
+    unset_values = _unset_values(unset_hints, untracked, unset_notes)
     state_names = tuple(name for name in data_names if name not in untracked) + tuple(unset_values)
     mutators = BUILTIN_MUTATORS | _object_mutators(statements)
     writes = state_writes(function_nodes, frozenset(state_names), mutators)
@@ -229,7 +232,7 @@ def load_model(path: Path) -> Model:
             notes[name] = tuple(found)
         kinds = tuple((parameter.name, parameter.kind) for parameter in parameters.values())
         definition = target.definition
-        is_guessed = bool(guessed_parameters(definition) & parameters.keys())
+        is_guessed = rests_on_a_guess(found)
         actions.append(
             Action(name, target.call, argument_lists, kinds, target.is_async, tuple(domains), definition, is_guessed)
         )
@@ -268,6 +271,7 @@ def load_model(path: Path) -> Model:
             declarations=declarations,
             unmarked_rules=tuple(unmarked_rules),
             untouched=outside,
+            is_guessed=rests_on_a_guess(unset_notes),
         ),
         is_guarded=True,
     )
@@ -429,12 +433,12 @@ def _unset_hints(statements: list[ast.stmt], module: types.ModuleType) -> dict[s
     return {name: hints[name] for name in names}
 
 
-def _unset_values(hints: dict[str, object], untracked: dict[str, str]) -> dict[str, list[object]]:
+def _unset_values(hints: dict[str, object], untracked: dict[str, str], notes: list[str]) -> dict[str, list[object]]:
     """The values each unset name starts from; one whose type has no list of values stays unset, and untracked."""
     values: dict[str, list[object]] = {}
     for name, hint in hints.items():
         try:
-            values[name] = list_values(hint)
+            values[name] = list_values(hint, notes)
         except UnlistableTypeError as error:
             untracked[name] = f"it has no value, and its type is {error}"
     return values

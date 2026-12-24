@@ -4,9 +4,10 @@ import inspect
 import math
 import types
 import typing
+from collections.abc import Iterable
 
 from tla_py.domains import KEYWORD_NAMES, UnlistableTypeError, combined, list_values
-from tla_py.evidence import OneOf, hints_with_evidence
+from tla_py.evidence import Guess, OneOf, hints_with_evidence
 from tla_py.guard import CALL_ERRORS
 from tla_py.hints import UnresolvedHint, type_hints
 
@@ -49,7 +50,7 @@ def _domains(
                 raise UnlistableTypeError(f"its parameter {name} is a {hint}, which the running module doesn't define")
             values = list_values(hint, notes)
             if isinstance(hint, OneOf):
-                notes.append(f"{name} takes {hint!r}, going by {hint.source}")
+                notes.append(Guess(f"{name} takes {hint!r}, going by {hint.source}"))
         except UnlistableTypeError as error:
             if not (has_default or is_variadic):
                 raise
@@ -62,11 +63,8 @@ def _domains(
     return domains
 
 
-def guessed_parameters(definition: object) -> frozenset[str]:
-    """The parameters whose types tla-py worked out, as no hint gives them."""
-    if not isinstance(definition, types.FunctionType):
-        return frozenset()
-    return frozenset(name for name, hint in hints_with_evidence(definition).items() if isinstance(hint, OneOf))
+def rests_on_a_guess(notes: Iterable[str]) -> bool:
+    return any(isinstance(note, Guess) for note in notes)
 
 
 def arguments_of(domains: list[tuple[object, ...]], notes: list[str]) -> tuple[tuple[object, ...], ...]:

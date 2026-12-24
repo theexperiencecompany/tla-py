@@ -21,7 +21,7 @@ from tla_py.model import Action, Model, ModelError, Property, State
 from tla_py.outside import tracking_only_here
 from tla_py.properties import KIND_ATTRIBUTE, Declarations, PropertyKind
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE
-from tla_py.signatures import arguments_of, guessed_parameters, parameter_domains
+from tla_py.signatures import arguments_of, parameter_domains, rests_on_a_guess
 from tla_py.snapshot import Snapshot
 from tla_py.tracking import track
 from tla_py.trials import settled
@@ -139,7 +139,7 @@ def _class_model(model: Model, cls: type) -> Model:
         kinds = tuple((parameter.name, parameter.kind) for parameter in parameters.values())
         is_async = inspect.iscoroutinefunction(inspect.unwrap(definition))
         body = inspect.unwrap(definition)  # type: ignore[arg-type]
-        is_guessed = bool(guessed_parameters(body) & parameters.keys())
+        is_guessed = rests_on_a_guess(found)
         actions.append(Action(shown, call, argument_lists, kinds, is_async, tuple(domains), body, is_guessed))
     if not actions:
         reasons = "; ".join(f"{name}: {reason}" for name, reason in skipped)
@@ -147,6 +147,7 @@ def _class_model(model: Model, cls: type) -> Model:
     found = dataclasses.replace(
         model,
         checked_class=cls.__name__,
+        is_guessed=model.is_guessed or rests_on_a_guess(notes),
         state_names=(*model.state_names, held),
         shown_names=(held,),
         initial_states=tuple(states),

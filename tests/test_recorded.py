@@ -99,7 +99,10 @@ def test_only_the_calls_that_reach_outside_are_left_out(project):
 
 
 def test_the_tests_leave_no_trace_in_the_code_under_check(project):
-    code = "names = []\n\ndef add(name):\n    names.append(name)\n\ndef few() -> bool:\n    return len(names) < 4\n"
+    code = (
+        "import tla_py as tla\n\nnames = []\n\ndef add(name):\n    names.append(name)\n\n"
+        "@tla.invariant\ndef few() -> bool:\n    return len(names) < 4\n"
+    )
     tests = (
         "import book\ndef test_add():\n    for n in range(9):\n        book.add('ab'[n % 2])\n    assert book.names\n"
     )
@@ -244,3 +247,45 @@ def test_a_search_that_takes_too_long_stops_and_says_so(project):
     tests = "from meter import Meter\ndef test_it():\n    Meter().tick()\n"
     _, out = project({"meter.py": code, "test_meter.py": tests}, "meter.py", "--tests", "test_meter.py")
     assert "tla-py stopped looking for crashes after 15 seconds: there may be more." in out
+
+
+def test_tests_that_run_threads_of_their_own_are_recorded(project):
+    code = (
+        "class Counter:\n    def __init__(self):\n        self.n = 0\n\n    def up(self, by):\n        self.n += by\n"
+    )
+    tests = (
+        "import os, threading\nfrom counter import Counter\n\n"
+        "def test_threads(tmp_path):\n    counter = Counter()\n\n"
+        "    def work(name):\n        for n in range(200):\n            counter.up(1)\n"
+        "            (tmp_path / f'{name}{n}').write_text('x')\n\n"
+        "    threads = [threading.Thread(target=work, args=(name,)) for name in 'abcd']\n"
+        "    for thread in threads:\n        thread.start()\n    for thread in threads:\n        thread.join()\n"
+        "    assert len(os.listdir(tmp_path)) == 800\n\n"
+        "def test_folder(tmp_path):\n    os.chdir(tmp_path)\n"
+    )
+    _, out = project({"counter.py": code, "test_counter.py": tests}, "counter.py", "--tests", "test_counter.py")
+    assert "Ran 2 tests to see what they call the code with." in out
+    assert "failed" not in out.partition("Ran 2")[0] and "(1 failed)" not in out
+
+
+def test_an_answer_is_no_rule_and_what_the_code_prints_is_not_shown(project):
+    code = (
+        "def is_windows() -> bool:\n    print('asked')\n    return False\n\n"
+        "def last(row):\n    print(row)\n    return row[-1]\n"
+    )
+    tests = "from ask import is_windows, last\ndef test_it():\n    assert not is_windows() and last([1]) == 1\n"
+    _, out = project({"ask.py": code, "test_ask.py": tests}, "ask.py", "--tests", "test_ask.py")
+    assert "Invariant" not in out
+    assert "asked" not in out
+    assert "IndexError: list index out of range at ask.py:7" in out
+
+
+def test_a_class_named_like_a_built_in_does_not_hide_it(project):
+    code = (
+        "class Bool:\n    def __init__(self, on):\n        self.on = on\n\n"
+        "    def flip(self):\n        self.on = bool(not self.on)\n"
+    )
+    tests = "from flag import Bool\ndef test_it():\n    Bool(True).flip()\n"
+    _, out = project({"flag.py": code, "test_flag.py": tests}, "flag.py", "--tests", "test_flag.py")
+    assert "not callable" not in out
+    assert "called 1 of Bool" in out

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 
 from tla_py.evidence import Guess
 from tla_py.fingerprint import BUILT_IN
-from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.model import Action, Model, ModelError
 from tla_py.raising import NotAStepError, is_raised_by_statement, place_of
 from tla_py.trials import GuessRefusedError, values_at_fault
@@ -192,7 +192,7 @@ def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result |
     """The result of a check that can't reach outside, or None, the action that would have, and how."""
     codes = {action.definition.__code__: action.name for action in model.actions if action.definition is not None}
     result = None
-    with guarded(codes) as guard, contextlib.suppress(RefusedCallError):
+    with silent(), guarded(codes) as guard, contextlib.suppress(RefusedCallError):
         try:
             result = run(model)
         except _TimeUpError:

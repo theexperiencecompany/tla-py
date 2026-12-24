@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from tla_py.domains import UnlistableTypeError, distinct, spread
 from tla_py.evidence import Evidence, Guess, evidence_of
 from tla_py.fingerprint import instance_fields, is_instance
-from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent, time_limit
 from tla_py.raising import is_raised_by_statement, place_of
 from tla_py.signatures import arguments_of, calls_seen, parameter_domains
 from tla_py.usage import Use
@@ -200,7 +200,7 @@ def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...])
     model.restore(model.initial_states[0])
     arguments: tuple[object, ...] | None = None
     try:
-        with guarded({}), time_limit(seconds=CALL_SECONDS):
+        with silent(), guarded({}), time_limit(seconds=CALL_SECONDS):
             # Inside the guard too: copying runs the code of the inputs' classes.
             arguments = copy.deepcopy(argument_list)
             result = action.call_with(arguments)

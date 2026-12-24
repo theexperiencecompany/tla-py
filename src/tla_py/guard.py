@@ -5,6 +5,7 @@ such operations to an audit hook before they happen, so the guard refuses them t
 """
 
 import contextlib
+import io
 import os
 import signal
 import sys
@@ -69,12 +70,19 @@ class Guard:
         return found
 
 
-_active: Guard | None = None
+class _Watching(threading.local):
+    """The guard of each thread: a project's tests run threads of their own while tla-py guards its copies in one."""
+
+    guard: Guard | None = None
+
+
+_watching = _Watching()
 _is_installed = False
 
 
 def _audit(event: str, arguments: tuple[object, ...]) -> None:
-    if _active is None:
+    guard = _watching.guard
+    if guard is None:
         return
     reason = _REASONS.get(event)
     if event == "open":
@@ -86,7 +94,7 @@ def _audit(event: str, arguments: tuple[object, ...]) -> None:
     elif event == "sqlite3.connect":
         reason = None if arguments[0] == ":memory:" else "it opens a database file"
     if reason is not None:
-        _active.refuse(reason)
+        guard.refuse(reason)
 
 
 def _is_write(arguments: tuple[object, ...]) -> bool:
@@ -121,18 +129,19 @@ def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
 
     Python announces opening a file, not each write: a file opened before the block can still be written to.
     """
-    global _active, _is_installed
+    global _is_installed
     if not _is_installed:
         sys.addaudithook(_audit)
         _is_installed = True
     # Importing a module inside a call would write its bytecode file.
     writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    previous, _active = _active, Guard(names)
+    previous, guard = _watching.guard, Guard(names)
+    _watching.guard = guard
     streams = _standard_streams() if previous is None else {}
     try:
-        yield _active
+        yield guard
     finally:
-        _active = previous
+        _watching.guard = previous
         _reopen(streams)
         sys.dont_write_bytecode = writes_bytecode
 
@@ -140,7 +149,7 @@ def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
 @contextlib.contextmanager
 def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
     """Refuse a call that hasn't returned in time; elsewhere than a Unix main thread nothing can interrupt it."""
-    guard = _active
+    guard = _watching.guard
     if guard is not None and name:
         guard.last = name
     can_interrupt = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
@@ -164,3 +173,10 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
         if left:
             # The timer this one interrupted goes on, due at once if its time has passed.
             signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - started), 1e-6), interval)
+
+
+@contextlib.contextmanager
+def silent() -> Iterator[None]:
+    """Drop what the code under check prints: it would land in the middle of the report."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        yield

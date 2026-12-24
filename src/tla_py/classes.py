@@ -5,6 +5,7 @@ object's public methods, and the rules are the methods marked @tla.invariant. An
 returns bool is no rule: is_open() is an answer, not a promise.
 """
 
+import builtins
 import contextlib
 import copy
 import dataclasses
@@ -362,8 +363,8 @@ def _call_on(module: types.ModuleType, held: str, name: str, shown: str, definit
 
 
 def _free_name(module: types.ModuleType, cls: type) -> str:
-    """What the object is called in a trace: the class's name in lower case, unless the module uses it."""
+    """What the object is called in a trace: the class's name in lower case, unless the module or Python uses it."""
     name = cls.__name__.lower()
-    while hasattr(module, name):
+    while hasattr(module, name) or hasattr(builtins, name):
         name = f"a_{name}"
     return name

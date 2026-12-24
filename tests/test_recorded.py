@@ -57,8 +57,9 @@ def test_a_class_no_hint_describes_is_checked_from_the_objects_its_tests_made(pr
     assert "Ran 2 tests to see" in out
     assert "starts from 1 objects its tests made" in out
     assert "IndexError: list index out of range" in out
-    assert "<Shelf.take()>" in out
-    assert code == 12
+    assert "after Shelf.take(), then Shelf.newest()" in out
+    # Nobody wrote a rule, so there is no verdict.
+    assert code == 3
 
 
 def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
@@ -73,6 +74,14 @@ def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
     assert "if row takes what the tests give it" in out
     # Each value came from a test, but no test passed the two together: that is a guess, so no verdict.
     assert ended == 3
+
+
+def test_a_rule_someone_wrote_still_decides_the_verdict(project):
+    rule = "\n    @tla.invariant\n    def is_never_empty(self) -> bool:\n        return bool(self.books)\n"
+    files = {"shelf.py": "import tla_py as tla\n" + SHELF + rule, "tests/test_shelf.py": SHELF_TESTS}
+    code, out = project(files, "shelf.py", "--tests", "tests")
+    assert "Error: Invariant Shelf.is_never_empty is violated." in out
+    assert code == 12
 
 
 def test_only_the_calls_that_reach_outside_are_left_out(project):

@@ -204,7 +204,7 @@ def _replay_class(model: Model, options: argparse.Namespace, real_code: dict[str
 
 
 def _has_guesses(model: Model) -> bool:
-    return model.is_guessed or any(action.is_guessed for action in model.actions)
+    return model.is_guessed or model.recorded is not None or any(action.is_guessed for action in model.actions)
 
 
 def _say_notes(model: Model) -> None:
@@ -215,9 +215,11 @@ def _say_notes(model: Model) -> None:
 
 def _look_further(model: Model, run: Callable[[Model], Result], options: argparse.Namespace) -> None:
     """Check again with the inputs tla-py worked out, and print what only they lead to, which is no verdict."""
-    names = [action.name for action in model.actions if action.is_guessed or model.is_guessed]
-    source = "the code and its tests" if model.recorded else "the code"
-    what = f"{len(names)} more, whose inputs it worked out from {source}"
+    if model.recorded is None:
+        names = [action.name for action in model.actions if action.is_guessed or model.is_guessed]
+        what = f"{len(names)} more, whose inputs it worked out from the code"
+    else:
+        what = f"{len(model.actions)} of {model.checked_class or model.path.name} with what the tests pass, varied"
     try:
         doubts = doubts_of(model, run)
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
@@ -226,7 +228,8 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     if not doubts:
         print(f"tla-py also called {what}: nothing to report. Type hints make them part of the verdict.")
         return
-    print(f"Worth a look: tla-py also called {what}. These don't fail the check, as a guess may be wrong.")
+    reason = "a guess may be wrong" if model.recorded is None else "no rule or test says they may not happen"
+    print(f"Worth a look: tla-py also called {what}. These don't fail the check, as {reason}.")
     for doubt in doubts:
         steps = [step.label for step in doubt.result.trace if step.label != INITIAL_LABEL]
         print(f"  {doubt.result.message}")

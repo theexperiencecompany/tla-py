@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
-from tla_py.display import show
+from tla_py.display import show_soon
 from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
 from tla_py.fingerprint import UnsupportedValueError, top_level_key
@@ -57,6 +57,8 @@ class Action:
     # The def it runs, and whether tla-py worked out what some parameter takes: then an error may be the guess's.
     definition: types.FunctionType | None = None
     is_guessed: bool = False
+    # Each argument list with its label, by its id: a search names the same call in every state.
+    labels: dict[int, tuple[tuple[object, ...], str]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def is_sampled(self) -> bool:
@@ -87,9 +89,11 @@ class Action:
         return self.function(*positional, **keywords)
 
     def label(self, arguments: tuple[object, ...]) -> str:
-        positional, keywords = self._split(arguments)
-        shown = [show(value) for value in positional] + [f"{name}={show(value)}" for name, value in keywords.items()]
-        return f"{self.name}({', '.join(shown)})"
+        if id(arguments) not in self.labels:
+            positional, keywords = self._split(arguments)
+            shown = [*map(show_soon, positional), *(f"{name}={show_soon(value)}" for name, value in keywords.items())]
+            self.labels[id(arguments)] = (arguments, f"{self.name}({', '.join(shown)})")
+        return self.labels[id(arguments)][1]
 
 
 @dataclass(frozen=True)

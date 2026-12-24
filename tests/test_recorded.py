@@ -460,3 +460,14 @@ def test_a_library_refusing_what_the_code_gives_it_is_a_finding(project):
     _, out = project({"words.py": code, "test_words.py": tests}, "words.py", "--tests", "test_words.py")
     assert "TypeError: argument should be a str or an os.PathLike" in out
     assert "after read('', None)" in out
+
+
+def test_code_that_swallows_a_refusal_does_not_go_on_as_if_it_had_failed(project):
+    code = (
+        "def save(text, path=None):\n    try:\n        open(path or 'out', 'w').close()\n    except:\n"
+        "        return [][0]\n    return text\n"
+    )
+    tests = "from store import save\ndef test_it(tmp_path):\n    assert save('a', tmp_path / 'x') == 'a'\n"
+    _, out = project({"store.py": code, "test_store.py": tests}, "store.py", "--tests", "test_store.py")
+    assert "tla-py calls no save: it writes a file" in out
+    assert "IndexError" not in out

@@ -17,6 +17,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 CALL_SECONDS = 2.0
+STOP_AGAIN_SECONDS = 0.1
 # What a call under check may end with. sys.exit() is the program's own way to stop, and must not stop tla-py.
 CALL_ERRORS = (Exception, SystemExit)
 _WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -184,17 +185,23 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
         yield
         return
 
+    is_over = False
+
     def stop(*_: object) -> None:
-        guard.refuse(f"it didn't return within {seconds:g} seconds")
+        if not is_over:
+            guard.refuse(f"it didn't return within {seconds:g} seconds")
 
     previous = signal.signal(signal.SIGALRM, stop)
     started = time.monotonic()
-    left, interval = signal.setitimer(signal.ITIMER_REAL, seconds)
+    # Again and again until the call ends: a bare except: in it, as in Python's own traceback, swallows a refusal.
+    left, interval = signal.setitimer(signal.ITIMER_REAL, seconds, STOP_AGAIN_SECONDS)
     if left and left < seconds:
-        signal.setitimer(signal.ITIMER_REAL, left)
+        signal.setitimer(signal.ITIMER_REAL, left, STOP_AGAIN_SECONDS)
     try:
         yield
     finally:
+        # First of all, before anything a late alarm could interrupt.
+        is_over = True
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         if left:

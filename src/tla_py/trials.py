@@ -118,11 +118,18 @@ def _with_variations(
 def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
     @functools.wraps(function)
     def call(*arguments: object, **keywords: object) -> object:
-        try:
-            with guarded({}), time_limit():
-                return function(*arguments, **keywords)
-        except RefusedCallError as error:
-            raise GuessRefusedError(f"{function.__name__} was stopped: {error}") from error
+        result, failure = None, None
+        with guarded({}) as guard, time_limit():
+            try:
+                result = function(*arguments, **keywords)
+            except (*CALL_ERRORS, RefusedCallError) as error:
+                failure = error
+        # Also when the code swallowed the refusal and went on, or failed for it: no real call would.
+        if guard.reason:
+            raise GuessRefusedError(f"{function.__name__} was stopped: {guard.reason}") from failure
+        if failure is not None:
+            raise failure
+        return result
 
     return call
 
@@ -204,7 +211,7 @@ def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...])
     model.restore(model.initial_states[0])
     arguments: tuple[object, ...] | None = None
     try:
-        with silent(), guarded({}), time_limit(seconds=CALL_SECONDS):
+        with silent(), guarded({}) as guard, time_limit(seconds=CALL_SECONDS):
             # Inside the guard too: copying runs the code of the inputs' classes.
             arguments = copy.deepcopy(argument_list)
             result = action.call_with(arguments)
@@ -213,12 +220,15 @@ def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...])
     except RefusedCallError as error:
         return str(error)
     except CALL_ERRORS as error:
+        if guard.reason:
+            return guard.reason
         if arguments is None:
             return f"tla-py can't copy the inputs it worked out for it: {error}"
         return Ending(arguments, None if is_raised_by_statement(error) else error)
     finally:
         model.untouched.restore()
-    return Ending(arguments, None)
+    # Code that swallows a refusal goes on as no real call would.
+    return guard.reason or Ending(arguments, None)
 
 
 def _run(coroutine: types.CoroutineType) -> None:

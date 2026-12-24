@@ -395,3 +395,24 @@ def test_a_time_limit_keeps_the_timer_it_interrupts():
         assert 50 < signal.getitimer(signal.ITIMER_REAL)[0] <= 60
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def test_an_object_that_can_not_be_copied_costs_only_itself(run):
+    code, out = run(
+        "import threading\n\nclass Pool:\n    def __init__(self, locked: bool) -> None:\n"
+        "        self.lock = threading.Lock() if locked else None\n        self.n = 0\n\n"
+        "    def take(self) -> None:\n        self.n = min(self.n + 1, 2)\n"
+    )
+    assert code == 0
+    assert "class Pool: 1 starting objects" in out
+    assert "tla-py calls Pool: without 1 of its objects, which it can't copy and compare" in out
+
+
+def test_a_constructor_that_closes_its_file_costs_only_those_objects(run):
+    code, out = run(
+        "from typing import TextIO\n\nclass Reads:\n    def __init__(self, stream: TextIO | None) -> None:\n"
+        "        self.stream = stream\n        self.n = 0\n        if stream:\n            stream.close()\n\n"
+        "    def up(self) -> None:\n        self.n = 1\n"
+    )
+    assert code == 0
+    assert "class Reads: 1 starting objects" in out

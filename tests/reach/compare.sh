@@ -10,18 +10,28 @@ mkdir -p "$work"/{tests,depswork/deps,depswork/cache} "$work/$name"
 python=$(dirname "$(dirname "$(dirname "$(readlink -f "$venv/bin/python")")")")
 uv=$(realpath "$(command -v uv)")
 export REACH_JOBS=${REACH_JOBS:-5} REACH_SECONDS=${REACH_SECONDS:-100}
-# The user's id, so what is written can be removed; every container has the same limits but these two have network.
-networked=(docker run --rm --read-only --tmpfs /tmp:exec --memory 2g --cpus 1 --pids-limit 256
-  --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e "PYTHONPATH=$root/src:$root" -w /tmp
+# What these write must be the user's: under rootless Docker that is the container's root.
+if docker info -f '{{.SecurityOptions}}' | grep -q rootless; then who=0:0; else who="$(id -u):$(id -g)"; fi
+export who
+# The two containers with network, which run none of a package's code but what installing a dependency builds.
+networked=(docker run --rm --cap-drop ALL --read-only --tmpfs /tmp:exec --memory 2g --cpus 1 --pids-limit 256
+  --user "$who" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e "PYTHONPATH=$root/src:$root" -w /tmp
   -v "$venv:$venv:ro" -v "$python:$python:ro" -v "$root:$root:ro")
 
+# As run.sh does: no container starts on a machine busier than this.
+export max_load=${REACH_MAX_LOAD:-16}
+calm() { while awk -v max="$max_load" '$1 <= max { exit 1 }' /proc/loadavg; do sleep 30; done; }
+export -f calm
+
+calm
 "${networked[@]}" --name "tlascore-fetch-$name" -v "$work/tests:$work/tests" python:3.12-slim \
   "$venv/bin/python" -m tests.reach.fetch "$work/tests" "$@" >>"$work/$name/fetch.log" 2>&1
 
 need() {
   [ -d "$work/tests/$1/tree" ] && [ ! -f "$work/depswork/deps/$1.done" ] || return 0
-  docker run --rm --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 --pids-limit 256 \
-    --user "$(id -u):$(id -g)" -e HOME=/tmp -e "PYTHONPATH=$root/src:$root" -w /tmp \
+  calm
+  docker run --rm --cap-drop ALL --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 --pids-limit 256 \
+    --user "$who" -e HOME=/tmp -e "PYTHONPATH=$root/src:$root" -w /tmp \
     -e "UV_CACHE_DIR=$work/depswork/cache" -e UV_LINK_MODE=hardlink -v "$venv:$venv:ro" -v "$python:$python:ro" \
     -v "$root:$root:ro" -v "$uv:/uv:ro" -v "$work/depswork:$work/depswork" -v "$work/tests/$1:$work/tests/$1:ro" \
     python:3.12-slim timeout 900 "$venv/bin/python" -m tests.reach.deps /uv "$work/tests/$1/tree" \

@@ -12,7 +12,9 @@ exec 8>"$work/$name/run.lock"
 flock -n 8 || { echo "$name is already being scored" >&2; exit 2; }
 python=$(dirname "$(dirname "$(dirname "$(readlink -f "$venv/bin/python")")")")
 uv=$(realpath "$(command -v uv)")
-export REACH_JOBS=${REACH_JOBS:-5} REACH_SECONDS=${REACH_SECONDS:-100}
+export REACH_JOBS=${REACH_JOBS:-3} REACH_SECONDS=${REACH_SECONDS:-100}
+# main is scored by this checkout's measure.py, so both sides have the same limits.
+cp -f "$root"/tests/reach/{measure,limits}.py "$main/tests/reach/"
 # What these write must be the user's: under rootless Docker that is the container's root.
 if docker info -f '{{.SecurityOptions}}' | grep -q rootless; then who=0:0; else who="$(id -u):$(id -g)"; fi
 export who
@@ -21,15 +23,13 @@ networked=(--rm --cap-drop ALL --read-only --tmpfs /tmp:exec --memory 2g --cpus 
   --user "$who" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e "PYTHONPATH=$root/src:$root" -w /tmp
   -v "$venv:$venv:ro" -v "$python:$python:ro" -v "$root:$root:ro")
 
-export GATE_LOCK=$work/gate.lock
 . "$root/tests/reach/gate.sh"
-# Fetching and installing score nothing, so a busy machine only slows them.
-REACH_BUSY=one gated "${networked[@]}" --name "tlascore-fetch-$name" -v "$work/tests:$work/tests" python:3.12-slim \
+gated "${networked[@]}" --name "tlascore-fetch-$name" -v "$work/tests:$work/tests" python:3.12-slim \
   "$venv/bin/python" -m tests.reach.fetch "$work/tests" "$@" >>"$work/$name/fetch.log" 2>&1
 
 need() {
   [ -d "$work/tests/$1/tree" ] && [ ! -f "$work/depswork/deps/$1.done" ] || return 0
-  REACH_BUSY=one gated --rm --cap-drop ALL --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 --pids-limit 256 \
+  gated --rm --cap-drop ALL --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 --pids-limit 256 \
     --user "$who" -e HOME=/tmp -e "PYTHONPATH=$root/src:$root" -w /tmp \
     -e "UV_CACHE_DIR=$work/depswork/cache" -e UV_LINK_MODE=hardlink -v "$venv:$venv:ro" -v "$python:$python:ro" \
     -v "$root:$root:ro" -v "$uv:/uv:ro" -v "$work/depswork:$work/depswork" -v "$work/tests/$1:$work/tests/$1:ro" \

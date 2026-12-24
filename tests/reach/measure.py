@@ -16,7 +16,6 @@ import collections
 import contextlib
 import copy
 import fcntl
-import gc
 import hashlib
 import importlib
 import importlib.metadata
@@ -25,11 +24,7 @@ import io
 import json
 import os
 import re
-import shutil
-import signal
-import site
 import sys
-import tempfile
 import threading
 import time
 import types
@@ -38,13 +33,12 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tla_py.classes import class_models, methods_of, own_classes
-from tla_py.evidence import evidence_of
+from tests.reach.limits import WAITING, deadline, processor_limit
+from tla_py.classes import class_models
 from tla_py.fingerprint import fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
-from tla_py.model import Action, Model, import_file, load_model
+from tla_py.model import Action, Model, load_model
 from tla_py.raising import is_raised_by_statement
-from tla_py.recorded import Recorded, TestsError, record
 from tla_py.trials import GuessRefusedError
 
 CALLS = 24
@@ -198,7 +192,13 @@ def _call(
 ) -> str:
     try:
         model.restore(state)
-        with guarded({}), time_limit(seconds=CALL_SECONDS), lines.watched():
+        too_long = f"it used more than {CALL_SECONDS:g} seconds of processor time"
+        with (
+            guarded({}) as guard,
+            time_limit(seconds=CALL_SECONDS * WAITING),
+            processor_limit(CALL_SECONDS, lambda: guard.refuse(too_long)),
+            lines.watched(),
+        ):
             result = action.call(arguments)
             if inspect.iscoroutine(result):
                 asyncio.run(result)
@@ -218,80 +218,13 @@ def why_shape(reason: str) -> str:
     return re.sub(r"[\d,]{2,}", "N", reason)[:110]
 
 
-def record_tests(files: Sequence[Path], tests: Path, deps: str) -> tuple[Recorded, dict[str, int]]:
-    """Run a package's fetched tests as tla-py --tests does, with what only the tests need gone again afterwards."""
-    # Imported before the test dependencies are on the path, so a file loads as it does without the tests.
-    loaded = []
-    for file in files:
-        with contextlib.suppress(BaseException), _deadline(LOAD_SECONDS):
-            import_file(file)
-            loaded.append(file)
-    _forget_this_checkout()
-    source = json.loads((tests / "source.json").read_text())
-    before = set(sys.modules)
-    if deps:
-        site.addsitedir(deps)
-    # A copy the tests may write to: the sandbox's disk is read-only.
-    copied = Path(tempfile.mkdtemp()) / "tests"
-    shutil.copytree(tests / "tree", copied, symlinks=True)
-    before_tests = Path.cwd()
-    os.chdir(copied)
-    # Tests that live inside the package but aren't installed with it are found beside the installed modules.
-    extended = {}
-    for package, folder in source.get("inside", {}).items():
-        module = importlib.import_module(package)
-        extended[module] = list(module.__path__)
-        module.__path__.append(str(copied / folder))
-    recorded = record(loaded, source["paths"])
-    for module, path in extended.items():
-        module.__path__[:] = path
-    os.chdir(before_tests)
-    for module in set(sys.modules) - before:
-        if deps and (getattr(sys.modules[module], "__file__", None) or "").startswith(deps):
-            del sys.modules[module]
-    sys.path[:] = [path for path in sys.path if not (deps and path.startswith(deps))]
-    # What the tests left to be collected would run its clean-up inside a call of tla-py.
-    gc.collect()
-    calls = [len(evidence_of(function).seen) for function in _functions(recorded)]
-    return recorded, {
-        "ran": recorded.ran,
-        "failed": recorded.failed,
-        "functions": sum(map(bool, calls)),
-        "calls": sum(calls),
-        "objects": sum(map(len, recorded.objects.values())),
-        "threads": threading.active_count() - 1,
-    }
-
-
-def _forget_this_checkout() -> None:
-    """Take this repository's tests package off the path: a package's own is called tests too."""
-    checkout = Path(__file__).resolve().parents[2]
-    sys.path[:] = [path for path in sys.path if not path or Path(path).resolve() != checkout]
-    for name in [name for name in sys.modules if name == "tests" or name.startswith("tests.")]:
-        del sys.modules[name]
-
-
-def _functions(recorded: Recorded) -> Iterator[types.FunctionType]:
-    """The functions and methods of the recorded files, each once."""
-    found: dict[int, types.FunctionType] = {}
-    for module in recorded.modules.values():
-        values = [value for name, value in vars(module).items() if not name.startswith("_")]
-        for cls in own_classes(module):
-            values += [method for _, method in methods_of(cls)]
-        for value in values:
-            with contextlib.suppress(Exception):
-                function = inspect.unwrap(value)
-                if isinstance(function, types.FunctionType) and function.__module__ == module.__name__:
-                    found[id(function)] = function
-    yield from found.values()
-
-
 def measure(
     name: str, report: Callable[[Score], None], seconds: float, tests: Path | None = None, deps: str = ""
-) -> None:
+) -> str | None:
     """Score a package's files in a fixed random order until the time is up: a big package is judged by a fair sample.
 
-    A file counts from before it runs, so one that crashes or hangs the run is lost, not left out.
+    A file counts from before it runs, so one that crashes or hangs the run is lost, not left out. The time is the
+    processor time of the thread that makes the calls. Returns why the tests could not be used, when they could not.
     """
     files = [file for file in importlib.metadata.files(name) or [] if str(file).endswith(".py")]
     public: dict[Path, dict[str, set[int]]] = {}
@@ -300,17 +233,22 @@ def measure(
         with contextlib.suppress(OSError, SyntaxError, ValueError):
             if code := public_code(path.read_text(), str(path)):
                 public[path] = code
-    recorded, used = None, {}
+    recorded: object = None
+    used: dict[str, int] = {}
     if tests and public:
-        recorded, used = record_tests(list(public), tests, deps)
+        recording = importlib.import_module("tests.reach.recording")
+        try:
+            recorded, used = recording.record_tests(list(public), tests, deps, LOAD_SECONDS)
+        except recording.TestsError as error:
+            return str(error)
     # The time for calls starts after the tests, so both ways of scoring get the same.
-    ends = time.monotonic() + seconds
+    ends = time.thread_time() + seconds
     score, lines = Score(tests=used), Lines()
     lines.others = {thread.ident for thread in threading.enumerate() if thread is not threading.current_thread()}
     order = sorted(public.items(), key=lambda item: hashlib.sha256(item[0].name.encode()).digest())
     for path, code in order:
-        if time.monotonic() > ends:
-            return
+        if time.thread_time() > ends:
+            return None
         size = sum(map(len, code.values()))
         score.counts["functions"] += len(code)
         score.counts["lines"] += size
@@ -326,13 +264,15 @@ def measure(
                 why = reasons.get(function) or reasons.get(function.split(".")[0]) or reasons.get("")
                 score.lost[why_shape(why) if why else "called, but no call that ended well got there"] += missed
         report(score)
+    return None
 
 
-def _run_file(path: Path, lines: Lines, score: Score, recorded: Recorded | None) -> dict[str, str]:
+def _run_file(path: Path, lines: Lines, score: Score, recorded: object) -> dict[str, str]:
     """Call everything tla-py can in one file; return why it left each other function, class or the file out."""
     try:
-        with _deadline(LOAD_SECONDS):
-            model = load_model(path, recorded)
+        with deadline(LOAD_SECONDS):
+            # A tla-py without --tests takes no recording.
+            model = load_model(path, recorded) if recorded else load_model(path)
             classes = class_models(model)
     except BaseException as error:  # noqa: BLE001 - as above
         return {"": f"the file doesn't load: {type(error).__name__}"}
@@ -341,19 +281,6 @@ def _run_file(path: Path, lines: Lines, score: Score, recorded: Recorded | None)
             call_all(item, lines, score)
     reasons = {**dict(model.not_functions), **dict(model.skipped), **dict(classes.unchecked)}
     return reasons | {name: why for item in classes.models for name, why in item.skipped}
-
-
-@contextlib.contextmanager
-def _deadline(seconds: float) -> Iterator[None]:
-    def stop(*_: object) -> None:
-        raise TimeoutError
-
-    signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def main() -> None:
@@ -373,12 +300,11 @@ def main() -> None:
 
     seconds, deps = float(os.environ.get("REACH_SECONDS", "120")), os.environ.get("REACH_DEPS", "")
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        try:
-            measure(name, report, seconds, tests, deps)
-        except TestsError as error:
-            err.write(f"tests unusable: {error}\n")
-            err.flush()
-            os._exit(NO_TESTS)
+        unusable = measure(name, report, seconds, tests, deps)
+    if unusable:
+        err.write(f"tests unusable: {unusable}\n")
+        err.flush()
+        os._exit(NO_TESTS)
     # A stranger's threads and exit handlers must not hold the score up.
     os._exit(0)
 

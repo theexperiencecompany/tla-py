@@ -11,7 +11,7 @@ engine: python
 blocked: "tla-py can't translate the method .rsplit (line 18)"
 issue: python/cpython#164085
 ---
-# email.utils.format_datetime emits a six-digit zone for sub-minute UTC offsets.
+# `email.utils.format_datetime` emits a six-digit zone for sub-minute UTC offsets
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

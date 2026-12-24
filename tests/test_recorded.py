@@ -62,7 +62,7 @@ def test_a_class_no_hint_describes_is_checked_from_the_objects_its_tests_made(pr
     assert code == 3
 
 
-def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
+def test_a_function_gets_what_its_tests_pass_with_small_changes_of_the_same_types(project):
     code = "def initials(row, size):\n    return row['name'].split()[size - 1][0]\n"
     tests = (
         "from names import initials\n"
@@ -70,9 +70,9 @@ def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
         "def test_one():\n    assert initials({'name': 'Plato'}, 1) == 'P'\n"
     )
     ended, out = project({"names.py": code, "test_names.py": tests}, "names.py", "--tests", "test_names.py")
-    assert "after initials({'name': 'Plato'}, 2)" in out
-    assert "if row takes what the tests give it" in out
-    # Each value came from a test, but no test passed the two together: that is a guess, so no verdict.
+    assert "IndexError: list index out of range at names.py:2" in out
+    assert "TypeError" not in out
+    # No test made that call, and no rule forbids the crash: no verdict.
     assert ended == 3
 
 
@@ -92,7 +92,10 @@ def test_only_the_calls_that_reach_outside_are_left_out(project):
         "def test_written(tmp_path):\n    assert save('b', tmp_path / 'x') == 'b'\n"
     )
     _, out = project({"store.py": code, "test_store.py": tests}, "store.py", "--tests", "test_store.py")
-    assert "of its argument lists: it changes files" in out or "calls no save" not in out
+    assert "without 2 of its argument lists: it writes a file" in out
+    assert "called 1 of store.py" in out
+    # What is left is still varied: an empty text.
+    assert "after save('', None)" in out
 
 
 def test_the_tests_leave_no_trace_in_the_code_under_check(project):
@@ -126,3 +129,108 @@ def test_a_small_change_to_what_a_test_passes_finds_the_crash(project):
     assert "not enough values to unpack" in out
     assert "after channels('rgb(" in out
     assert ended == 3
+
+
+def test_a_constant_that_turns_out_to_change_is_not_passed_over_in_silence(project):
+    code = (
+        "prices = {'tea': 3}\n\nclass Till:\n    def __init__(self):\n        self.open = True\n\n"
+        "    def raise_all(self):\n        for name in prices:\n            prices[name] += 1\n\n"
+        "    def cheap(self):\n        return [n for n in range(6)][prices['tea']]\n"
+    )
+    tests = (
+        "from till import Till\ndef test_it():\n    till = Till()\n    till.raise_all()\n    assert till.cheap() == 4\n"
+    )
+    _, out = project({"till.py": code, "test_till.py": tests}, "till.py", "--tests", "test_till.py")
+    assert "after Till.raise_all(), then Till.raise_all(), then Till.raise_all(), then Till.cheap()" in out
+
+
+def test_an_object_whose_copy_never_ends_costs_only_itself(project):
+    code = (
+        "class Endless:\n    def __deepcopy__(self, memo):\n        while True:\n            pass\n\n"
+        "def size(thing, count):\n    return [1, 2][count]\n"
+    )
+    tests = "from sizes import Endless, size\ndef test_it():\n    size(Endless(), 0)\n    assert size('a', 1) == 2\n"
+    _, out = project({"sizes.py": code, "test_sizes.py": tests}, "sizes.py", "--tests", "test_sizes.py")
+    assert "IndexError: list index out of range" in out
+
+
+def test_a_project_that_is_a_pytest_plugin_itself_is_recorded_too(project):
+    files = {
+        "twice.py": "def double(x: int):\n    return x * 2\n",
+        "conftest.py": 'pytest_plugins = ["twice"]\n',
+        "pytest.ini": "[pytest]\nfilterwarnings = error\n",
+        "test_twice.py": "from twice import double\ndef test_double():\n    assert double(2) == 4\n",
+    }
+    _, out = project(files, "twice.py", "--tests", "test_twice.py")
+    assert "Ran 1 tests to see" in out
+
+
+def test_every_path_a_test_reaches_is_varied_however_late_the_test(project):
+    code = (
+        "def say(number, language):\n"
+        "    if language == 'late':\n        whole, part = str(number).split('.')\n"
+        "        return whole + ' and ' + part\n"
+        "    return str(number) + language\n"
+    )
+    early = "".join(f"def test_{n}():\n    assert say({n}, 'l{n}')\n" for n in range(700))
+    tests = f"from say import say\n{early}def test_z():\n    assert say(1.5, 'late') == '1 and 5'\n"
+    _, out = project({"say.py": code, "test_say.py": tests}, "say.py", "--tests", "test_say.py")
+    assert "ValueError: not enough values to unpack (expected 2, got 1)" in out
+
+
+def test_what_every_caller_expects_is_no_finding(project):
+    code = (
+        "class Pile:\n    def __init__(self):\n        self.items = ['a']\n\n"
+        "    def pop(self):\n        return self.items.pop()\n\n    def last(self):\n        return self.items[-1]\n"
+    )
+    tests = "from pile import Pile\ndef test_it():\n    p = Pile()\n    assert p.last() == p.pop() == 'a'\n"
+    _, out = project({"pile.py": code, "test_pile.py": tests}, "pile.py", "--tests", "test_pile.py")
+    assert "after Pile.pop(), then Pile.last()" in out
+    assert "after Pile.pop(), then Pile.pop()" not in out
+
+
+def test_a_base_class_no_test_makes_an_object_of_is_not_judged_by_one(project):
+    code = (
+        "class Base:\n    size = None\n\n    def double(self):\n        return self.size * 2\n\n"
+        "class Small(Base):\n    size = 1\n"
+    )
+    tests = "from sizes import Small\ndef test_it():\n    assert Small().double() == 2\n"
+    _, out = project({"sizes.py": code, "test_sizes.py": tests}, "sizes.py", "--tests", "test_sizes.py")
+    assert "tla-py doesn't check the class Base: its tests only make objects of the classes built on it" in out
+    assert "TypeError" not in out
+
+
+def test_one_function_that_fails_in_two_places_is_reported_twice(project):
+    code = "def pick(row, kind):\n    if kind == 'a':\n        return row[2]\n    return 6 // len(row)\n"
+    tests = (
+        "from pick import pick\ndef test_it():\n"
+        "    assert pick([1, 2, 3], 'a') == 3\n    assert pick([1, 2, 3], 'b') == 2\n"
+    )
+    _, out = project({"pick.py": code, "test_pick.py": tests}, "pick.py", "--tests", "test_pick.py")
+    assert "IndexError: list index out of range at pick.py:3" in out
+    assert "ZeroDivisionError: integer division or modulo by zero at pick.py:4" in out
+
+
+def test_what_neither_a_test_nor_a_hint_describes_is_left_out_by_name(project):
+    code = "def used(text):\n    return text[0]\n\ndef unused(row):\n    return row['a'][5]\n"
+    tests = "from two import used\ndef test_it():\n    assert used('ab') == 'a'\n"
+    _, out = project({"two.py": code, "test_two.py": tests}, "two.py", "--tests", "test_two.py")
+    assert "tla-py calls no unused: its tests never call it, and it has no type hints" in out
+
+
+def test_an_error_a_library_made_to_be_raised_is_no_finding(project):
+    code = "import json\n\ndef first(text):\n    return json.loads(text)[0]\n"
+    tests = "from read import first\ndef test_it():\n    assert first('[1, 2]') == 1\n"
+    _, out = project({"read.py": code, "test_read.py": tests}, "read.py", "--tests", "test_read.py")
+    assert "JSONDecodeError" not in out
+    assert "IndexError: list index out of range at read.py:4" in out
+
+
+def test_more_failing_places_than_are_shown_are_counted(project):
+    lines = "".join(f"    if at == {n}:\n        return row[{n}]\n" for n in range(8))
+    code = f"def pick(row, at):\n{lines}    return None\n"
+    calls = [f"def test_{n}():\n    assert pick([0, 1, 2, 3, 4, 5, 6, 7], {n}) == {n}\n" for n in range(8)]
+    tests = f"from pick import pick\n{''.join(calls)}"
+    _, out = project({"pick.py": code, "test_pick.py": tests}, "pick.py", "--tests", "test_pick.py")
+    assert out.count("IndexError: list index out of range at pick.py") == 5
+    assert "and 3 more places where calls fail" in out

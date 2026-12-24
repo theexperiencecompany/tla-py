@@ -160,10 +160,10 @@ Worth a look: tla-py also called 4 of Cart with what the tests pass, varied. The
 ```
 
 - **What it takes from them:** the arguments of every call that returned, and the objects your methods were called on. A call that raised was a test of the error, so it is left out.
-- **What it tries:** those calls, mixed with one another, in other orders, and with small changes: `"rgb(1, 2, 3)"` also becomes `"rgb()"`. A change is kept when it runs a line no other call ran, or fails in a new way.
-- **What decides the verdict:** only the rules you wrote. A crash that no rule forbids is listed under "Worth a look".
+- **What it tries:** those calls in other orders, and with small changes that keep each value's type: `"rgb(1, 2, 3)"` also becomes `"rgb()"`. A change is kept when it runs a line no other call ran, or fails in a new way.
+- **What decides the verdict:** only the rules you wrote. A crash that no rule forbids is listed under "Worth a look", once for each line that fails. Errors every caller expects are left out: one the code raises itself, a missing file, `pop` with nothing left.
 - **Safety:** a call that would write a file, use the network or start a process is left out, even when a test made it. The tests themselves run as they always do.
-- **Limits:** the code is checked by running the Python, not with TLC. An object that can't be copied, one holding an open socket say, is left out. pytest must be installed beside tla-py. `--tests` can be given more than once, and takes anything pytest does: a folder, a file or one test.
+- **Limits:** the code is checked by running the Python, not with TLC. An object that can't be copied, one holding an open socket say, is left out, and so is a function that no test calls and no type hint describes. The search for crashes in a file or class stops after 15 seconds, and says so. pytest must be installed beside tla-py. `--tests` can be given more than once, and takes anything pytest does: a folder, a file or one test.
 
 ## Checking a class
 
@@ -210,7 +210,7 @@ tla-py can't try every possible `int` or `str`, so it tries a few values of each
 | `Literal[...]` | exactly the values you list |
 | `list[T]`, `tuple[T, ...]` | every list of `T` up to 3 long |
 | `set[T]`, `dict[K, V]` | every set or dict with up to 3 keys |
-| `tuple[A, B]`, `Enum`, `X \| None` | every combination |
+| `tuple[A, B]`, `Enum`, `X | None` | every combination |
 | dataclass, Pydantic model, attrs class, `TypedDict`, `NamedTuple` | every combination of field values the class accepts |
 | `*args: T`, `**kwargs: T` | every tuple of `T` up to 3 long; every dict of `T` under keys `a`, `b` |
 

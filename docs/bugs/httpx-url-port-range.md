@@ -12,7 +12,7 @@ found_by: boundary
 issue: none
 issue_reason: skipped
 ---
-# httpx.URL accepts out-of-range ports such as 65536 and -1.
+# `httpx.URL` accepts out-of-range ports such as `65536` and `-1`
 
 `URL("http://example.com:65536")` and `URL("http://example.com:-1")` succeed instead of raising `InvalidURL`, and `URL("http://example.com:99999").port` returns `99999`. TCP ports are 16-bit numbers from 0 through 65535.
 

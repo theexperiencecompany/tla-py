@@ -11,7 +11,7 @@ blocked: "tla-py can't translate the call to parse_color (line 8)"
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 leaves negative hsl() saturation unclamped.
+# tinycss2 leaves negative `hsl()` saturation unclamped
 
 `parse_color("hsl(0 -50% 50%)")` returns saturation -50, and converting to sRGB yields `(0.25, 0.75, 0.75)` instead of gray. CSS Color 4 explicitly requires negative saturation to be clamped to 0% at parsed-value time.
 

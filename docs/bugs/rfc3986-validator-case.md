@@ -11,7 +11,7 @@ blocked: "in rfc3986.api.uri_reference: tla-py can't translate the call to rfc39
 found_by: case-insensitive component contract
 issue: python-hyper/rfc3986#175
 ---
-# rfc3986 Validator rejects allowed schemes and hosts when the URI writes them in uppercase.
+# rfc3986 Validator rejects allowed schemes and hosts when the URI writes them in uppercase
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

@@ -21,7 +21,8 @@ from tla_py.classes import (
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
 from tla_py.display import show
-from tla_py.doubts import doubts_of, without_guesses, without_refused
+from tla_py.doubts import SEARCH_SECONDS, doubts_of, without_guesses, without_refused
+from tla_py.evidence import Guess
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded
@@ -46,6 +47,8 @@ EXIT_UNTRANSLATABLE = 3
 EXIT_DISAGREEMENT = 4
 EXIT_TLC_FAILED = 5
 MAX_STATES = 1_000_000
+# How many states are searched for crashes with what the tests pass: a call crashes after a few others or not at all.
+SEEN_STATES = 300
 _CHECKER_NAMES = {"tlc": "TLC", "manyan": "Manyan"}
 
 EXIT_CODES = {
@@ -163,9 +166,10 @@ def _check_class(model: Model, options: argparse.Namespace) -> int | None:
 
     if options.replay is not None:
         return _replay_class(model, options, real_code)
-    for skipped, reason in model.skipped:
-        print(f"tla-py calls no {skipped}: {reason}")
+    _say_skipped(model)
     certain = without_guesses(model)
+    if certain is None and model.recorded is not None:
+        _say_notes(model)
     code = None
     if certain is not None and (certain.actions or certain.properties):
         _say_notes(certain)
@@ -182,6 +186,8 @@ def _check_class(model: Model, options: argparse.Namespace) -> int | None:
         _report(checked.model, checked.result, time.monotonic() - started, replay_options=_replay_options(options))
         code = EXIT_CODES[checked.result.outcome]
     if not code and _has_guesses(model):
+        if model.recorded is not None:
+            settings["max_states"] = options.max_states or SEEN_STATES
         _look_further(model, lambda whole: check_class(whole, run, UNCHECKABLE).result, options)
     return code
 
@@ -208,9 +214,16 @@ def _has_guesses(model: Model) -> bool:
 
 
 def _say_notes(model: Model) -> None:
+    """Say how the inputs of what is called were narrowed; a guess is said beside what it leads to."""
     for name, found in model.notes.items():
         for note in found:
-            print(f"tla-py calls {name}: {note}")
+            if not isinstance(note, Guess):
+                print(f"tla-py calls {name}: {note}")
+
+
+def _say_skipped(model: Model) -> None:
+    for name, reason in model.skipped:
+        print(f"tla-py calls no {name}: {reason}")
 
 
 def _look_further(model: Model, run: Callable[[Model], Result], options: argparse.Namespace) -> None:
@@ -225,19 +238,25 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
         print(f"tla-py calls {what}, but can't follow them: {error}")
         return
-    if not doubts:
-        print(f"tla-py also called {what}: nothing to report. Type hints make them part of the verdict.")
+    if not doubts.is_complete:
+        print(f"tla-py stopped looking for crashes after {SEARCH_SECONDS:g} seconds: there may be more.")
+    if not doubts.found:
+        advice = "Type hints make them part of the verdict." if model.recorded is None else "A rule makes it a verdict."
+        print(f"tla-py also called {what}: nothing to report. {advice}")
         return
     reason = "a guess may be wrong" if model.recorded is None else "no rule or test says they may not happen"
     print(f"Worth a look: tla-py also called {what}. These don't fail the check, as {reason}.")
-    for doubt in doubts:
+    for doubt in doubts.found:
         steps = [step.label for step in doubt.result.trace if step.label != INITIAL_LABEL]
         print(f"  {doubt.result.message}")
         print(f"    after {', then '.join(steps)}")
         for reason in doubt.goes_by:
-            print(f"    if {reason}")
+            if not reason.is_from_tests:
+                print(f"    if {reason}")
         if doubt.result.replay:
             print(f"    {_replay_command(model, doubt.result, _replay_options(options))}")
+    if doubts.others:
+        print(f"  and {doubts.others} more places where calls fail")
 
 
 def _check_functions(
@@ -253,6 +272,8 @@ def _check_functions(
     if (has_certain and code != 0) or options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
         return code
     settings, real_code = _settings(model, options)
+    if model.recorded is not None:
+        settings["max_states"] = options.max_states or SEEN_STATES
 
     def run(whole: Model) -> Result:
         with tracking_only_here(whole.module, whole.untouched):
@@ -262,7 +283,11 @@ def _check_functions(
             tracked.untouched.verify()
             return result
 
-    if not has_certain:
+    if not has_certain and model.recorded is not None:
+        _say_skipped(model)
+        _say_notes(model)
+        print(f"Checking {model.path.name}: it has no rules, so this looks only for calls that crash.")
+    elif not has_certain:
         print(f"Checking {model.path.name}: no action or rule in it is certain, only what tla-py worked out.")
     _look_further(model, run, options)
     return code
@@ -271,8 +296,8 @@ def _check_functions(
 def _replay_guarded(
     model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
 ) -> int:
-    """Replay a schedule, under the guard when it makes a call with a guessed input."""
-    guessed = {action.name for action in model.actions if action.is_guessed}
+    """Replay a schedule, under the guard when it makes a call with a guessed input or one from a test."""
+    guessed = {action.name for action in model.actions if action.is_guessed or model.recorded is not None}
     if not guessed & set(options.replay.replace(";", " ").split()):
         return _check_certain(model, options, tlc_options, tlc_settings)
     try:
@@ -290,8 +315,7 @@ def _check_certain(
     model, tracked = track(model)
     for name in tracked:
         print(f"tla-py tracks {name} as state: this model's calls change it")
-    for name, reason in model.skipped:
-        print(f"tla-py calls no {name}: {reason}")
+    _say_skipped(model)
     for name, reason in model.untracked:
         print(f"tla-py tracks no {name} as state: {reason}")
     _say_notes(model)

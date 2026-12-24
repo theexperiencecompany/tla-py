@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the method .to_csv (line 13)"
 found_by: empty collection contract
 ---
-# BoxList([]).to_csv() raises IndexError instead of returning an empty CSV string.
+# `BoxList([]).to_csv()` raises `IndexError` instead of returning an empty CSV string
 
 `BoxList([]).to_csv()` raises `IndexError: list index out of range`, because `_to_csv` reads `box_list[0]` before checking whether the list has any rows. An empty `BoxList` should serialize to an empty CSV string, just as `BoxList([]).to_json()` returns `"[]"`.
 

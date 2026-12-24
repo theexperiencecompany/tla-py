@@ -23,19 +23,20 @@ from pathlib import Path
 from tla_py.callables import NotAFunctionError, resolve
 from tla_py.classes import methods_of, own_bases, own_classes, put_back
 from tla_py.evidence import evidence_of
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
-from tla_py.guard import CALL_ERRORS
+from tla_py.fingerprint import fingerprint
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.model import ModelError, import_file
 from tla_py.outside import Outside
 from tla_py.snapshot import Snapshot
 
 # sys.monitoring gives 0 to 2 and 5 to debuggers, coverage, profilers and optimizers.
 TOOL = 4
-# How many calls of one function are copied: in all, and in one test, so that one long test doesn't take every place.
-COPIED = 400
-COPIED_PER_TEST = 8
+# How many calls of one function are copied: in all, and in one test, so that the first tests don't take every place.
+COPIED = 5_000
+COPIED_PER_TEST = 4
 # Copying and comparing what one function is given may take this long in all: some of it holds half the program.
 COPY_SECONDS = 0.5
+ONE_COPY_SECONDS = 0.1
 SHOWN_LINES = 15
 EVENTS = sys.monitoring.events
 
@@ -104,12 +105,17 @@ class _Recorder:
         for module in self.found.modules.values():
             self._watch(module)
         options = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
+        # The files under check are imported already; a project that is a pytest plugin itself is warned of that.
+        options += ["-W", "ignore::pytest.PytestAssertRewriteWarning"]
         if importlib.util.find_spec("xdist") is not None:
             # Its workers are other processes, where nothing could be recorded.
             options.append("-n0")
         said = io.StringIO()
         with self._listening(), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-            pytest.main([*options, *tests], plugins=[self])
+            try:
+                pytest.main([*options, *tests], plugins=[self])
+            except Exception as error:
+                raise TestsError(f"pytest itself failed: {type(error).__name__}: {error}") from error
         if not self.found.ran:
             last = "\n".join(f"  {line}" for line in said.getvalue().splitlines()[-SHOWN_LINES:])
             raise TestsError(f"no test ran. pytest said:\n{last}")
@@ -134,8 +140,8 @@ class _Recorder:
             self.classes.add(cls)
             for name, method in methods_of(cls):
                 # A static method gets no object, and a class method gets the class.
-                is_bound = isinstance(inspect.getattr_static(cls, name), staticmethod | classmethod)
-                self._add(inspect.unwrap(method), is_method=not is_bound)  # type: ignore[arg-type]
+                is_method = not isinstance(inspect.getattr_static(cls, name), staticmethod | classmethod)
+                self._add(inspect.unwrap(method), is_method=is_method)  # type: ignore[arg-type]
 
     def _add(self, function: object, *, is_method: bool) -> None:
         if isinstance(function, types.FunctionType):
@@ -201,16 +207,18 @@ class _Recorder:
         item.copies += 1
         with self._timed(item):
             try:
-                return copy.deepcopy(value)
-            except CALL_ERRORS:
+                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
+                    return copy.deepcopy(value)
+            except (*CALL_ERRORS, RefusedCallError):
                 return None
 
     def _is_new(self, item: _Watched, value: object, keys: set[object]) -> bool | None:
         """Whether no value like this one was kept yet; None when it can't be compared."""
         with self._timed(item):
             try:
-                key = fingerprint(value)
-            except (UnsupportedValueError, *CALL_ERRORS):
+                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
+                    key = fingerprint(value)
+            except (*CALL_ERRORS, RefusedCallError):
                 return None
         if key in keys:
             return False

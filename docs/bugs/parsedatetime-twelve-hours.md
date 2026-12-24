@@ -11,7 +11,7 @@ blocked: "in __tlapy_parsedatetime_Calendar____init__: Constants defines __getat
 found_by: vocabulary
 issue: bear/parsedatetime#308
 ---
-# Calendar.parseDT('twelve hours') returns 08:00, not 20:00.
+# `Calendar.parseDT('twelve hours')` returns `08:00`, not `20:00`
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

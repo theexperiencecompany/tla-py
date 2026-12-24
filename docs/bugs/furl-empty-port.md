@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't translate the call to furl (line 10)"
 issue: gruns/furl#229
 ---
-# furl rejects an empty port even though RFC 3986 allows it.
+# furl rejects an empty port even though RFC 3986 allows it
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

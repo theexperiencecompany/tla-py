@@ -22,37 +22,41 @@ FRUITLESS = 300
 KEPT = 30
 WORDS = re.compile(r"\w+|\s+|[^\w\s]")
 PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
-MARKS = (" ", "\t", "\n", "\\", "/", ".", ",", "%", "'", '"', "-", "(", ")", "0", "é", "\ufeff", "\x00")
-INTEGERS = (0, -1, 1, 10, 2**31, 2**63)
+MARKS = (" ", "\t", "\n", "\\", "/", ".", ",", "%", "'", '"', "-", "(", ")", "0", "é", "\ufeff")
+# No large ones: a list that long fills the memory in one step, which nothing can interrupt.
+INTEGERS = (0, -1, 1, 10, 1_000)
 FLOATS = (0.0, -0.0, 1e-7, 0.1, 1e21)
 
 Arguments = tuple[object, ...]
 
 
-def variations(name: str, seeds: Sequence[Arguments], call: Callable[[Arguments], object | None]) -> list[Arguments]:
-    """The changed argument lists worth keeping; call makes one call and tells how it failed, if it did."""
+def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments], object | None]) -> list[Arguments]:
+    """The calls seen that between them run every line the seen ones do, then the changed ones worth keeping.
+
+    call makes one call and tells how it failed, if it did.
+    """
     choose = random.Random(name)  # noqa: S311 - the same changes on every run, not a secret
-    pool = list(seeds)
-    kept: list[Arguments] = []
+    pool: list[Arguments] = []
     failures: set[object] = set()
-    fruitless = 0
+
+    def is_news(arguments: Arguments) -> bool:
+        lines.clear()
+        failure = call(arguments)
+        if not lines and failure in failures:
+            return False
+        failures.add(failure)
+        pool.append(arguments)
+        return True
+
     with _new_lines() as lines:
-        for arguments in seeds:
-            failures.add(call(arguments))
-        for _ in range(TRIED if any(map(_can_vary, seeds)) else 0):
-            if fruitless == FRUITLESS or len(kept) == KEPT:
+        for arguments in seen:
+            is_news(arguments)
+        most, fruitless = len(pool) + KEPT, 0
+        for _ in range(TRIED if any(map(_can_vary, pool)) else 0):
+            if fruitless == FRUITLESS or len(pool) == most:
                 break
-            changed = _changed(choose.choice(pool), pool, choose)
-            lines.clear()
-            failure = call(changed)
-            if not lines and failure in failures:
-                fruitless += 1
-                continue
-            fruitless = 0
-            failures.add(failure)
-            pool.append(changed)
-            kept.append(changed)
-    return kept
+            fruitless = 0 if is_news(_changed(choose.choice(pool), pool, choose)) else fruitless + 1
+    return pool
 
 
 @contextlib.contextmanager
@@ -82,8 +86,11 @@ def _changed(arguments: Arguments, pool: Sequence[Arguments], choose: random.Ran
     """The arguments with one of them changed, or taken from another call."""
     places = [position for position, value in enumerate(arguments) if _can_vary((value,))]
     position = choose.choice(places or range(len(arguments)))
-    borrows = not places or choose.random() < 0.1
-    value = choose.choice(pool)[position] if borrows else _vary(arguments[position], choose)
+    value = arguments[position]
+    other = choose.choice(pool)[position]
+    # Another call's value only where it is of the same kind: values of two tests seldom fit together otherwise.
+    borrows = type(other) is type(value) and choose.random() < 0.25
+    value = other if borrows else _vary(value, choose)
     return (*arguments[:position], value, *arguments[position + 1 :])
 
 
@@ -97,7 +104,7 @@ def _vary(value: object, choose: random.Random) -> object:
         case bool():
             return not value
         case int():
-            return choose.choice((*INTEGERS, value + 1, value - 1, -value, value * 10))
+            return choose.choice((*INTEGERS, value + 1, value - 1, -value))
         case float():
             return choose.choice((*FLOATS, -value, value * 1000, float(int(value)) if abs(value) < 2**53 else 0.0))
         case str() if type(value) is str:

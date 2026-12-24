@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate the method .to_csv (line 16)"
 found_by: dictionary equality contract
 ---
-# BoxList.to_csv() rejects rows with the same keys in a different order.
+# `BoxList.to_csv()` rejects rows with the same keys in a different order
 
 `BoxList([{"a": 1, "b": 2}, {"b": 4, "a": 3}]).to_csv()` raises `BoxError: BoxList must contain the same dictionary structure for every item to convert to csv`. The two rows have the same keys and equal-looking structure, only their insertion order differs.
 

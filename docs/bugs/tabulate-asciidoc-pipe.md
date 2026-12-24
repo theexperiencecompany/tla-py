@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: tla-py can't translate a call that changes state inside ListComp (line 1708); call it in a statement of its own"
 found_by: escaping contract
 ---
-# tabulate([["a|b", "c"]], tablefmt="asciidoc") leaves the pipe unescaped and splits the cell.
+# `tabulate([["a|b", "c"]], tablefmt="asciidoc")` leaves the pipe unescaped and splits the cell
 
 With `tablefmt="asciidoc"`, a cell containing a pipe is emitted unescaped: the row becomes `| a|b  | c` for a two-column table. AsciiDoc uses `|` as the cell separator, so this row has three separators and parses as three cells (`a`, `b`, `c`)—or an extra cell—instead of two.
 

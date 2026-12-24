@@ -16,11 +16,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
-from tla_py.copying import LOCKS
 from tla_py.display import show
 from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.fingerprint import UnsupportedValueError, top_level_key
 from tla_py.guard import CALL_ERRORS
 from tla_py.hints import type_hints
 from tla_py.outside import Outside
@@ -135,6 +134,10 @@ class Model:
         """True when some action starts an async call, so states hold tasks in flight."""
         return any(action.is_async for action in self.actions)
 
+    @property
+    def has_rules(self) -> bool:
+        return bool(self.properties or self.declarations.temporal or self.declarations.step_rules)
+
     def restore(self, state: State) -> None:
         """Bind the module's globals to a fresh copy of the state."""
         for clear in self.untouched.clear_caches:
@@ -248,6 +251,10 @@ def load_model(path: Path, recorded: "Recorded | None" = None) -> Model:
         if name not in action_names:
             raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
+    if recorded is not None and outside.has_values:
+        constants = outside.add_constants(module, {*written, *unset_values})
+        state_names = tuple(name for name in state_names if name not in constants)
+        base = {name: value for name, value in base.items() if name not in constants}
     starts, is_every = combined(list(unset_values.values()))
     if not is_every:
         notes["starting states"] = (f"{len(starts)}, a sample of what {', '.join(unset_values)} may hold",)
@@ -412,10 +419,8 @@ def _is_data(value: object) -> bool:
 
 def _untrackable(value: object) -> str:
     """Return why tla-py can't copy and compare a value across states, or an empty string."""
-    if isinstance(value, LOCKS):
-        return "a lock by itself is no state of the model"
     try:
-        fingerprint(copy.deepcopy(value))
+        top_level_key(copy.deepcopy(value))
     except (UnsupportedValueError, TypeError) as error:
         return str(error)
     except CALL_ERRORS as error:

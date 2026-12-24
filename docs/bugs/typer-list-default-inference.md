@@ -10,7 +10,7 @@ engine: python
 blocked: "tla-py can't check model.py with TLC: _PathParents.__getitem__ changes state, which tla-py doesn't translate (line 31)"
 found_by: default type inference contract
 ---
-# Typer infers a list default [1, 2] as int and rejects its own default.
+# Typer infers a list default `[1, 2]` as `int` and rejects its own default
 
 An unannotated command `def main(values=[1, 2])` is given an `int` annotation by Typer, so running it with no arguments fails with `Invalid value for '--values': Input should be a valid integer`. A list default `[]` is inferred as `str`, so the default is passed as the string `"[]"` instead of an empty list.
 

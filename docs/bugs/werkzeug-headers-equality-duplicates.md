@@ -12,7 +12,7 @@ found_by: equality contract
 issue: none
 issue_reason: skipped
 ---
-# werkzeug Headers equality ignores duplicate header occurrences.
+# werkzeug Headers equality ignores duplicate header occurrences
 
 `Headers([("X-Test", "1")]) == Headers([("X-Test", "1"), ("X-Test", "1")])` returns `True` even though one header has two occurrences of `X-Test` and the other has one. The number of header fields is part of a header collection's value.
 

@@ -53,6 +53,7 @@ class Guess(str):
     """A note saying what tla-py took an input to be, so that whatever used it is known to rest on a guess."""
 
     kinds: frozenset[type] = frozenset()
+    is_from_tests = False
 
     @classmethod
     def about(cls, what: str, taken: "OneOf") -> "Guess":
@@ -64,6 +65,7 @@ class Guess(str):
     def seen(cls, name: str, values: Iterable[object]) -> "Guess":
         note = cls(f"{name} takes what the tests give it, and here with other arguments or after other calls")
         note.kinds = frozenset(map(type, values))
+        note.is_from_tests = True
         return note
 
 

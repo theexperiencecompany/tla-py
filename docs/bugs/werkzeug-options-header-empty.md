@@ -12,7 +12,7 @@ found_by: round trip
 issue: none
 issue_reason: skipped
 ---
-# parse_options_header discards parameters when the primary header value is empty.
+# `parse_options_header` discards parameters when the primary header value is empty
 
 `dump_options_header("", {"a": "a"})` returns `"; a=a"`, but `parse_options_header("; a=a")` returns `("", {})`, losing the parameter `a`. `dump_options_header` and `parse_options_header` document themselves as reverses of each other.
 

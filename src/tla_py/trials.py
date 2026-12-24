@@ -15,11 +15,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tla_py.domains import UnlistableTypeError, spread
+from tla_py.domains import UnlistableTypeError, distinct, spread
 from tla_py.evidence import Evidence, evidence_of
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
-from tla_py.raising import is_raised_by_statement
+from tla_py.raising import is_raised_by_statement, place_of
 from tla_py.signatures import arguments_of, calls_seen, parameter_domains
 from tla_py.usage import Use
 from tla_py.varied import variations
@@ -30,8 +30,8 @@ if TYPE_CHECKING:
 ROUNDS = 8
 CALLS = 8
 CALL_SECONDS = 0.25
-# How many of the tests' calls their variations start from.
-SEEDS = 24
+# How many of the tests' calls are made again, to find the few that between them do all the others do.
+SEEN_AGAIN = 600
 # A guess stands when at least this share of its calls end the way a call may.
 ENOUGH = 0.5
 MAX_STEPS = 50
@@ -65,6 +65,15 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
         if not action.is_guessed and model.recorded is None:
             actions.append(action)
             continue
+        if (
+            action.is_guessed
+            and model.recorded is not None
+            and not model.has_rules
+            and not evidence_of(action.definition).seen
+        ):
+            skipped.append((action.name, "its tests never call it, and it has no type hints"))
+            notes.pop(action.name, None)
+            continue
         with model.untouched.watching():
             found = _settle(model, action)
         if isinstance(found, str):
@@ -85,27 +94,22 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
 
 def _with_variations(model: "Model", action: "Action") -> "Action":
     """The action with the calls that changing what the tests pass leads to, when they do something new."""
-    seeds = calls_seen(action.definition, inspect.signature(action.function).parameters)
+    seen = calls_seen(action.definition, inspect.signature(action.function).parameters)
 
     def failure(arguments: tuple[object, ...]) -> object | None:
         ending = _ending(model, action, arguments)
         if isinstance(ending, str) or ending.error is None:
             return ending if isinstance(ending, str) else None
-        return type(ending.error), _place(ending.error)
+        return type(ending.error), place_of(ending.error)
 
-    allowed = [arguments for arguments in spread(seeds, SEEDS) if not isinstance(failure(arguments), str)]
-    if not allowed:
-        return action
     with model.untouched.watching():
-        kept = [found for found in variations(action.name, allowed, failure) if not isinstance(failure(found), str)]
-    return replace(action, argument_lists=(*action.argument_lists, *kept)) if kept else action
-
-
-def _place(error: BaseException) -> tuple[str, int]:
-    trace = error.__traceback__
-    while trace is not None and trace.tb_next is not None:
-        trace = trace.tb_next
-    return (trace.tb_frame.f_code.co_filename, trace.tb_lineno) if trace is not None else ("", 0)
+        found = variations(action.name, spread(seen, SEEN_AGAIN), failure)
+        kept = [arguments for arguments in found if not isinstance(failure(arguments), str)]
+    if not kept:
+        return action
+    # A rule must hold for every value the hints allow; a crash counts only for calls like the ones a test makes.
+    lists = distinct([*action.argument_lists, *kept]) if model.has_rules else kept
+    return replace(action, argument_lists=tuple(lists), is_guessed=action.is_guessed and model.has_rules)
 
 
 def _under_guard(function: Callable[..., object]) -> Callable[..., object]:

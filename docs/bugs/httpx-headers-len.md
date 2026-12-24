@@ -12,7 +12,7 @@ found_by: mapping length contract
 issue: none
 issue_reason: skipped
 ---
-# len(httpx.Headers) counts duplicate header lines instead of distinct keys.
+# `len(httpx.Headers)` counts duplicate header lines instead of distinct keys
 
 `len(Headers([("x-test", "1"), ("x-test", "2")]))` returns `2`, while `list(headers)` and `list(headers.keys())` both contain only `["x-test"]`. `Headers` is a mapping of header names to values, so its length should equal the number of keys.
 

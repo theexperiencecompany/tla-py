@@ -12,7 +12,7 @@ found_by: idempotent
 issue: none
 issue_reason: skipped
 ---
-# tinycss2 serializes a closing bracket inside an unclosed string in a block.
+# tinycss2 serializes a closing bracket inside an unclosed string in a block
 
 `serialize(parse_component_value_list('("'))` returns `'(")'`, so the closing parenthesis is absorbed into the string when the result is parsed again; a second round trip returns `'("))'`. The same happens for `[]` and `{}` blocks, and for nested functions such as `calc(("`.
 

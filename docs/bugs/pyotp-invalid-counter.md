@@ -11,7 +11,7 @@ engine: python
 blocked: "tla-py can't translate the method .endswith (line 8)"
 issue: pyauth/pyotp#220
 ---
-# pyotp.parse_uri accepts negative and oversized HOTP counters.
+# `pyotp.parse_uri` accepts negative and oversized HOTP counters
 
 <!-- status:start -->
 <div class="bug-status-block" markdown>

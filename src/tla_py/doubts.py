@@ -6,8 +6,10 @@ which alone gives the verdict, then with the guessed ones too. What only the sec
 
 import contextlib
 import functools
+import math
+import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from tla_py.evidence import Guess
 from tla_py.fingerprint import BUILT_IN
@@ -23,6 +25,8 @@ MAX_DOUBTS = 5
 MAX_RUNS = 25
 # What Python's own containers call the methods that refuse what isn't there.
 CONTAINER_METHODS = frozenset({"pop", "popitem", "popleft", "remove", "index", "update"})
+# How long one search for crashes with the tests' inputs may take; it says so when it was cut short.
+SEARCH_SECONDS = 15.0
 FINDINGS = frozenset({Outcome.INVARIANT, Outcome.STEP_RULE, Outcome.EXCEPTION, Outcome.TEMPORAL})
 
 
@@ -32,7 +36,7 @@ class Doubt:
 
     result: Result
     action: Action
-    goes_by: tuple[str, ...]
+    goes_by: tuple[Guess, ...]
 
 
 def without_guesses(model: Model) -> Model | None:
@@ -40,9 +44,7 @@ def without_guesses(model: Model) -> Model | None:
 
     A project's tests promise nothing of a call they don't make, so with their inputs only a declared rule is certain.
     """
-    declared = model.declarations
-    has_rules = model.properties or declared.temporal or declared.step_rules
-    if model.is_guessed or (model.recorded is not None and not has_rules):
+    if model.is_guessed or (model.recorded is not None and not model.has_rules):
         return None
     actions = tuple(action for action in model.actions if not action.is_guessed)
     guessed = {action.name for action in model.actions} - {action.name for action in actions}
@@ -52,17 +54,32 @@ def without_guesses(model: Model) -> Model | None:
     return replace(model, actions=actions, notes=notes)
 
 
-def doubts_of(model: Model, run: Callable[[Model], Result]) -> list[Doubt]:
-    """What the whole model leads to, its guesses included, one finding for each place that fails.
+def doubts_of(model: Model, run: Callable[[Model], Result]) -> tuple[list[Doubt], bool]:
+    """What the whole model leads to, its guesses included, one finding for each place that fails; and whether all of it
+    was searched.
 
-    An error about the guessed input itself says the guess was wrong, and nothing of the code: that call is no step.
+    One search notes every place, then one for each place finds the shortest way there.
     """
+    search = _Search(seconds=math.inf if model.recorded is None else SEARCH_SECONDS)
+    model = replace(model, actions=tuple(_watched(search, model, action) for action in model.actions))
+    found, model = _noted(search, model, run)
+    for kind in list(search.places)[: MAX_DOUBTS - len(found)]:
+        search.start(wanted=kind)
+        result, *_ = _run_guarded(model, run)
+        if result is not None and result.error is not None and _kind(result.error) == kind:
+            blamed = _last_doubtful(model, result)
+            if blamed is not None:
+                found.append(Doubt(result, blamed, _guesses(model, blamed)))
+    return found, not search.is_cut_short
+
+
+def _noted(search: "_Search", model: Model, run: Callable[[Model], Result]) -> tuple[list[Doubt], Model]:
+    """Search once, noting where calls fail; return what else ended it, a broken rule say, and the model without that."""
     found: list[Doubt] = []
-    known: set[object] = set()
-    model = replace(model, actions=tuple(_past(known, model, action) for action in model.actions))
     for _ in range(MAX_RUNS):
         if not model.actions or len(found) == MAX_DOUBTS:
             break
+        search.start()
         result, refused, _ = _run_guarded(model, run)
         if result is None:
             # Nobody asked for this call: one that would reach outside is left out.
@@ -77,28 +94,56 @@ def doubts_of(model: Model, run: Callable[[Model], Result]) -> list[Doubt]:
         guesses = _guesses(model, blamed)
         if result.error is None or not _is_wrong_guess(result.error, guesses):
             found.append(Doubt(result, blamed, guesses))
-        if result.error is not None and result.trace[-1].label.startswith(f"{blamed.name}(") and not blamed.is_async:
-            known.add(_kind(result.error))
-        else:
-            model = replace(model, actions=tuple(action for action in model.actions if action is not blamed))
-    return found
+        model = replace(model, actions=tuple(action for action in model.actions if action is not blamed))
+    return found, model
 
 
-def _past(known: set[object], model: Model, action: Action) -> Action:
-    """The action with its calls no step where they end in a known error, or one that says nothing of the code."""
+class _TimeUpError(BaseException):
+    """The search took as long as it may; a BaseException, so no code under check can take it for its own."""
+
+
+@dataclass
+class _Search:
+    """What the calls of a model do with an error: note its place and go on, or stop at the one place wanted."""
+
+    seconds: float
+    places: dict[object, None] = field(default_factory=dict)
+    wanted: object = None
+    ends: float = math.inf
+    is_cut_short: bool = False
+
+    def start(self, wanted: object = None) -> None:
+        # The way to a place noted within the time is found again within it, if the machine isn't much busier.
+        self.wanted, self.ends = wanted, time.monotonic() + self.seconds * (1 if wanted is None else 3)
+
+    def saw(self, error: BaseException) -> None:
+        """Stop the search with this error, or note it and make the call no step."""
+        kind = _kind(error)
+        if self.wanted is None:
+            self.places.setdefault(kind)
+        elif self.wanted == kind:
+            raise error
+        raise NotAStepError from error
+
+
+def _watched(search: _Search, model: Model, action: Action) -> Action:
+    """The action with its errors handed to the search, except those that say nothing of the code."""
     if action.is_async or not (action.is_guessed or _is_all_doubtful(model)):
         return action
     guesses = _guesses(model, action)
 
     @functools.wraps(action.function)
     def call(*arguments: object, **keywords: object) -> object:
+        if time.monotonic() > search.ends:
+            search.is_cut_short = True
+            raise _TimeUpError
         try:
             return action.function(*arguments, **keywords)
         except CALL_ERRORS as error:
             is_expected = model.recorded is not None and _is_to_be_expected(error, model, action)
-            if is_expected or _kind(error) in known or _is_wrong_guess(error, guesses):
+            if is_expected or _is_wrong_guess(error, guesses):
                 raise NotAStepError from error
-            raise
+            search.saw(error)
 
     return replace(action, function=call)
 
@@ -137,13 +182,20 @@ def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result |
     codes = {action.definition.__code__: action.name for action in model.actions if action.definition is not None}
     result = None
     with guarded(codes) as guard, contextlib.suppress(RefusedCallError):
-        result = run(model)
+        try:
+            result = run(model)
+        except _TimeUpError:
+            result = Result(Outcome.BOUND, "", [], 0, 0, 0, 0)
     return (None, guard.method, guard.reason) if guard.reason else (result, "", "")
 
 
 def _is_to_be_expected(error: BaseException, model: Model, action: Action) -> bool:
-    """Whether every caller knows a call may end so: a file that isn't there, or nothing left to pop."""
-    if isinstance(error, OSError):
+    """Whether every caller knows a call may end so: a file that isn't there, or nothing left to pop.
+
+    An error class that isn't Python's own was made to be raised, by whatever library it is. A plain LookupError is
+    what Python answers to the name of an encoding it doesn't have.
+    """
+    if isinstance(error, OSError) or type(error).__module__ != "builtins" or type(error) is LookupError:
         return True
     if not isinstance(error, LookupError | ValueError):
         return False

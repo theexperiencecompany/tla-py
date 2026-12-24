@@ -134,6 +134,10 @@ class Model:
         """True when some action starts an async call, so states hold tasks in flight."""
         return any(action.is_async for action in self.actions)
 
+    @property
+    def has_rules(self) -> bool:
+        return bool(self.properties or self.declarations.temporal or self.declarations.step_rules)
+
     def restore(self, state: State) -> None:
         """Bind the module's globals to a fresh copy of the state."""
         for clear in self.untouched.clear_caches:

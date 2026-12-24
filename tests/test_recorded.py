@@ -62,7 +62,7 @@ def test_a_class_no_hint_describes_is_checked_from_the_objects_its_tests_made(pr
     assert code == 3
 
 
-def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
+def test_a_function_gets_what_its_tests_pass_with_small_changes_of_the_same_types(project):
     code = "def initials(row, size):\n    return row['name'].split()[size - 1][0]\n"
     tests = (
         "from names import initials\n"
@@ -70,9 +70,9 @@ def test_a_function_gets_the_values_its_tests_pass_and_mixes_them(project):
         "def test_one():\n    assert initials({'name': 'Plato'}, 1) == 'P'\n"
     )
     ended, out = project({"names.py": code, "test_names.py": tests}, "names.py", "--tests", "test_names.py")
-    assert "after initials({'name': 'Plato'}, 2)" in out
-    assert "if row takes what the tests give it" in out
-    # Each value came from a test, but no test passed the two together: that is a guess, so no verdict.
+    assert "IndexError: list index out of range at names.py:2" in out
+    assert "TypeError" not in out
+    # No test made that call, and no rule forbids the crash: no verdict.
     assert ended == 3
 
 
@@ -209,3 +209,18 @@ def test_one_function_that_fails_in_two_places_is_reported_twice(project):
     _, out = project({"pick.py": code, "test_pick.py": tests}, "pick.py", "--tests", "test_pick.py")
     assert "IndexError: list index out of range at pick.py:3" in out
     assert "ZeroDivisionError: integer division or modulo by zero at pick.py:4" in out
+
+
+def test_what_neither_a_test_nor_a_hint_describes_is_left_out_by_name(project):
+    code = "def used(text):\n    return text[0]\n\ndef unused(row):\n    return row['a'][5]\n"
+    tests = "from two import used\ndef test_it():\n    assert used('ab') == 'a'\n"
+    _, out = project({"two.py": code, "test_two.py": tests}, "two.py", "--tests", "test_two.py")
+    assert "tla-py calls no unused: its tests never call it, and it has no type hints" in out
+
+
+def test_an_error_a_library_made_to_be_raised_is_no_finding(project):
+    code = "import json\n\ndef first(text):\n    return json.loads(text)[0]\n"
+    tests = "from read import first\ndef test_it():\n    assert first('[1, 2]') == 1\n"
+    _, out = project({"read.py": code, "test_read.py": tests}, "read.py", "--tests", "test_read.py")
+    assert "JSONDecodeError" not in out
+    assert "IndexError: list index out of range at read.py:4" in out

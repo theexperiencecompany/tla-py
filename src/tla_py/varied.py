@@ -22,7 +22,7 @@ FRUITLESS = 300
 KEPT = 30
 WORDS = re.compile(r"\w+|\s+|[^\w\s]")
 PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'"}
-MARKS = (" ", "\t", "\n", "\\", "/", ".", ",", "%", "'", '"', "-", "(", ")", "0", "é", "\ufeff", "\x00")
+MARKS = (" ", "\t", "\n", "\\", "/", ".", ",", "%", "'", '"', "-", "(", ")", "0", "é", "\ufeff")
 # No large ones: a list that long fills the memory in one step, which nothing can interrupt.
 INTEGERS = (0, -1, 1, 10, 1_000)
 FLOATS = (0.0, -0.0, 1e-7, 0.1, 1e21)
@@ -86,8 +86,11 @@ def _changed(arguments: Arguments, pool: Sequence[Arguments], choose: random.Ran
     """The arguments with one of them changed, or taken from another call."""
     places = [position for position, value in enumerate(arguments) if _can_vary((value,))]
     position = choose.choice(places or range(len(arguments)))
-    borrows = not places or choose.random() < 0.1
-    value = choose.choice(pool)[position] if borrows else _vary(arguments[position], choose)
+    value = arguments[position]
+    other = choose.choice(pool)[position]
+    # Another call's value only where it is of the same kind: values of two tests seldom fit together otherwise.
+    borrows = type(other) is type(value) and choose.random() < 0.25
+    value = other if borrows else _vary(value, choose)
     return (*arguments[:position], value, *arguments[position + 1 :])
 
 

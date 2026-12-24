@@ -65,6 +65,15 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
         if not action.is_guessed and model.recorded is None:
             actions.append(action)
             continue
+        if (
+            action.is_guessed
+            and model.recorded is not None
+            and not model.has_rules
+            and not evidence_of(action.definition).seen
+        ):
+            skipped.append((action.name, "its tests never call it, and it has no type hints"))
+            notes.pop(action.name, None)
+            continue
         with model.untouched.watching():
             found = _settle(model, action)
         if isinstance(found, str):
@@ -96,7 +105,11 @@ def _with_variations(model: "Model", action: "Action") -> "Action":
     with model.untouched.watching():
         found = variations(action.name, spread(seen, SEEN_AGAIN), failure)
         kept = [arguments for arguments in found if not isinstance(failure(arguments), str)]
-    return replace(action, argument_lists=tuple(distinct([*action.argument_lists, *kept]))) if kept else action
+    if not kept:
+        return action
+    # A rule must hold for every value the hints allow; a crash counts only for calls like the ones a test makes.
+    lists = distinct([*action.argument_lists, *kept]) if model.has_rules else kept
+    return replace(action, argument_lists=tuple(lists), is_guessed=action.is_guessed and model.has_rules)
 
 
 def _under_guard(function: Callable[..., object]) -> Callable[..., object]:

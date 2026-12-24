@@ -21,7 +21,7 @@ from tla_py.classes import (
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
 from tla_py.display import show
-from tla_py.doubts import doubts_of, without_guesses, without_refused
+from tla_py.doubts import SEARCH_SECONDS, doubts_of, without_guesses, without_refused
 from tla_py.evidence import Guess
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
@@ -234,10 +234,12 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     else:
         what = f"{len(model.actions)} of {model.checked_class or model.path.name} with what the tests pass, varied"
     try:
-        doubts = doubts_of(model, run)
+        doubts, is_all = doubts_of(model, run)
     except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
         print(f"tla-py calls {what}, but can't follow them: {error}")
         return
+    if not is_all:
+        print(f"tla-py stopped looking for crashes after {SEARCH_SECONDS:g} seconds: there may be more.")
     if not doubts:
         advice = "Type hints make them part of the verdict." if model.recorded is None else "A rule makes it a verdict."
         print(f"tla-py also called {what}: nothing to report. {advice}")
@@ -249,7 +251,8 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
         print(f"  {doubt.result.message}")
         print(f"    after {', then '.join(steps)}")
         for reason in doubt.goes_by:
-            print(f"    if {reason}")
+            if not reason.is_from_tests:
+                print(f"    if {reason}")
         if doubt.result.replay:
             print(f"    {_replay_command(model, doubt.result, _replay_options(options))}")
 

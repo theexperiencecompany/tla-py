@@ -8,13 +8,17 @@ min_length/max_length, pattern) narrow a field's list and add its boundary value
 """
 
 import collections.abc
+import contextlib
 import copy
 import dataclasses
 import datetime
+import decimal
 import enum
 import inspect
+import io
 import itertools
 import math
+import os
 import pathlib
 import random
 import re
@@ -49,7 +53,11 @@ SEQUENCE_ORIGINS = (
 )
 MAPPING_ORIGINS = (collections.abc.Mapping, collections.abc.MutableMapping)
 SET_ORIGINS = (collections.abc.Set, collections.abc.MutableSet)
+ITERATORS = (collections.abc.Iterator, collections.abc.Generator)
+FILE_METHODS = frozenset({"read", "write", "readline", "readinto"})
 MAX_LENGTH = 3
+# How many different answers a callback is tried with.
+MAX_ANSWERS = 3
 # No one type's list may grow past this; the same number caps an action's argument lists. A check calls
 # every argument list from every state, so more than this many is a search no run finishes.
 MAX_VALUES = 10_000
@@ -64,6 +72,7 @@ MAX_DEEP_VALUES = 20
 # Types that hold one another, as the nodes of a tree do, would go on for ever; past this a part takes its default.
 MAX_NESTED = 5
 SCALAR_CANDIDATES = (None, False, True, *NUMBERS, *FLOATS, *STRINGS, *BYTES, *DATETIMES, *DATES, *UUIDS, *PATHS)
+BASES = (str, bytes, int, float)
 CONSTRAINT_NAMES = ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern")
 
 
@@ -264,6 +273,17 @@ class _Lister:
             return self._type_variable(hint, expanding)
         origin = get_origin(hint)
         args = get_args(hint)
+        if origin in (os.PathLike, re.Pattern):
+            return self._plain(origin, expanding)
+        if origin is type:
+            return [args[0]] if isinstance(args[0], type) else self._plain(type, expanding)
+        if hint is collections.abc.Callable or origin is collections.abc.Callable:
+            return self._callbacks(args, expanding)
+        if (origin or hint) in ITERATORS:
+            inner = self.values(args[0], Constraints(), expanding) if args else list(STRINGS)
+            return [iter(items) for items in self._sequences(inner, range(2), hint)]
+        if (stream := _stream(hint)) is not None:
+            return stream
         if origin is Literal:
             return _dedupe(args)
         if origin is Union or origin is types.UnionType:
@@ -344,6 +364,14 @@ class _Lister:
         if not is_every:
             self.notes.append(f"{_name(hint)} takes {len(found)} combinations of the values its parts could, a sample")
         return found
+
+    def _callbacks(self, args: tuple[object, ...], expanding: tuple[object, ...]) -> list[object]:
+        """Functions that take anything and answer with a value of the return type; None when there is no such value."""
+        answers: list[object] = [None]
+        if args:
+            with contextlib.suppress(UnlistableTypeError):
+                answers = self.values(args[-1], Constraints(), expanding)
+        return [Answers(answer) for answer in spread(answers, MAX_ANSWERS)]
 
     def _one_of(self, hint: OneOf, expanding: tuple[object, ...]) -> list[object]:
         values: list[object] = []
@@ -447,6 +475,14 @@ def _scalar(hint: object) -> list[object] | None:
         uuid.UUID: UUIDS,
         pathlib.PurePath: PATHS,
         pathlib.PurePosixPath: PATHS,
+        pathlib.Path: tuple(pathlib.Path(path) for path in PATHS),
+        os.PathLike: PATHS,
+        bytearray: tuple(bytearray(value) for value in BYTES),
+        datetime.time: (datetime.time(0), datetime.time(23, 59, 59)),
+        datetime.timedelta: (datetime.timedelta(0), datetime.timedelta(seconds=1), datetime.timedelta(days=-1)),
+        decimal.Decimal: (decimal.Decimal(0), decimal.Decimal("0.1"), decimal.Decimal(-1)),
+        re.Pattern: (re.compile("a"), re.compile("")),
+        type: (int, str),
         None: (None,),
         type(None): (None,),
     }
@@ -533,6 +569,40 @@ def _record_fields(hint: object) -> tuple[list[_Field], Callable[[dict[str, obje
     return _constructor_fields(hint)
 
 
+@dataclass(frozen=True)
+class Answers:
+    """A callback that gives the same answer whatever it is called with."""
+
+    answer: object
+
+    def __call__(self, *arguments: object, **keywords: object) -> object:
+        return copy.deepcopy(self.answer)
+
+    def __repr__(self) -> str:
+        return f"<a function that returns {self.answer!r}>"
+
+
+def _stream(hint: object) -> list[object] | None:
+    """In-memory files, for the file types and for a protocol that asks only for what they have."""
+    origin = get_origin(hint) or hint
+    text = [io.StringIO(""), io.StringIO("a\n")]
+    raw = [io.BytesIO(b""), io.BytesIO(b"a\n")]
+    if origin in (typing.TextIO, io.TextIOBase, io.StringIO) or (origin is typing.IO and str in get_args(hint)):
+        return list(text)
+    if origin in (typing.IO, typing.BinaryIO, io.IOBase, io.RawIOBase, io.BufferedIOBase, io.BytesIO):
+        return list(raw)
+    if not getattr(origin, "_is_protocol", False):
+        return None
+    wanted = [name for name in getattr(origin, "__protocol_attrs__", ()) or _own_methods(origin)]
+    if not wanted or not all(hasattr(io.BytesIO, name) for name in wanted) or not FILE_METHODS & set(wanted):
+        return None
+    return list(text if str in get_args(hint) else raw)
+
+
+def _own_methods(protocol: type) -> list[str]:
+    return [name for name, value in vars(protocol).items() if isinstance(value, types.FunctionType) and name[0] != "_"]
+
+
 class MadeAgain:
     """Stands for an object that can't be copied, one holding a lock say: a copy of this is the object, made anew.
 
@@ -581,14 +651,18 @@ def _constructor_fields(cls: type) -> tuple[list[_Field], Callable[[dict[str, ob
     ):
         return None
     constructors = [made for made in (cls.__init__, cls.__new__) if made not in (object.__init__, object.__new__)]
-    if not all(isinstance(made, types.FunctionType) for made in constructors):
+    written = [made for made in constructors if isinstance(made, types.FunctionType)]
+    if len(written) > 1:
         return None
-
-    if not constructors:
+    if constructors and not written:
+        # Built on a built-in type and made just as that is: Folded("a") for a class Folded(str).
+        base = next((kind for kind in BASES if issubclass(cls, kind)), None)
+        return (
+            None if base is None else ([_Field("value", base, Constraints(), False)], lambda made: cls(made["value"]))
+        )
+    if not written:
         return [], lambda _: cls()
-    if len(constructors) > 1:
-        return None
-    constructor = constructors[0]
+    constructor = written[0]
     hints = hints_with_evidence(inspect.unwrap(constructor))
     _, *parameters = inspect.signature(constructor).parameters.values()
     fields = [

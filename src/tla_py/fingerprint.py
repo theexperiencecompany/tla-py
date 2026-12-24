@@ -9,16 +9,19 @@ name order; objects.Canon walks the TLA+ heap in the same order.
 
 import dataclasses
 import datetime
+import decimal
 import enum
+import functools
 import pathlib
 import re
 import types
+import typing
 import uuid
 from collections import deque
 from collections.abc import Callable
 
 PLAIN_TYPES = (bool, int, str, bytes)
-VALUE_TYPES = (datetime.date, datetime.timedelta, uuid.UUID, pathlib.PurePath)
+VALUE_TYPES = (datetime.date, datetime.time, datetime.timedelta, decimal.Decimal, uuid.UUID, pathlib.PurePath)
 PYDANTIC_EXTRAS = ("__pydantic_extra__", "__pydantic_private__")
 
 
@@ -46,11 +49,23 @@ def fingerprint_each(values: list[object], hook: Hook | None = None) -> tuple[ob
 BUILT_IN = frozenset({bool, int, float, complex, str, bytes, list, dict, set, tuple, frozenset, deque})
 # CPython's Py_TPFLAGS_HEAPTYPE: set on every class a class statement creates.
 HEAP_TYPE = 1 << 9
+NOT_INSTANCES = (
+    BaseException,
+    type,
+    enum.Enum,
+    types.ModuleType,
+    types.FunctionType,
+    types.MethodType,
+    types.BuiltinFunctionType,
+    functools.partial,
+    functools._lru_cache_wrapper,
+    typing.TypeVar,
+)
 
 
 def is_instance(value: object) -> bool:
     """True for a class instance whose attributes are its state (not a function, class or module)."""
-    if isinstance(value, BaseException | type | types.ModuleType | enum.Enum) or callable(value):
+    if isinstance(value, NOT_INSTANCES):
         return False
     if hasattr(value, "__dict__") or dataclasses.is_dataclass(value):
         return True
@@ -132,6 +147,10 @@ class _Walk:
             return ("Pattern", value.pattern, value.flags)
         if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
             return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
+        if isinstance(value, types.MethodType):
+            return ("method", value.__func__.__qualname__, self.key(value.__self__))
+        if isinstance(value, functools.partial):
+            return ("partial", self.key(value.func), self.key(value.args), self.key(value.keywords))
         if isinstance(value, VALUE_TYPES):
             return (type(value).__name__, repr(value))
         if isinstance(value, enum.Enum):

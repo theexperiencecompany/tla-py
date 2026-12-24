@@ -51,8 +51,12 @@ class Recorded:
 
     modules: dict[Path, types.ModuleType] = field(default_factory=dict)
     objects: dict[type, list[object]] = field(default_factory=dict)
+    # What each file held in names of its own, the very objects: a recorded object that holds one holds it still.
+    held: dict[types.ModuleType, dict[str, object]] = field(default_factory=dict)
     ran: int = 0
     failed: int = 0
+    # Files of tests that couldn't be loaded.
+    unloaded: int = 0
 
 
 @dataclass
@@ -98,12 +102,13 @@ class _Recorder:
         self.object_keys: dict[type, set[object]] = {}
         self.test = ""
         # Copying runs the code of the values' classes, which may be watched too.
-        self.copying = threading.local()
+        self.is_copying = False
 
     def run(self, tests: Sequence[str]) -> None:
         pytest = importlib.import_module("pytest")
         for module in self.found.modules.values():
             self._watch(module)
+            self.found.held[module] = {name: held for name, held in vars(module).items() if Snapshot([held]).nodes}
         options = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
         # The files under check are imported already; a project that is a pytest plugin itself is warned of that.
         options += ["-W", "ignore::pytest.PytestAssertRewriteWarning"]
@@ -124,6 +129,9 @@ class _Recorder:
 
     def pytest_runtest_setup(self, item: object) -> None:
         self.test = getattr(item, "nodeid", "")
+
+    def pytest_collectreport(self, report: object) -> None:
+        self.found.unloaded += report.failed  # type: ignore[attr-defined]
 
     def pytest_runtest_logreport(self, report: object) -> None:
         self.found.ran += report.when == "call"  # type: ignore[attr-defined]
@@ -170,7 +178,8 @@ class _Recorder:
 
     def _starts(self, code: types.CodeType, _offset: int) -> None:
         item = self.watched.get(id(code))
-        if item is None or getattr(self.copying, "is_on", False):
+        if item is None or self.is_copying or threading.current_thread() is not threading.main_thread():
+            # Only the main thread's copies can be stopped when they take too long.
             return
         if item.copies >= COPIED or item.seconds >= COPY_SECONDS:
             sys.monitoring.set_local_events(TOOL, code, 0)
@@ -207,8 +216,10 @@ class _Recorder:
         item.copies += 1
         with self._timed(item):
             try:
-                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
-                    return copy.deepcopy(value)
+                # As if copied already: the copy then holds these very objects.
+                shared = {id(it): it for held in self.found.held.values() for it in held.values() if it is not value}
+                with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
+                    return copy.deepcopy(value, shared)
             except (*CALL_ERRORS, RefusedCallError):
                 return None
 
@@ -216,7 +227,7 @@ class _Recorder:
         """Whether no value like this one was kept yet; None when it can't be compared."""
         with self._timed(item):
             try:
-                with guarded({}), time_limit(seconds=ONE_COPY_SECONDS):
+                with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
                     key = fingerprint(value)
             except (*CALL_ERRORS, RefusedCallError):
                 return None
@@ -229,11 +240,11 @@ class _Recorder:
     def _timed(self, item: _Watched) -> Iterator[None]:
         """Count the time against the function's, and watch none of the calls made meanwhile."""
         started = time.process_time()
-        self.copying.is_on = True
+        self.is_copying = True
         try:
             yield
         finally:
-            self.copying.is_on = False
+            self.is_copying = False
             item.seconds += time.process_time() - started
 
     def _keep_object(self, item: _Watched, receiver: object) -> None:
@@ -283,8 +294,11 @@ def _left_as_they_were(modules: list[types.ModuleType]) -> Iterator[None]:
     classes = {cls: dict(vars(cls)) for cls in bases}
     contents = Snapshot(value for held in (*names, *classes.values()) for value in held.values())
     outside = [Outside.of(module) for module in modules]
+    # The project's files that a test is the first to import, too.
+    imported = Outside()
     try:
-        yield
+        with imported.watching():
+            yield
     finally:
         try:
             contents.restore()
@@ -293,7 +307,7 @@ def _left_as_they_were(modules: list[types.ModuleType]) -> Iterator[None]:
                 vars(module).update(held)
             for cls, held in classes.items():
                 put_back(cls, held)
-            for item in outside:
+            for item in (*outside, imported):
                 item.restore()
         except Exception as error:
             raise TestsError(f"what the tests changed can't be put back: {type(error).__name__}: {error}") from error

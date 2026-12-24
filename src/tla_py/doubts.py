@@ -216,20 +216,46 @@ def _is_all_doubtful(model: Model) -> bool:
     return model.is_guessed or model.recorded is not None
 
 
-def without_refused(model: Model, run: Callable[[Model], Result]) -> tuple[Model, Result, tuple[tuple[str, str], ...]]:
-    """Check a model without the actions that would reach outside the program, and say which those were and why."""
+def check_rules(model: Model, run: Callable[[Model], Result]) -> tuple[Model, Result, tuple[tuple[str, str], ...]]:
+    """Check the rules of a model with its tests' inputs, where a call that fails or would reach outside is no step.
+
+    Such a call breaks no rule; a crash is looked for apart. An async action can't be passed over a call at a time, so
+    one that fails is left out by name, which comes back with why.
+    """
+    stopped: dict[str, str] = {}
+    model = replace(model, actions=tuple(_passing_over(stopped, action) for action in model.actions))
     left_out: list[tuple[str, str]] = []
     while True:
-        result, refused, reason = _run_guarded(model, run)
-        if result is not None and not isinstance(result.error, GuessRefusedError):
-            return model, result, tuple(left_out)
+        result, name, reason = _run_guarded(model, run)
+        if result is not None and result.outcome is not Outcome.EXCEPTION:
+            return (
+                model,
+                result,
+                (*left_out, *((name, f"{why}, in some of its calls") for name, why in stopped.items())),
+            )
         if result is not None:
-            refused, reason = result.trace[-1].label.partition("(")[0], str(result.error)
-        remaining = tuple(action for action in model.actions if action.name != refused)
+            name, reason = result.trace[-1].label.partition("(")[0], result.message
+        remaining = tuple(action for action in model.actions if action.name != name)
         if len(remaining) == len(model.actions):
             raise ModelError(reason)
-        left_out.append((refused, reason))
+        left_out.append((name, reason))
         model = replace(model, actions=remaining)
+
+
+def _passing_over(stopped: dict[str, str], action: Action) -> Action:
+    if action.is_async:
+        return action
+
+    @functools.wraps(action.function)
+    def call(*arguments: object, **keywords: object) -> object:
+        try:
+            return action.function(*arguments, **keywords)
+        except CALL_ERRORS as error:
+            if isinstance(error, GuessRefusedError):
+                stopped.setdefault(action.name, str(error.__cause__))
+            raise NotAStepError from error
+
+    return replace(action, function=call)
 
 
 def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result | None, str, str]:

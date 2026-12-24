@@ -83,6 +83,9 @@ class TrackedState:
     def capture(self) -> None:
         self.snapshot = Snapshot(binding.original for binding in self.bindings)
 
+    def is_unchanged(self) -> bool:
+        return all(binding.value is binding.original for binding in self.bindings) and self.snapshot.is_unchanged()
+
     def restore(self) -> None:
         self.snapshot.restore()
         for binding in self.bindings:
@@ -187,6 +190,8 @@ class Outside:
 
     def changed(self) -> list[Binding]:
         """The bindings that hold something else now; one object under several names is given once."""
+        if all(state.is_unchanged() for state in self.states):
+            return []
         found: list[Binding] = []
         for binding, key in zip(self.bindings, self.keys, strict=True):
             if _key(binding.value) != key and not any(

@@ -49,7 +49,7 @@ def track(model: Model) -> tuple[Model, tuple[str, ...]]:
             if not action.is_async:
                 for arguments in action.argument_lists[:PROBE_CALLS]:
                     _attempt(probed, lambda action=action, arguments=arguments: action.call(arguments))
-                saw_change()
+                    saw_change()
         _attempt(
             probed,
             lambda: check(probed, is_strict_throws=False, should_check_deadlock=False, max_states=PROBE_STATES),

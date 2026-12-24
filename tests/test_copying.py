@@ -50,3 +50,16 @@ def test_a_file_s_own_metric_or_logger_is_no_state(tmp_path: Path):
         "metric = Metric()\n\ndef sell() -> None:\n    global sold\n    sold = 1\n    log.info('sold')\n"
     )
     assert load_model(tmp_path / "shop.py").state_names == ("sold",)
+
+
+def test_a_copied_view_still_shows_the_dict_copied_with_it():
+    shown = {"x": 0}
+    copied, view = copy.deepcopy([shown, types.MappingProxyType(shown)])
+    copied["x"] = 2
+    assert view["x"] == 2
+    apart = types.MappingProxyType({"x": 0})
+    assert fingerprint([shown, types.MappingProxyType(shown)]) != fingerprint([shown, apart])
+
+
+def test_the_two_kinds_of_lock_are_told_apart():
+    assert fingerprint(threading.Lock()) != fingerprint(threading.RLock())

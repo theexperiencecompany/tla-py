@@ -22,6 +22,7 @@ class Snapshot:
     def __init__(self, roots: Iterable[object]) -> None:
         self.nodes: dict[int, object] = {}
         self._refills: list[Callable[[], None]] = []
+        self._held: list[tuple[Callable[[], list[object]], list[object]]] = []
         pending = list(roots)
         while pending:
             value = pending.pop()
@@ -32,6 +33,16 @@ class Snapshot:
                 self.nodes[id(value)] = value
                 self._refills += refills
                 pending += children
+            if refills:
+                self._held.append((functools.partial(_changeable, value), _changeable(value)))
+
+    def is_unchanged(self) -> bool:
+        """Whether every object still holds the very same things: quick, where comparing contents reads them all."""
+        for read, held in self._held:
+            now = read()
+            if len(now) != len(held) or any(one is not other for one, other in zip(now, held, strict=True)):
+                return False
+        return True
 
     def restore(self) -> None:
         """Put everything back; what can't be, a file whose buffer is in use say, is raised after all the rest is."""
@@ -86,6 +97,23 @@ def _contents(value: object) -> tuple[list[object], list[Callable[[], None]]]:
         children += filled.values()
         refills.append(lambda: _refill_slots(value, slots, filled))
     return children, refills
+
+
+def _changeable(value: object) -> list[object]:
+    """Everything in a value that a change in place would replace, in order."""
+    found: list[object] = []
+    if isinstance(value, dict):
+        found += [item for pair in dict.items(value) for item in pair]
+    elif isinstance(value, list | set | deque):
+        found += value
+    elif isinstance(value, bytearray):
+        found.append(bytes(value))
+    elif isinstance(value, io.BytesIO | io.StringIO):
+        found.append(stream_state(value))
+    attributes = getattr(value, "__dict__", None)
+    if isinstance(attributes, dict):
+        found += [item for pair in attributes.items() for item in pair]
+    return found + [getattr(value, name, _changeable) for name in instance_slots(value)]
 
 
 def _refill(base: type[set] | type[deque] | type[dict], value: object, held: object) -> None:

@@ -71,18 +71,20 @@ class Guard:
         return found
 
 
-class _Watching(threading.local):
-    """The guard of each thread: a project's tests run threads of their own while tla-py guards its copies in one."""
+class _InThread(threading.local):
+    """A guard for one thread: a project's tests run threads of their own while tla-py guards the copies it makes."""
 
     guard: Guard | None = None
 
 
-_watching = _Watching()
+_in_thread = _InThread()
+# The guard of the whole process: a call under check may hand its work to a thread that ran before.
+_active: Guard | None = None
 _is_installed = False
 
 
 def _audit(event: str, arguments: tuple[object, ...]) -> None:
-    guard = _watching.guard
+    guard = _in_thread.guard or _active
     if guard is None:
         return
     reason = _REASONS.get(event)
@@ -125,24 +127,30 @@ def _reopen(copies: Mapping[int, int]) -> None:
 
 
 @contextlib.contextmanager
-def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
+def guarded(names: Mapping[types.CodeType, str], *, only_this_thread: bool = False) -> Iterator[Guard]:
     """Refuse outside effects while the block runs; an audit hook can't be removed, so it is only switched off.
 
     Python announces opening a file, not each write: a file opened before the block can still be written to.
     """
-    global _is_installed
+    global _active, _is_installed
     if not _is_installed:
         sys.addaudithook(_audit)
         _is_installed = True
     # Importing a module inside a call would write its bytecode file.
     writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    previous, guard = _watching.guard, Guard(names)
-    _watching.guard = guard
+    previous, guard = _in_thread.guard if only_this_thread else _active, Guard(names)
+    if only_this_thread:
+        _in_thread.guard = guard
+    else:
+        _active = guard
     streams = _standard_streams() if previous is None else {}
     try:
         yield guard
     finally:
-        _watching.guard = previous
+        if only_this_thread:
+            _in_thread.guard = previous
+        else:
+            _active = previous
         _reopen(streams)
         sys.dont_write_bytecode = writes_bytecode
 
@@ -150,7 +158,7 @@ def guarded(names: Mapping[types.CodeType, str]) -> Iterator[Guard]:
 @contextlib.contextmanager
 def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
     """Refuse a call that hasn't returned in time; elsewhere than a Unix main thread nothing can interrupt it."""
-    guard = _watching.guard
+    guard = _in_thread.guard or _active
     if guard is not None and name:
         guard.last = name
     can_interrupt = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()

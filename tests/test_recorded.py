@@ -313,3 +313,80 @@ def test_a_value_python_refuses_as_it_was_passed_is_no_finding(project):
     _, out = project({"add.py": code, "test_add.py": tests}, "add.py", "--tests", "test_add.py")
     assert "at add.py:2" not in out
     assert "at add.py:5" in out
+
+
+def test_a_crash_breaks_no_rule_and_is_looked_for_apart(project):
+    code = (
+        "import tla_py as tla\n\ntaken = 0\n\ndef first(row: list[int]) -> int:\n    global taken\n"
+        "    taken = min(taken + 1, 2)\n    return row[0]\n\n"
+        "@tla.invariant\ndef never_negative() -> bool:\n    return taken >= 0\n"
+    )
+    tests = "from row import first\ndef test_it():\n    assert first([1]) == 1\n"
+    ended, out = project({"row.py": code, "test_row.py": tests}, "row.py", "--tests", "test_row.py")
+    assert "No error has been found" in out
+    assert "IndexError: list index out of range" in out.partition("Worth a look")[2]
+    assert ended == 0
+
+
+def test_a_call_that_is_stopped_later_leaves_the_others_of_its_function(project):
+    code = (
+        "import tla_py as tla\n\narmed = False\nused = 0\n\ndef arm():\n    global armed\n    armed = True\n\n"
+        "def use(write: bool):\n    global used\n    if armed and write:\n        open('out', 'w')\n"
+        "    if armed:\n        used = min(used + 1, 3)\n\n"
+        "@tla.invariant\ndef used_little() -> bool:\n    return used < 3\n"
+    )
+    tests = "from tool import arm, use\ndef test_it():\n    use(True)\n    arm()\n    use(False)\n"
+    ended, out = project({"tool.py": code, "test_tool.py": tests}, "tool.py", "--tests", "test_tool.py")
+    assert "Invariant used_little is violated" in out
+    assert ended == 12
+
+
+def test_an_object_that_shares_a_list_with_its_module_still_does(project):
+    code = (
+        "import tla_py as tla\n\nitems = []\n\ndef clear():\n    items.clear()\n\n"
+        "class Basket:\n    def __init__(self):\n        self.items = items\n\n"
+        "    def put(self, what):\n        if len(self.items) < 2:\n            self.items.append(what)\n\n"
+        "    @tla.invariant\n    def holds_the_items(self) -> bool:\n        return self.items is items\n"
+    )
+    tests = "from shop import Basket\ndef test_it():\n    Basket().put('a')\n"
+    ended, out = project({"shop.py": code, "test_shop.py": tests}, "shop.py", "--tests", "test_shop.py")
+    assert "holds_the_items is violated" not in out
+    assert ended == 0
+
+
+def test_a_copy_that_never_ends_in_a_thread_of_a_test_does_not_hang_it(project):
+    code = (
+        "class Endless:\n    def __deepcopy__(self, memo):\n        while True:\n            pass\n\n"
+        "def size(thing, count):\n    return [1, 2][count]\n"
+    )
+    tests = (
+        "import threading\nfrom sizes import Endless, size\ndef test_it():\n"
+        "    thread = threading.Thread(target=size, args=(Endless(), 0))\n    thread.start()\n    thread.join()\n"
+        "    assert size('a', 1) == 2\n"
+    )
+    _, out = project({"sizes.py": code, "test_sizes.py": tests}, "sizes.py", "--tests", "test_sizes.py")
+    assert "Ran 1 tests to see" in out
+
+
+def test_a_file_a_test_is_the_first_to_import_is_put_back_too(project):
+    files = {
+        "settings.py": "names = []\n",
+        "tool.py": (
+            "def add(name):\n    import settings\n    settings.names.append(name)\n\n"
+            "class Tool:\n    def __init__(self):\n        self.on = True\n\n"
+            "    def many(self):\n        import settings\n        return [0, 1][len(settings.names)]\n"
+        ),
+        "test_tool.py": (
+            "from tool import Tool, add\ndef test_it():\n    assert Tool().many() == 0\n"
+            "    for name in 'abc':\n        add(name)\n"
+        ),
+    }
+    _, out = project(files, "tool.py", "--tests", "test_tool.py", "--class", "Tool")
+    assert "called 1 of Tool" in out
+    assert "IndexError" not in out
+
+
+def test_tests_that_can_not_be_loaded_are_counted(project):
+    files = {"shelf.py": SHELF, "test_shelf.py": SHELF_TESTS, "test_other.py": "import missing_library\n"}
+    _, out = project(files, "shelf.py", "--tests", "test_shelf.py", "--tests", "test_other.py")
+    assert "Ran 2 tests (1 files of tests couldn't be loaded) to see" in out

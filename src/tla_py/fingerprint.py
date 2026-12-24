@@ -22,7 +22,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 
-from tla_py.copying import LOCKS, times_held
+from tla_py.copying import LOCKS, times_held, viewed
 
 PLAIN_TYPES = (bool, int, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.time, datetime.timedelta, decimal.Decimal, uuid.UUID, pathlib.PurePath)
@@ -181,11 +181,11 @@ class _Walk:
         if isinstance(value, types.ModuleType | logging.Logger):
             return (type(value).__name__, value.__name__ if isinstance(value, types.ModuleType) else value.name)
         if isinstance(value, types.MappingProxyType):
-            return ("mappingproxy", self.key(dict(value)))
+            return ("mappingproxy", self.key(viewed(value)))
         if isinstance(value, LOCKS):
             if id(value) in self.numbers:
                 return ("ref", self.numbers[id(value)])
-            return ("lock", self._number(value), times_held(value))
+            return (type(value).__name__, self._number(value), times_held(value))
         if isinstance(value, io.BytesIO | io.StringIO | bytearray | functools.partial):
             if id(value) in self.numbers:
                 return ("ref", self.numbers[id(value)])

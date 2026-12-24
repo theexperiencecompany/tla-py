@@ -12,6 +12,7 @@ from pathlib import Path
 
 from tla_py.checker import check, uses_real_code_features
 from tla_py.classes import (
+    ClassResult,
     UncheckableClassError,
     check_class,
     class_models,
@@ -22,7 +23,7 @@ from tla_py.classes import (
 from tla_py.crosscheck import find_differences
 from tla_py.determinism import ThreadStartError
 from tla_py.display import show
-from tla_py.doubts import SEARCH_SECONDS, doubts_of, without_guesses, without_refused
+from tla_py.doubts import SEARCH_SECONDS, check_rules, doubts_of, without_guesses
 from tla_py.evidence import Guess
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
@@ -177,7 +178,10 @@ def _check_class(model: Model, options: argparse.Namespace) -> int | None:
     if certain is not None and (certain.actions or certain.properties):
         _say_notes(certain)
         started = time.monotonic()
-        checked = check_class(certain, run, UNCHECKABLE)
+        if model.recorded is None:
+            checked = check_class(certain, run, UNCHECKABLE)
+        else:
+            checked = ClassResult(*check_rules(certain, lambda whole: check_class(whole, run, UNCHECKABLE).result))
         for method, reason in checked.left_out:
             print(f"tla-py calls no {method}: {reason}")
         rules = len(model.properties)
@@ -373,7 +377,7 @@ def _check_certain(
         if model.recorded is None:
             result = _check_directly(model, {**settings, **real_code})
         else:
-            checked, result, left_out = without_refused(
+            checked, result, left_out = check_rules(
                 model, lambda rest: _check_directly(rest, {**settings, **real_code})
             )
             for name, reason in left_out:

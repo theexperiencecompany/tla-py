@@ -174,7 +174,7 @@ def _class_model(model: Model, cls: type) -> Model:
         unmarked_rules=(),
         declarations=Declarations(invariants=frozenset(rule.name for rule in properties)),
     )
-    found = settled(found)
+    found = settled(found, is_guarded=model.recorded is not None)
     if not found.actions:
         reasons = "; ".join(f"{name}: {reason}" for name, reason in found.skipped)
         raise UncheckableClassError(f"it has no method tla-py can call ({reasons})")
@@ -189,22 +189,23 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
     seen = spread(model.recorded.objects.get(cls, ()), SEEN_OBJECTS) if model.recorded else ()
     before = _class_data(cls)
 
-    def after(made: object) -> None:
+    def after(made: object, module_state: State | None = None) -> None:
         if changed := _changed(before, _class_data(cls)):
             raise UncheckableClassError(f"making one changes {changed}, which every object shares")
         try:
             # One deepcopy, so what the object and the module share stays shared.
-            state = copy.deepcopy({**model.snapshot(), held: made})
+            state = copy.deepcopy({**(module_state or model.snapshot()), held: made})
             states.setdefault(fingerprint(state), state)
         except (*CALL_ERRORS, UnsupportedValueError) as error:
             is_said = isinstance(error, UnsupportedValueError | TypeError)
             why = str(error) if is_said else f"{type(error).__name__}: {error}"
             refused.append(f"tla-py can't copy and compare its objects: {why}")
 
-    for initial in model.initial_states if seen else ():
-        model.restore(initial)
+    for initial in model.initial_states:
         for made in seen:
-            after(copy.deepcopy(made))
+            # The objects its tests found in the file, which it may hold too.
+            held_by_module = model.recorded.held[model.module]  # type: ignore[union-attr]
+            after(made, {name: held_by_module.get(name, value) for name, value in initial.items()})
     from_tests, making = dict(states), []
     for initial in model.initial_states:
         try:

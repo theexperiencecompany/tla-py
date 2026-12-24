@@ -61,7 +61,8 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
         if not action.is_guessed:
             actions.append(action)
             continue
-        found = _settle(model, action)
+        with model.untouched.watching():
+            found = _settle(model, action)
         if isinstance(found, str):
             skipped.append((action.name, found))
             notes.pop(action.name, None)
@@ -98,6 +99,8 @@ def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]]
             return f"{error}{f' ({why})' if why else ''}"
         action = replace(action, domains=tuple(domains), argument_lists=arguments_of(domains, notes))
         endings = list(_try(model, action))
+        if not endings:
+            return "one of its parameters has no value at all"
         if isinstance(endings[-1], str):
             return endings[-1]
         failed = [ending for ending in endings if ending.error is not None]
@@ -116,13 +119,11 @@ def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:
     """Call with a few of the argument lists; a str instead of an ending says the calls had to stop."""
     for argument_list in spread(action.argument_lists, CALLS):
         model.restore(model.initial_states[0])
-        try:
-            arguments = copy.deepcopy(argument_list)
-        except CALL_ERRORS as error:
-            yield f"tla-py can't copy the inputs it worked out for it: {error}"
-            return
+        arguments: tuple[object, ...] | None = None
         try:
             with guarded({}), time_limit(seconds=CALL_SECONDS):
+                # Inside the guard too: copying runs the code of the inputs' classes.
+                arguments = copy.deepcopy(argument_list)
                 result = action.call_with(arguments)
                 if inspect.iscoroutine(result):
                     _run(result)
@@ -130,9 +131,14 @@ def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:
             yield str(error)
             return
         except CALL_ERRORS as error:
+            if arguments is None:
+                yield f"tla-py can't copy the inputs it worked out for it: {error}"
+                return
             yield Ending(arguments, None if is_raised_by_statement(error) else error)
         else:
             yield Ending(arguments, None)
+        finally:
+            model.untouched.restore()
 
 
 def _run(coroutine: types.CoroutineType) -> None:

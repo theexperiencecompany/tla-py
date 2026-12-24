@@ -201,10 +201,10 @@ class _Lister:
             told = [item for item in metadata if isinstance(item, ToldApart)]
             constraints = constraints.merge(item for item in metadata if not isinstance(item, ToldApart))
             values = self.values(base, constraints, expanding)
-            kinds = {type(value) for value in values}
+            kinds = _open_kinds(base)
             # A value of a type the hint already allows, within the bounds it sets.
             told_apart = [form for item in told for value in item.values for form in _forms(value, kinds)]
-            told_apart += [made for item in told for size in item.lengths for made in _of_length(size, values)]
+            told_apart += [made for item in told for size in item.lengths for made in _of_length(size, values, kinds)]
             fitting = [value for value in told_apart if constraints.admits(value)]
             return _dedupe([*values, *fitting]) if fitting else values
         if get_origin(hint) in (Required, NotRequired):
@@ -558,8 +558,9 @@ class MadeAgain:
 
 def _can_be_copied(made: object) -> bool:
     try:
-        copy.deepcopy(made)
-    except CALL_ERRORS:
+        with guarded({}), time_limit():
+            copy.deepcopy(made)
+    except (*CALL_ERRORS, RefusedCallError):
         return False
     return True
 
@@ -646,6 +647,21 @@ def combined(domains: Sequence[Sequence[object]], limit: int = MAX_VALUES) -> tu
     return list(zip(*columns, strict=True)), False
 
 
+def _open_kinds(hint: object) -> set[type]:
+    """The types of which a hint takes any value, so one the code names is as good as another; none for a Literal."""
+    if isinstance(hint, OneOf):
+        return set().union(*map(_open_kinds, hint.hints))
+    origin = get_origin(hint)
+    if origin in (Union, types.UnionType):
+        return set().union(*map(_open_kinds, get_args(hint)))
+    if origin is Annotated:
+        base, *metadata = get_args(hint)
+        return _open_kinds(base) if all(isinstance(item, ToldApart) for item in metadata) else set()
+    if origin is list or hint in (str, int, float, bytes):
+        return {origin or hint}  # type: ignore[arg-type]
+    return set()
+
+
 def _forms(value: object, kinds: set[type]) -> list[object]:
     """A compared value as a value of the types allowed: code that compares int(text) with 404 is given "404"."""
     if type(value) in kinds:
@@ -659,14 +675,14 @@ def _forms(value: object, kinds: set[type]) -> list[object]:
     return []
 
 
-def _of_length(size: int, values: list[object]) -> list[object]:
+def _of_length(size: int, values: list[object], kinds: set[type]) -> list[object]:
     """One string, bytes and list of a length, for whichever of them the values have."""
     made: list[object] = []
     for kind, one in ((str, "a"), (bytes, b"a")):
-        if any(type(value) is kind for value in values):
+        if kind in kinds:
             made.append(one * size)
     longest = max((value for value in values if type(value) is list), key=len, default=None)
-    if longest:
+    if longest and list in kinds:
         made.append([copy.deepcopy(longest[index % len(longest)]) for index in range(size)])
     return made
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+import tla_py
 from tla_py.cli import main
 
 CERTAIN = """
@@ -63,7 +64,7 @@ def test_a_rule_a_guessed_call_breaks_is_worth_a_look(run):
 
 def test_a_file_of_nothing_but_guesses_claims_no_verdict(run):
     code, out = run(GUESSED)
-    assert code == 0
+    assert code == 3
     assert "no action or rule in it is certain" in out
     assert "No error has been found" not in out
     assert "Worth a look" in out
@@ -88,7 +89,7 @@ class Shelf:
 
 def test_a_class_made_with_a_guess_is_worth_a_look(run):
     code, out = run(CLASS)
-    assert code == 0
+    assert code == 3
     assert "IndexError: list index out of range" in out.partition("Worth a look")[2]
     assert "if Shelf is made with" in out
 
@@ -131,3 +132,61 @@ def test_a_file_that_does_not_load_is_said_plainly(run):
     code, out = run("import no_such_module\n")
     assert code == 3
     assert "can't load model.py: ModuleNotFoundError: No module named 'no_such_module'" in out
+
+
+def test_a_file_of_nothing_but_guesses_exits_as_one_not_checked(run):
+    assert run(GUESSED)[0] == 3
+    assert run(CLASS)[0] == 3
+
+
+def test_a_certain_invariant_of_a_class_is_checked_without_certain_methods(run):
+    code, out = run(
+        "import tla_py as tla\n\nclass Full:\n    def __init__(self) -> None:\n        self.n = 10\n\n"
+        "    def change(self, by=0):\n        self.n += by\n\n"
+        "    @tla.invariant\n    def small(self) -> bool:\n        return self.n < 5\n"
+    )
+    assert code == 12
+    assert "Invariant Full.small is violated" in out
+
+
+def test_a_guessed_state_that_can_not_be_followed_leaves_the_verdict(run):
+    code, out = run(
+        CERTAIN.format(limit=2)
+        + "\nheld = None\n\ndef keep(text):\n    global held\n    held = (c for c in text.strip())\n"
+    )
+    assert code == 0
+    assert "No error has been found" in out
+    assert "can't follow" in out
+
+
+def test_trials_leave_other_files_as_they_were(run, tmp_path):
+    (tmp_path / "store.py").write_text("n = 0\n")
+    code, out = run(
+        "def bump(text):\n    import store\n    store.n += len(text.strip()) + 1\n\ndef idle(by: bool) -> None: ...\n\n"
+        "def untouched() -> bool:\n    import store\n    return store.n == 0\n"
+    )
+    assert code == 0, out
+    assert "No error has been found" in out
+
+
+@pytest.mark.parametrize("prefix", ["", "async "])
+def test_a_guessed_call_writes_nothing_even_after_waiting(run, tmp_path, prefix: str):
+    wait = "    await asyncio.sleep(0)\n" if prefix else ""
+    run(
+        CERTAIN.format(limit=2)
+        + f"\nimport asyncio\n\n{prefix}def save(text):\n    size = len(text.strip())\n{wait}"
+        + "    if size and n == 2:\n        open('made', 'w').close()\n"
+    )
+    assert not (tmp_path / "made").exists()
+
+
+def test_an_error_while_making_the_one_to_raise_is_a_finding(run):
+    source = "\ndef check(text):\n    if text.strip() == 'bad':\n        raise ValueError([][len(text) - 3])\n"
+    _, out = run(CERTAIN.format(limit=2) + source)
+    assert "IndexError: list index out of range" in out.partition("Worth a look")[2]
+
+
+def test_compile_leaves_guesses_out(tmp_path):
+    path = tmp_path / "model.py"
+    path.write_text(CERTAIN.format(limit=2) + "\ndef jump(size):\n    global n\n    n = size - 0 + 10\n")
+    assert "jump" not in tla_py.compile(path).module

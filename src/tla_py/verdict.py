@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tla_py.guard import CALL_ERRORS
 from tla_py.model import Model, State
-from tla_py.raising import raise_lines
+from tla_py.raising import is_raised_by_statement
 from tla_py.realcode import ENVIRONMENT_ATTRIBUTE
 
 INITIAL_LABEL = "<Initial predicate>"
@@ -111,14 +111,12 @@ def is_user_throw(error: BaseException, model: Model) -> bool:
     A model that declares an environment checks real application code, so there a raise statement in
     any file counts, and so does a fault tla-py injected at an I/O call.
     """
-    if isinstance(error, SystemExit):
-        return True
-    frame = _innermost_frame(error)
-    if frame.filename == str(model.path):
-        return frame.lineno in model.raise_lines
-    if not hasattr(model.module, ENVIRONMENT_ATTRIBUTE):
+    if getattr(error, "__tla_injected__", False) is True:
+        return hasattr(model.module, ENVIRONMENT_ATTRIBUTE)
+    if not is_raised_by_statement(error):
         return False
-    return getattr(error, "__tla_injected__", False) is True or frame.lineno in raise_lines(frame.filename)
+    is_own = isinstance(error, SystemExit) or _innermost_frame(error).filename == str(model.path)
+    return is_own or hasattr(model.module, ENVIRONMENT_ATTRIBUTE)
 
 
 def describe_error(error: BaseException, model: Model) -> str:

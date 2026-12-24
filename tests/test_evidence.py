@@ -408,3 +408,41 @@ def test_a_list_gets_the_lengths_the_code_tells_apart(tmp_path: Path):
     path.write_text(source)
     (action,) = load_model(path).actions
     assert {4, 5, 6} <= {len(rows) for (rows,) in action.argument_lists}
+
+
+def test_a_hint_s_own_values_are_the_only_ones(tmp_path: Path):
+    source = "from typing import Literal\n\ndef run(mode: Literal['ok'] | None) -> None:\n    mode == 'bad'\n"
+    assert values_tried(tmp_path, source) == {"ok", None}
+
+
+NEVER = """
+from typing import Never
+
+def run(value, impossible: Never) -> None:
+    value.strip()
+
+def fine(by: bool) -> None: ...
+"""
+
+
+def test_a_parameter_without_values_costs_only_its_function(tmp_path: Path):
+    model = tried(tmp_path, NEVER)
+    assert [action.name for action in model.actions] == ["fine"]
+    assert "run" in dict(model.skipped)
+
+
+COPIES_BADLY = """
+class Record:
+    def __deepcopy__(self, memo):
+        open("made", "w").close()
+        return self
+
+def run(record: Record, text) -> None:
+    text.strip()
+"""
+
+
+def test_copying_an_input_reaches_nothing_outside(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    tried(tmp_path, COPIES_BADLY)
+    assert not (tmp_path / "made").exists()

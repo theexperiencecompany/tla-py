@@ -33,6 +33,9 @@ def total(folder: Path) -> tuple[collections.Counter[str], collections.Counter[s
 def main() -> None:
     for folder in map(Path, sys.argv[1:]):
         counts, lost, shares = total(folder)
+        if not shares:
+            print(f"{folder.name}: no scores")
+            continue
         calls = sum(count for name, count in counts.items() if name.startswith("calls "))
         print(
             f"{folder.name}: {statistics.mean(shares):.1%} of an average package's lines run ({len(shares)} packages); "

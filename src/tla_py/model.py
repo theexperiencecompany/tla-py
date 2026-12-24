@@ -111,7 +111,6 @@ class Model:
     notes: dict[str, tuple[str, ...]]
     targets: dict[str, Target]
     untracked: tuple[tuple[str, str], ...]
-    raise_lines: frozenset[int]
     writes: dict[str, frozenset[str]]
     declarations: Declarations = field(default_factory=Declarations)
     # Functions with an invariant's signature that aren't checked as one, and why; nothing in the file marks them.
@@ -246,12 +245,6 @@ def load_model(path: Path) -> Model:
         notes["starting states"] = (f"{len(starts)}, a sample of what {', '.join(unset_values)} may hold",)
     initial_states = tuple({**base, **dict(zip(unset_values, combination, strict=True))} for combination in starts)
     shown = tuple(name for name in state_names if name in written or name in unset_values) or state_names
-    raise_lines = frozenset(
-        line
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Raise)
-        for line in range(node.lineno, (node.end_lineno or node.lineno) + 1)
-    )
     return settled(
         Model(
             module=module,
@@ -266,7 +259,6 @@ def load_model(path: Path) -> Model:
             notes=notes,
             targets=targets,
             untracked=tuple(untracked.items()),
-            raise_lines=raise_lines,
             writes=writes,
             declarations=declarations,
             unmarked_rules=tuple(unmarked_rules),

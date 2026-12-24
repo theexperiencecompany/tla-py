@@ -1,8 +1,11 @@
 """Tell an error the code raises on purpose from one Python raises because the code went wrong."""
 
 import ast
+import dis
 import functools
 from pathlib import Path
+
+RAISE = dis.opmap["RAISE_VARARGS"]
 
 
 @functools.lru_cache(maxsize=2_000)
@@ -17,10 +20,16 @@ def raise_lines(path: str) -> frozenset[int]:
 
 
 def is_raised_by_statement(error: BaseException) -> bool:
-    """True when a raise statement, in any file, made the error, or sys.exit() did."""
+    """True when a raise statement, in any file, made the error, or sys.exit() did.
+
+    By the instruction that ran: in raise ValueError(1 / 0) the division fails on the statement's own line.
+    """
     if isinstance(error, SystemExit):
         return True
     trace = error.__traceback__
     while trace is not None and trace.tb_next is not None:
         trace = trace.tb_next
-    return trace is not None and trace.tb_lineno in raise_lines(trace.tb_frame.f_code.co_filename)
+    if trace is None or trace.tb_frame.f_code.co_code[trace.tb_lasti] != RAISE:
+        return False
+    # A failed assert runs the same instruction.
+    return trace.tb_lineno in raise_lines(trace.tb_frame.f_code.co_filename)

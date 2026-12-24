@@ -4,10 +4,12 @@ An input tla-py worked out may be one no caller passes. So a check runs twice: f
 which alone gives the verdict, then with the guessed ones too. What only the second finds is worth a look, no more.
 """
 
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from tla_py.evidence import Guess
+from tla_py.guard import RefusedCallError, guarded
 from tla_py.model import Action, Model, ModelError
 from tla_py.raising import is_raised_by_statement
 from tla_py.trials import values_at_fault
@@ -50,7 +52,14 @@ def doubts_of(model: Model, run: Callable[[Model], Result]) -> list[Doubt]:
     for _ in range(MAX_RUNS):
         if not model.actions or len(found) == MAX_DOUBTS:
             break
-        result = run(model)
+        result, refused = _run_guarded(model, run)
+        if result is None:
+            # Nobody asked for this call: one that would reach outside is left out.
+            remaining = tuple(action for action in model.actions if action.name != refused)
+            if len(remaining) == len(model.actions):
+                break
+            model = replace(model, actions=remaining)
+            continue
         blamed = _last_doubtful(model, result) if result.outcome in FINDINGS else None
         if blamed is None:
             break
@@ -60,6 +69,15 @@ def doubts_of(model: Model, run: Callable[[Model], Result]) -> list[Doubt]:
             found.append(Doubt(result, blamed, guesses))
         model = replace(model, actions=tuple(action for action in model.actions if action is not blamed))
     return found
+
+
+def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result | None, str]:
+    """The result of a check that can't reach outside, or None and the action that would have."""
+    codes = {action.definition.__code__: action.name for action in model.actions if action.definition is not None}
+    result = None
+    with guarded(codes) as guard, contextlib.suppress(RefusedCallError):
+        result = run(model)
+    return (None, guard.method) if guard.reason else (result, "")
 
 
 def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:

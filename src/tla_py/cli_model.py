@@ -24,7 +24,7 @@ from tla_py.display import show
 from tla_py.doubts import doubts_of, without_guesses
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
-from tla_py.guard import CALL_ERRORS
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, ModelError, load_model
@@ -135,7 +135,8 @@ def _check_classes(
     codes = []
     for item in models:
         try:
-            codes.append(_check_class(item, options))
+            code = _check_class(item, options)
+            codes += [] if code is None else [code]
         except UncheckableClassError as error:
             unchecked.append((item.checked_class, str(error)))
     for name, why in unchecked:
@@ -145,7 +146,8 @@ def _check_classes(
     return next((code for code in codes if code), 0)
 
 
-def _check_class(model: Model, options: argparse.Namespace) -> int:
+def _check_class(model: Model, options: argparse.Namespace) -> int | None:
+    """Check one class; None when all tla-py could do was guess, which is no verdict."""
     name = model.checked_class
     settings, real_code = _settings(model, options)
     settings["max_states"] = options.max_states or CLASS_MAX_STATES
@@ -159,8 +161,8 @@ def _check_class(model: Model, options: argparse.Namespace) -> int:
     for skipped, reason in model.skipped:
         print(f"tla-py calls no {skipped}: {reason}")
     certain = without_guesses(model)
-    code = 0
-    if certain is not None and certain.actions:
+    code = None
+    if certain is not None and (certain.actions or certain.properties):
         _say_notes(certain)
         started = time.monotonic()
         checked = check_class(certain, run, UNCHECKABLE)
@@ -174,7 +176,7 @@ def _check_class(model: Model, options: argparse.Namespace) -> int:
         )
         _report(checked.model, checked.result, time.monotonic() - started, replay_options=_replay_options(options))
         code = EXIT_CODES[checked.result.outcome]
-    if code == 0 and _has_guesses(model):
+    if not code and _has_guesses(model):
         _look_further(model, lambda whole: check_class(whole, run, UNCHECKABLE).result, options)
     return code
 
@@ -212,7 +214,7 @@ def _look_further(model: Model, run: Callable[[Model], Result], options: argpars
     what = f"{len(names)} more, whose inputs it worked out from the code"
     try:
         doubts = doubts_of(model, run)
-    except (UncheckableClassError, *UNCHECKABLE) as error:
+    except (UncheckableClassError, ModelError, *UNCHECKABLE) as error:
         print(f"tla-py calls {what}, but can't follow them: {error}")
         return
     if not doubts:
@@ -233,24 +235,43 @@ def _check_functions(
     model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
 ) -> int:
     if options.replay is not None:
-        return _check_certain(model, options, tlc_options, tlc_settings)
+        return _replay_guarded(model, options, tlc_options, tlc_settings)
     certain = without_guesses(model)
     has_certain = certain is not None and bool(certain.actions or _rules(certain) or options.check_deadlock)
     if not _has_guesses(model):
         return _check_certain(model, options, tlc_options, tlc_settings)
-    code = _check_certain(certain, options, tlc_options, tlc_settings) if has_certain else 0
-    if code != 0 or options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
-        return code if has_certain else EXIT_UNTRANSLATABLE
+    code = _check_certain(certain, options, tlc_options, tlc_settings) if has_certain else EXIT_UNTRANSLATABLE
+    if (has_certain and code != 0) or options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
+        return code
     settings, real_code = _settings(model, options)
 
     def run(whole: Model) -> Result:
         with tracking_only_here(whole.module, whole.untouched):
-            return _check_directly(track(whole)[0], {**settings, **real_code})
+            tracked, _ = track(whole)
+            with tracked.untouched.watching():
+                result = check(tracked, **{**settings, **real_code})
+            tracked.untouched.verify()
+            return result
 
     if not has_certain:
         print(f"Checking {model.path.name}: no action or rule in it is certain, only what tla-py worked out.")
     _look_further(model, run, options)
-    return 0
+    return code
+
+
+def _replay_guarded(
+    model: Model, options: argparse.Namespace, tlc_options: list[TlcOption], tlc_settings: ModelTlcSettings
+) -> int:
+    """Replay a schedule, under the guard when it makes a call with a guessed input."""
+    guessed = {action.name for action in model.actions if action.is_guessed}
+    if not guessed & set(options.replay.replace(";", " ").split()):
+        return _check_certain(model, options, tlc_options, tlc_settings)
+    try:
+        with guarded({}):
+            return _check_certain(model, options, tlc_options, tlc_settings)
+    except RefusedCallError as error:
+        print(f"tla-py stopped that schedule on {model.path.name}: {error}")
+        return EXIT_UNTRANSLATABLE
 
 
 def _check_certain(

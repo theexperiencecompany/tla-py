@@ -8,6 +8,10 @@ mkdir -p "$out"
 # The folder that holds every uv Python: a venv may point at one through a link beside it.
 python=$(dirname "$(dirname "$(dirname "$(readlink -f "$venv/bin/python")")")")
 seconds=${REACH_SECONDS:-120}
+if [ "$python" = / ]; then
+  echo "the packages must be installed for a uv-managed Python, not the system's" >&2
+  exit 2
+fi
 export venv root python out seconds
 one() {
   docker run --rm --network none --read-only --tmpfs /tmp --memory 2g --cpus 1 --pids-limit 256 \
@@ -17,4 +21,4 @@ one() {
     echo "$1: cut short (exit $?)"
 }
 export -f one
-printf '%s\n' "$@" | xargs -P "${REACH_JOBS:-6}" -I{} bash -c 'one {}'
+printf '%s\n' "$@" | xargs -P "${REACH_JOBS:-6}" -I{} bash -c 'one "$1"' _ {}

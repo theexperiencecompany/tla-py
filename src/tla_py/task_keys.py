@@ -16,6 +16,7 @@ import logging
 import threading
 import types
 import weakref
+from collections import deque
 from collections.abc import Callable
 
 from tla_py.fingerprint import Hook, UnsupportedValueError, _Walk, instance_fields
@@ -27,6 +28,12 @@ SEQUENCE_ITERATORS = tuple(
     type(iterator)
     for iterator in (iter([]), iter(()), iter(range(0)), iter({}), iter({}.values()), iter({}.items()), iter(""))
 )
+
+
+# The part of a state that is module variables; every other part is a task.
+MODULE = 0
+# Kinds of values that change and that a key shows only by what is in them, or by less.
+UNNUMBERED = frozenset({"generator", "iterator", "thread lock", "context"})
 
 
 class StateWalk(_Walk):
@@ -45,12 +52,12 @@ class StateWalk(_Walk):
         self.addresses = False
         # The task walked now (0: module state) and how many objects were first met in it. Numbering each
         # part's objects on their own keeps one task's key the same when another makes or drops an object.
-        self.part: int | str = 0
+        self.part: int | str = MODULE
         self.met = 0
-        # The tasks holding an object another task holds too: only the first one's key says what is in it.
-        self.sharing: set[int | str] = set()
-        # The task that first held each generator, whose own variables no key shows.
-        self.generators: dict[int, int | str] = {}
+        # What each task holds of what others can reach, which a key can show as something else that is equal.
+        self.holdings: dict[int | str, set[object]] = {}
+        # Where each object was first met that changes and that a key shows only by what is in it now.
+        self.unnumbered: dict[int, tuple[object, ...]] = {}
         # What holds state no key shows and other tasks may reach, if anything does.
         self.unseen = ""
 
@@ -64,10 +71,26 @@ class StateWalk(_Walk):
     def _reference(self, value: object) -> object | None:
         found = super()._reference(value)
         if found is not None:
-            owner = self.numbers[id(value)][0]  # type: ignore[index]
-            if owner != self.part:
-                self.sharing |= {owner, self.part} - {0}
+            self._note(self.numbers[id(value)])  # type: ignore[arg-type]
         return found
+
+    def hold(self, value: object) -> None:
+        """Note that the part walked now holds an object whose key doesn't say which object it is."""
+        place = self.unnumbered.get(id(value))
+        if place is None:
+            place = self.unnumbered[id(value)] = (self.part, "unnumbered", len(self.unnumbered))
+        self._note(place)
+
+    def _note(self, place: tuple[object, ...]) -> None:
+        """Note that the part walked now holds the object first met at a place, if that is in another part."""
+        if place[0] != self.part:
+            self.holdings.setdefault(self.part, set()).add(place)
+
+    def hold_parts_of(self, name: str, numbers: dict[int, object]) -> None:
+        """Note which tasks hold an object of a stand-in, given the numbers of the stand-in's objects."""
+        for address, place in (*self.numbers.items(), *self.unnumbered.items()):
+            if place[0] != MODULE and address in numbers:  # type: ignore[index]
+                self.holdings.setdefault(place[0], set()).add((MODULE, name, numbers[address]))  # type: ignore[index]
 
     def resolve(self, key: object) -> object:
         """Key an int that is the address of an object this walk numbered by that number; others by value."""
@@ -95,9 +118,12 @@ class StateWalk(_Walk):
         if kind is types.MethodType:
             # The object a bound method is bound to is keyed in this walk, so what it shares is seen.
             return ("method", value.__func__.__qualname__, self.key(value.__self__))  # type: ignore[attr-defined]
+        name = _kind_of(kind)
+        if name in UNNUMBERED or isinstance(value, deque | asyncio.Lock):
+            self.hold(value)
         if self.hook is not None and (hooked := self.hook(value)) is not None:
             return hooked
-        return _KEYERS[_kind_of(kind)](self, value)
+        return _KEYERS[name](self, value)
 
     def _plain(self, value: object) -> object:
         try:
@@ -152,9 +178,6 @@ class StateWalk(_Walk):
                 value,
                 lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc]
             )
-        first = self.generators.setdefault(id(value), self.part)
-        if first != self.part:
-            self.sharing |= {first, self.part} - {0}
         return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
 
     def _iterator(self, value: object) -> object:

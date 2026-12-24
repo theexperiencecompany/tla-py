@@ -41,6 +41,13 @@ def fingerprint(value: object, hook: Hook | None = None) -> object:
     return _Walk(hook).key(value)
 
 
+def object_numbers(value: object) -> dict[int, object]:
+    """The number fingerprint gives each object in a value, by the object's address."""
+    walk = _Walk(None)
+    walk.key(value)
+    return walk.numbers
+
+
 def fingerprint_each(values: list[object], hook: Hook | None = None) -> tuple[object, ...]:
     """Key each value, in one walk: a list two of them hold keys as one list, as in fingerprint of a tuple."""
     walk = _Walk(hook)

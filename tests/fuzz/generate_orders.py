@@ -45,6 +45,9 @@ tla.environment(r, store)
 tla.state(ledger, name="ledger")
 START = 1_767_225_600.0
 lock = asyncio.Lock()
+slots = asyncio.Semaphore(1)
+ready = asyncio.Event()
+inbox: asyncio.Queue = asyncio.Queue()
 n = 0
 flag = False
 running = 0
@@ -60,6 +63,22 @@ async def _touch(key: str) -> None:
     global n
     await r.incr(key)
     n = (n + 1) % 4
+
+
+async def _fail(key: str) -> None:
+    if await r.get(key) is None:
+        raise LookupError(key)
+
+
+def _turns():
+    for name in (1, 2, 3):
+        yield name
+
+
+async def _take_turn(turns: object, key: str) -> None:
+    await r.get("x")
+    mine = next(turns)
+    await r.set(key, mine)
 """
 
 # K and J are redis keys, V a number.
@@ -132,9 +151,26 @@ RANDOM = [
     "await r.set(random.choice('st'), '1')",
     "await r.get(K)\nn = uuid.uuid1().time % 4",
 ]
+WAITING = [
+    "ready.set()",
+    "await ready.wait()\nawait r.set(K, 'V')",
+    "async with slots:\n    got = int(await r.get(K) or 0)\n    await r.set(K, got + 1)",
+    "inbox.put_nowait(V)",
+    "got = await inbox.get()\nawait r.set(K, got)",
+    "while not flag:\n    await r.get(K)",
+    "while await r.get(K) is None:\n    pass\nawait r.set(J, 'V')",
+]
 TASKS = [
     "await asyncio.gather(_touch(K), _touch(J))",
     "child = asyncio.create_task(_touch(K))\nawait asyncio.sleep(0)\nchild.cancel()",
+    "asyncio.create_task(_touch(K))",
+    "await asyncio.gather(r.set(K, 'V'), r.get(J))",
+    "turns = _turns()\nawait asyncio.gather(_take_turn(turns, K), _take_turn(turns, J))",
+    "done, _ = await asyncio.wait(\n    {asyncio.create_task(_touch(K)), asyncio.create_task(_touch(J))},\n"
+    "    return_when=asyncio.FIRST_COMPLETED,\n)\nn = len(done)",
+    "try:\n    async with asyncio.TaskGroup() as group:\n        group.create_task(_touch(K))\n"
+    "        group.create_task(_fail(J))\nexcept* LookupError:\n    flag = True",
+    "try:\n    await asyncio.wait_for(r.incr(K), 5)\nexcept TimeoutError:\n    n = 3",
 ]
 ERRORS = [
     "if n == 3:\n    raise ValueError('three')",
@@ -149,7 +185,8 @@ FAMILIES = [
     (WHOLE, 6),
     (CLOCK, 4),
     (RANDOM, 3),
-    (TASKS, 3),
+    (WAITING, 8),
+    (TASKS, 6),
     (ERRORS, 6),
 ]  # fmt: skip
 RULES = [
@@ -169,6 +206,8 @@ RULES = [
     "store.data.get('s', 0) != 2",
     "len(ledger) < 2",
     "running < 2 or not flag",
+    "inbox.qsize() < 2 or _peek(K) is None",
+    "not ready.is_set() or _peek(K) != '1'",
 ]
 SHARED_KEYS = ["'s'", "'t'"]
 MAX_STATES = 1_500
@@ -209,6 +248,8 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
     if rng.random() < 0.15:
         lines += ["", "", "@tla.max_calls(1)", "def poke() -> None:", "    global n, flag"]
         lines += ["    n = (n + 1) % 4", "    flag = not flag"]
+    if rng.random() < 0.05:
+        lines += ["", "", "def flip() -> None:", "    global flag", "    flag = not flag"]
 
     def any_key() -> str:
         return rng.choice([*SHARED_KEYS, *own_keys])

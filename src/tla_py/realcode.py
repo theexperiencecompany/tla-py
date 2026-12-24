@@ -24,7 +24,7 @@ from typing import Protocol, TypeVar, runtime_checkable
 
 from tla_py import determinism
 from tla_py.determinism import clock
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.fingerprint import UnsupportedValueError, fingerprint, object_numbers
 
 ENVIRONMENT_ATTRIBUTE = "__tla_environment__"
 MAX_CALLS_ATTRIBUTE = "__tla_max_calls__"
@@ -114,14 +114,14 @@ class ObjectState:
     excluded: frozenset[str] = frozenset()
     initial: object = None
 
-    def _contents(self) -> object:
+    def contents(self) -> object:
         if isinstance(self.target, dict | list | set):
             return self.target
         return {key: value for key, value in vars(self.target).items() if key not in self.excluded}
 
     def capture(self) -> None:
         try:
-            self.initial = copy.deepcopy(self._contents())
+            self.initial = copy.deepcopy(self.contents())
             fingerprint(self.initial)
         except (UnsupportedValueError, TypeError) as error:
             raise EnvironmentDeclarationError(
@@ -147,10 +147,10 @@ class ObjectState:
                 setattr(target, attribute, value)
 
     def key(self) -> object:
-        return fingerprint(self._contents())
+        return fingerprint(self.contents())
 
     def show(self) -> object:
-        return copy.deepcopy(self._contents())
+        return copy.deepcopy(self.contents())
 
     def deadlines(self) -> Iterable[float]:
         return ()
@@ -528,6 +528,13 @@ class Environment:
     def keyed(self) -> frozenset[int]:
         """Which of the stand-ins, by position, can tell their keys apart."""
         return frozenset(index for index, item in enumerate(self.stand_ins) if isinstance(item, KeyedStandIn))
+
+    def objects(self) -> Iterator[tuple[str, dict[int, object]]]:
+        """The objects in each stand-in that is a plain object: a number for each address."""
+        for index, stand_in in enumerate(self.stand_ins):
+            contents = getattr(stand_in, "contents", None)
+            if contents is not None:
+                yield f"stand-in {index}", object_numbers(contents())
 
     def capture(self) -> None:
         for stand_in in self.stand_ins:

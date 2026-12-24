@@ -53,6 +53,7 @@ def check_async(
             expected=expected,
             every_order=every_order,
             keys_names=assumed.draws_matter,
+            notes_holdings=assumed.is_skipping,
         )
 
     if environment is not None:

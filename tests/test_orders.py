@@ -82,6 +82,40 @@ def test_two_requests_that_share_nothing_are_taken_in_few_orders(tmp_path: Path)
     assert fewer.skipped_steps > 0
 
 
+def test_methods_of_one_service_object_are_told_apart_by_what_they_touch(tmp_path: Path):
+    """Both requests hold the service while they wait, and neither changes it."""
+    source = """
+class Service:
+    def __init__(self) -> None:
+        self.prefix = "job:"
+
+    async def claim(self, name: str) -> None:
+        for i in range(3):
+            await r.set(f"{self.prefix}{name}{i}", "1")
+
+
+service = Service()
+
+
+@tla.max_calls(1)
+async def first() -> None:
+    await service.claim("a")
+
+
+@tla.max_calls(1)
+async def second() -> None:
+    await service.claim("b")
+
+
+def holds() -> bool:
+    return True
+"""
+    every = run(tmp_path, source, skip_orders=False)
+    fewer = run(tmp_path, source)
+    assert every.outcome is fewer.outcome is Outcome.PASSED
+    assert fewer.distinct < every.distinct / 5
+
+
 def test_every_call_that_may_fail_still_fails_once(tmp_path: Path):
     """An injected failure is one per behaviour, so a request that fails keeps the other from failing."""
     source = UNRELATED.replace("range(4)", "range(2)").replace("return True", "return _peek('b0') or not _peek('b1')")

@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from tla_py.fingerprint import UnsupportedValueError
-from tla_py.footprints import Footprint, Shared, StepNote, of_access
+from tla_py.footprints import Footprint, Holdings, Shared, StepNote, of_access
 from tla_py.guard import tentative
 from tla_py.liveness import Tracker
 from tla_py.model import Model, State
@@ -92,8 +92,8 @@ class Place:
     # The predicates that hold in it.
     holding: frozenset[str]
     branches: list[Branch]
-    # The tasks that hold an object another task holds too.
-    sharing: frozenset[Owner]
+    # What each task holds of what others can reach.
+    holdings: Holdings
     # Whether more than each task's own state decides what may run next.
     goes_by_the_loop: bool
     # A step taken ahead from it stopped tla-py: the search must ask for that step itself.
@@ -260,7 +260,7 @@ class Walker:
             raise OrdersMatterError("the code reads a redis server's keys itself")
         if run.unseen:
             raise OrdersMatterError(f"tla-py doesn't see what changes in {run.unseen}")
-        return note.footprint(access, before.key, after.key, before.sharing | after.sharing)  # type: ignore[arg-type]
+        return note.footprint(access, before.key, after.key, before.holdings, after.holdings)  # type: ignore[arg-type]
 
     def _place_of(self, run: Run) -> Place:
         """The place a run stands in, judged by the rules the first time a run gets there."""
@@ -288,7 +288,7 @@ class Walker:
         offered = run.enabled() if is_inside and not failure else []
         branches = [Branch(*item, _owner(run, item[0])) for item in offered]
         is_ordered = run.goes_by_the_loop()
-        return Place(key, run.globals(), is_inside, failure, self.tracker.holding(), branches, run.sharing, is_ordered)
+        return Place(key, run.globals(), is_inside, failure, self.tracker.holding(), branches, run.holdings, is_ordered)
 
     def _is_at(self, run: Run, place: Place) -> bool:
         """Whether a call that was refused left the run where it stood."""

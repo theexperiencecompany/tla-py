@@ -88,8 +88,11 @@ class TrackedState:
         for binding in self.bindings:
             setattr(binding.module, binding.attribute, binding.original)
 
+    def contents(self) -> list[object]:
+        return [binding.value for binding in self.bindings]
+
     def key(self) -> object:
-        return fingerprint_each([binding.value for binding in self.bindings])
+        return fingerprint_each(self.contents())
 
     def show(self) -> object:
         return None

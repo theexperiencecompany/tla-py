@@ -232,10 +232,12 @@ class Run:
         expected: tuple[type[BaseException], ...] = (),
         every_order: bool = False,
         keys_names: bool = False,
+        notes_holdings: bool = False,
     ) -> None:
         self.model = model
         # Whether a task's name, which says what random numbers it draws, is part of the state.
         self.keys_names = keys_names
+        self.notes_holdings = notes_holdings
         self.every_order = every_order
         self.own_code = str(_package_root(model.path))
         self.loop = loop
@@ -256,8 +258,8 @@ class Run:
         self.options: tuple[int, ...] = ()
         self.notes: list[str] = []
         self.last_slot: int | None = None
-        # The tasks that hold an object another task holds too, as core_key last saw them.
-        self.sharing: frozenset[Owner] = frozenset()
+        # What each task holds of what others can reach, as core_key last saw it.
+        self.holdings: dict[Owner, frozenset[object]] = {}
         # What holds state no key shows though other tasks may reach it, if core_key last saw any.
         self.unseen = ""
         self._by_task: dict[int, _Task] = {}
@@ -770,6 +772,9 @@ class Run:
         """
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
         walk = StateWalk(self._hook, self.task_name, self._frame_contents)
+        for name in self.model.state_names:
+            if isinstance(value := getattr(self.model.module, name), asyncio.Lock):
+                walk.hold(value)
         module = tuple(walk.key(value) for value in self._module_values())
         tasks = tuple(self._slot_key(slot, task, walk) for slot, task in enumerate(self.tasks, start=1))
         children = tuple(
@@ -782,7 +787,11 @@ class Run:
                 key=lambda item: item[0],
             )
         )
-        self.sharing, self.unseen = frozenset(walk.sharing), walk.unseen or self._unseen_context()
+        self.unseen = walk.unseen or self._unseen_context()
+        if self.notes_holdings:
+            for name, numbers in () if self.environment is None else self.environment.objects():
+                walk.hold_parts_of(name, numbers)
+            self.holdings = {owner: frozenset(held) for owner, held in walk.holdings.items()}
         module, tasks, children = walk.resolve((module, tasks, children))  # type: ignore[misc]
         moment = (self.clock_steps_left, clock.moment) if self.loop.timers() or self.environment else ()
         drawn = streams.positions()
@@ -914,6 +923,7 @@ class Run:
         if _is_awaiting(item):
             return ("awaiting",)
         if isinstance(item, types.MethodType) and isinstance(item.__self__, asyncio.Lock):
+            walk.hold(item.__self__)
             return ("lock-exit",)
         if isinstance(item, ITERATOR_TYPES):
             return ("iterator", self._keyed(_iterator_parts(item), f"a loop's iterator in {where}", walk))

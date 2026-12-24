@@ -14,6 +14,7 @@ from enum import Enum
 from tla_py.determinism import clock, streams
 from tla_py.realcode import Access, noting_access
 from tla_py.schedule import Fire, Start, Tick, Transition
+from tla_py.task_keys import MODULE
 from tla_py.tasks import EMPTY_SLOT, Owner, Run
 
 
@@ -67,6 +68,11 @@ def of_access(access: Access) -> Footprint:
     return Footprint(reads, keys | {Shared.ANY_KEY} if access.is_write else frozenset())
 
 
+# What each task holds of what others can reach, by where it was first met: the part of the state, then the place.
+Holdings = dict[Owner, frozenset[object]]
+NOTHING: frozenset[object] = frozenset()
+
+
 class StepNote:
     """Watches a run take one step, to say afterwards what the step read and wrote."""
 
@@ -91,12 +97,14 @@ class StepNote:
         self.drawn = {name for name in {*before, *after} if before.get(name) != after.get(name)}
 
     def footprint(
-        self, access: Access, before: tuple[object, ...], after: tuple[object, ...], sharing: frozenset[Owner]
+        self,
+        access: Access,
+        before: tuple[object, ...],
+        after: tuple[object, ...],
+        held_before: Holdings,
+        held_after: Holdings,
     ) -> Footprint:
-        """What the step read and wrote, given the state's key on either side of it.
-
-        sharing is the tasks that hold an object another task holds too, before the step or after.
-        """
+        """What the step read and wrote, given on either side of it the state's key and what tasks hold in common."""
         own = {Task(self.task.owner)} if self.task is not None else set()
         touched = of_access(access)
         reads, writes = set(touched.reads), set(touched.writes)
@@ -113,9 +121,7 @@ class StepNote:
             reads |= own
             writes |= own
         writes |= self._changed(before, after) - own
-        if self.task is not None and self.task.owner in sharing:
-            # A shared object is in the key of one of its holders only, so a change in it could pass for that one's own.
-            writes |= {Shared.OBJECTS, *map(Task, sharing)}
+        writes |= self._changed_unseen(held_before, held_after)
         return Footprint(frozenset(reads), frozenset(writes))
 
     def _changed(self, before: tuple[object, ...], after: tuple[object, ...]) -> set[object]:
@@ -138,6 +144,26 @@ class StepNote:
             found.add(Shared.OBJECTS)
         return found
 
+    def _changed_unseen(self, before: Holdings, after: Holdings) -> set[object]:
+        """What the step may have changed though the key looks the same.
+
+        An object only tasks hold is in the key of one of them, so a change in it could pass for that one's own. And
+        a step can put an equal object in the place of another: that shows only in who holds which of the two.
+        """
+        owner = None if self.task is None else self.task.owner
+        took_hold = after.get(owner, NOTHING) - before.get(owner, NOTHING)  # type: ignore[arg-type]
+        others = {other for other in {*before, *after} - {owner} if before.get(other) != after.get(other)}
+        others |= _sharing(before, owner) | _sharing(after, owner)
+        return {Shared.OBJECTS, *map(Task, others)} if took_hold or others else set()
+
 
 def _different(before: tuple[object, ...], after: tuple[object, ...]) -> list[int]:
     return [index for index, (was, now) in enumerate(zip(before, after, strict=True)) if was != now]
+
+
+def _sharing(held: Holdings, owner: Owner | None) -> set[Owner]:
+    """The tasks that hold an object a task holds too and that is in no module variable or stand-in."""
+    mine = {place for place in held.get(owner, NOTHING) if place[0] != MODULE}  # type: ignore[arg-type, index]
+    first = {place[0] for place in mine}  # type: ignore[index]
+    others = {other for other, places in held.items() if any(place[0] == owner or place in mine for place in places)}  # type: ignore[index]
+    return (first | others) - {owner}  # type: ignore[return-value]

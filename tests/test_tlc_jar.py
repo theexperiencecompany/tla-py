@@ -1,4 +1,5 @@
 import hashlib
+import socket
 from pathlib import Path
 
 import pytest
@@ -52,3 +53,12 @@ def test_a_failed_download_is_an_error_tla_py_names(tmp_path: Path):
     with pytest.raises(release_cache.ReleaseError, match="couldn't download"):
         release_cache.download((tmp_path / "absent.jar").as_uri(), tmp_path / "x.jar", expected_sha256="")
     assert not (tmp_path / "x.jar").exists()
+
+
+def test_a_server_that_never_answers_does_not_hang_the_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(release_cache, "STALLED_SECONDS", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/tla2tools.jar"
+        with pytest.raises(release_cache.ReleaseError, match="couldn't download"):
+            release_cache.download(url, tmp_path / "x.jar", expected_sha256="")
+    assert list(tmp_path.iterdir()) == []

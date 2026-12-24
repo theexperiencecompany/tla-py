@@ -218,6 +218,8 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
         states = from_tests
         making = [f"starts from {len(from_tests)} objects its tests made"]
     elif model.recorded and not from_tests:
+        if any(cls in made.__mro__[1:] for made in model.recorded.objects):
+            raise UncheckableClassError("its tests only make objects of the classes built on it")
         making.append(Guess("its tests never make one, so whether anyone does is a guess"))
     notes += making
     if refused and not states:

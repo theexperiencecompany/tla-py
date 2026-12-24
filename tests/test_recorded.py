@@ -163,3 +163,49 @@ def test_a_project_that_is_a_pytest_plugin_itself_is_recorded_too(project):
     }
     _, out = project(files, "twice.py", "--tests", "test_twice.py")
     assert "Ran 1 tests to see" in out
+
+
+def test_every_path_a_test_reaches_is_varied_however_late_the_test(project):
+    code = (
+        "def say(number, language):\n"
+        "    if language == 'late':\n        whole, part = str(number).split('.')\n"
+        "        return whole + ' and ' + part\n"
+        "    return str(number) + language\n"
+    )
+    early = "".join(f"def test_{n}():\n    assert say({n}, 'l{n}')\n" for n in range(700))
+    tests = f"from say import say\n{early}def test_z():\n    assert say(1.5, 'late') == '1 and 5'\n"
+    _, out = project({"say.py": code, "test_say.py": tests}, "say.py", "--tests", "test_say.py")
+    assert "ValueError: not enough values to unpack (expected 2, got 1)" in out
+
+
+def test_what_every_caller_expects_is_no_finding(project):
+    code = (
+        "class Pile:\n    def __init__(self):\n        self.items = ['a']\n\n"
+        "    def pop(self):\n        return self.items.pop()\n\n    def last(self):\n        return self.items[-1]\n"
+    )
+    tests = "from pile import Pile\ndef test_it():\n    p = Pile()\n    assert p.last() == p.pop() == 'a'\n"
+    _, out = project({"pile.py": code, "test_pile.py": tests}, "pile.py", "--tests", "test_pile.py")
+    assert "after Pile.pop(), then Pile.last()" in out
+    assert "after Pile.pop(), then Pile.pop()" not in out
+
+
+def test_a_base_class_no_test_makes_an_object_of_is_not_judged_by_one(project):
+    code = (
+        "class Base:\n    size = None\n\n    def double(self):\n        return self.size * 2\n\n"
+        "class Small(Base):\n    size = 1\n"
+    )
+    tests = "from sizes import Small\ndef test_it():\n    assert Small().double() == 2\n"
+    _, out = project({"sizes.py": code, "test_sizes.py": tests}, "sizes.py", "--tests", "test_sizes.py")
+    assert "tla-py doesn't check the class Base: its tests only make objects of the classes built on it" in out
+    assert "TypeError" not in out
+
+
+def test_one_function_that_fails_in_two_places_is_reported_twice(project):
+    code = "def pick(row, kind):\n    if kind == 'a':\n        return row[2]\n    return 6 // len(row)\n"
+    tests = (
+        "from pick import pick\ndef test_it():\n"
+        "    assert pick([1, 2, 3], 'a') == 3\n    assert pick([1, 2, 3], 'b') == 2\n"
+    )
+    _, out = project({"pick.py": code, "test_pick.py": tests}, "pick.py", "--tests", "test_pick.py")
+    assert "IndexError: list index out of range at pick.py:3" in out
+    assert "ZeroDivisionError: integer division or modulo by zero at pick.py:4" in out

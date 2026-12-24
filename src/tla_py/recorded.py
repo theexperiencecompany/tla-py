@@ -31,9 +31,9 @@ from tla_py.snapshot import Snapshot
 
 # sys.monitoring gives 0 to 2 and 5 to debuggers, coverage, profilers and optimizers.
 TOOL = 4
-# How many calls of one function are copied: in all, and in one test, so that one long test doesn't take every place.
-COPIED = 400
-COPIED_PER_TEST = 8
+# How many calls of one function are copied: in all, and in one test, so that the first tests don't take every place.
+COPIED = 5_000
+COPIED_PER_TEST = 4
 # Copying and comparing what one function is given may take this long in all: some of it holds half the program.
 COPY_SECONDS = 0.5
 ONE_COPY_SECONDS = 0.1
@@ -140,8 +140,8 @@ class _Recorder:
             self.classes.add(cls)
             for name, method in methods_of(cls):
                 # A static method gets no object, and a class method gets the class.
-                is_bound = isinstance(inspect.getattr_static(cls, name), staticmethod | classmethod)
-                self._add(inspect.unwrap(method), is_method=not is_bound)  # type: ignore[arg-type]
+                is_method = not isinstance(inspect.getattr_static(cls, name), staticmethod | classmethod)
+                self._add(inspect.unwrap(method), is_method=is_method)  # type: ignore[arg-type]
 
     def _add(self, function: object, *, is_method: bool) -> None:
         if isinstance(function, types.FunctionType):

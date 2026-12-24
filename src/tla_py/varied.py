@@ -30,30 +30,33 @@ FLOATS = (0.0, -0.0, 1e-7, 0.1, 1e21)
 Arguments = tuple[object, ...]
 
 
-def variations(name: str, seeds: Sequence[Arguments], call: Callable[[Arguments], object | None]) -> list[Arguments]:
-    """The changed argument lists worth keeping; call makes one call and tells how it failed, if it did."""
+def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments], object | None]) -> list[Arguments]:
+    """The calls seen that between them run every line the seen ones do, then the changed ones worth keeping.
+
+    call makes one call and tells how it failed, if it did.
+    """
     choose = random.Random(name)  # noqa: S311 - the same changes on every run, not a secret
-    pool = list(seeds)
-    kept: list[Arguments] = []
+    pool: list[Arguments] = []
     failures: set[object] = set()
-    fruitless = 0
+
+    def is_news(arguments: Arguments) -> bool:
+        lines.clear()
+        failure = call(arguments)
+        if not lines and failure in failures:
+            return False
+        failures.add(failure)
+        pool.append(arguments)
+        return True
+
     with _new_lines() as lines:
-        for arguments in seeds:
-            failures.add(call(arguments))
-        for _ in range(TRIED if any(map(_can_vary, seeds)) else 0):
-            if fruitless == FRUITLESS or len(kept) == KEPT:
+        for arguments in seen:
+            is_news(arguments)
+        most, fruitless = len(pool) + KEPT, 0
+        for _ in range(TRIED if any(map(_can_vary, pool)) else 0):
+            if fruitless == FRUITLESS or len(pool) == most:
                 break
-            changed = _changed(choose.choice(pool), pool, choose)
-            lines.clear()
-            failure = call(changed)
-            if not lines and failure in failures:
-                fruitless += 1
-                continue
-            fruitless = 0
-            failures.add(failure)
-            pool.append(changed)
-            kept.append(changed)
-    return kept
+            fruitless = 0 if is_news(_changed(choose.choice(pool), pool, choose)) else fruitless + 1
+    return pool
 
 
 @contextlib.contextmanager

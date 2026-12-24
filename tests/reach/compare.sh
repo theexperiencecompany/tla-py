@@ -7,6 +7,9 @@ venv=$(realpath "$1") main=$(realpath "$2") work=$(realpath "$3") name=$4
 shift 4
 root=$(realpath "$(dirname "$0")/../..")
 mkdir -p "$work"/{tests,depswork/deps,depswork/cache} "$work/$name"
+# A second run with the same name would delete the first one's scores.
+exec 8>"$work/$name/run.lock"
+flock -n 8 || { echo "$name is already being scored" >&2; exit 2; }
 python=$(dirname "$(dirname "$(dirname "$(readlink -f "$venv/bin/python")")")")
 uv=$(realpath "$(command -v uv)")
 export REACH_JOBS=${REACH_JOBS:-5} REACH_SECONDS=${REACH_SECONDS:-100}

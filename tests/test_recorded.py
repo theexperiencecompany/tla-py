@@ -150,11 +150,11 @@ def test_a_constant_that_turns_out_to_change_is_not_passed_over_in_silence(proje
 def test_an_object_whose_copy_never_ends_costs_only_itself(project):
     code = (
         "class Endless:\n    def __deepcopy__(self, memo):\n        while True:\n            pass\n\n"
-        "def size(thing, count):\n    return [1, 2][count]\n"
+        "def size(thing, count):\n    return 6 // count\n"
     )
-    tests = "from sizes import Endless, size\ndef test_it():\n    size(Endless(), 0)\n    assert size('a', 1) == 2\n"
+    tests = "from sizes import Endless, size\ndef test_it():\n    size(Endless(), 3)\n    assert size('a', 2) == 3\n"
     _, out = project({"sizes.py": code, "test_sizes.py": tests}, "sizes.py", "--tests", "test_sizes.py")
-    assert "IndexError: list index out of range" in out
+    assert "ZeroDivisionError" in out
 
 
 def test_a_project_that_is_a_pytest_plugin_itself_is_recorded_too(project):
@@ -507,6 +507,62 @@ def test_a_method_that_gives_a_library_the_wrong_type_is_a_finding(project):
     tests = "from words import Reader\ndef test_it():\n    assert Reader().read('a b') == ['a', 'b']\n"
     _, out = project({"words.py": code, "test_words.py": tests}, "words.py", "--tests", "test_words.py")
     assert "TypeError: argument should be a str or an os.PathLike" in out
+
+
+def test_an_index_or_a_date_part_a_caller_chose_is_no_finding(project):
+    code = (
+        "import datetime\n\nclass Day(datetime.date):\n    def __new__(cls, year, month, day):\n"
+        "        return datetime.date.__new__(cls, year, month, day)\n\n    def moved(self, *parts, **named):\n"
+        "        return self.replace(*parts, **named)\n\n"
+        "def nth(rows, index):\n    return rows[index]\n\ndef word(text, index):\n    return text.split()[index]\n"
+    )
+    tests = (
+        "from days import Day, nth, word\n"
+        "def test_day():\n    assert Day(2024, 1, 31).moved(year=2019).year == 2019\n"
+        "def test_nth():\n    assert nth(['a', 'b', 'c'], 2) == 'c'\n"
+        "def test_word():\n    assert word('a b', 0) == 'a'\n"
+    )
+    _, out = project({"days.py": code, "test_days.py": tests}, "days.py", "--tests", "test_days.py")
+    assert "ValueError" not in out
+    assert "after nth(['a', 'b', 'c']" not in out
+    # The first of no words is about the text, though a caller chose the 0.
+    assert "after word('', 0)" in out
+
+
+def test_a_type_error_between_two_tests_of_a_class_is_no_finding(project):
+    code = (
+        "import operator\n\nclass Total:\n    def __init__(self, start):\n        self.start = start\n"
+        "        self.add = operator.add\n        self.names = None\n\n"
+        "    def over(self, rows):\n        total = self.start\n        for row in iter(rows):\n"
+        "            total = self.add(total, row)\n        return total\n\n"
+        "    def named(self, name):\n        return self.names + [name]\n\n"
+        "    def name(self, name):\n        self.names = [name]\n"
+    )
+    tests = (
+        "from total import Total\n"
+        "def test_numbers():\n    assert Total(0).over([1, 2]) == 3\n"
+        "def test_lists():\n    assert Total([]).over([[1], [2]]) == [1, 2]\n"
+        "def test_named():\n    t = Total(0)\n    t.name('a')\n    assert t.named('b') == ['a', 'b']\n"
+    )
+    _, out = project({"total.py": code, "test_total.py": tests}, "total.py", "--tests", "test_total.py")
+    assert "after Total.over" not in out
+    assert "after Total.named('" in out
+
+
+def test_calls_with_a_long_chain_of_objects_are_compared(project):
+    code = (
+        "class Node:\n    def __init__(self, after=None):\n        self.after = after\n\n"
+        "    def __deepcopy__(self, memo):\n        return self\n\n"
+        "def second(node, rows):\n    return node.after, rows[0]\n"
+    )
+    tests = (
+        "import functools\nfrom chain import Node, second\n\n"
+        "def test_it():\n    long = functools.reduce(lambda after, _: Node(after), range(400), None)\n"
+        "    assert second(long, ['a'])[1] == 'a'\n"
+    )
+    _, out = project({"chain.py": code, "test_chain.py": tests}, "chain.py", "--tests", "test_chain.py")
+    assert "can't load" not in out
+    assert "IndexError: list index out of range at chain.py:9" in out
 
 
 def test_nothing_is_taken_from_a_test_that_fails(project):

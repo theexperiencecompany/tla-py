@@ -307,15 +307,31 @@ def _parts(value: object, use: Use) -> Iterator[tuple[object, Use]]:
 
 
 def refuses_what_was_passed(error: BaseException, passed: Mapping[int, object]) -> bool:
-    """Whether Python refused a value a caller passed as it was: float("x"), or a key the caller's dict lacks."""
-    if not isinstance(error, ValueError | KeyError):
+    """Whether Python refused a value a caller passed as it was: float("x"), or a key or an index nothing has."""
+    if not isinstance(error, ValueError | LookupError):
         return False
-    return any(id(value) in passed for value in values_at_fault(error))
+    refused = next(_read_at(error, _looked_up), [])
+    if isinstance(error, IndexError):
+        # The first or the last of nothing is about the list, whoever chose the index.
+        refused = [index for index in refused if index not in (0, -1)]
+    else:
+        refused = [*refused, *values_at_fault(error)]
+    return any(is_among(value, passed) for value in refused)
+
+
+def is_among(value: object, passed: Mapping[int, object]) -> bool:
+    """Whether a value was passed, or a number or text equal to it: Python's own code hands on a new one."""
+    if id(value) in passed:
+        return True
+    return type(value) in (int, float, str, bytes) and any(
+        type(part) is type(value) and part == value for part in passed.values()
+    )
 
 
 def parts_of(arguments: tuple[object, ...]) -> dict[int, object]:
     """What a caller passes, by id, with what is in it: noted before the call, which may put things of its own there."""
-    return {id(part): part for part in itertools.islice(_everything_in(arguments), MOST_PARTS)}
+    parts = itertools.chain.from_iterable(map(_everything_in, arguments))
+    return {id(part): part for part in itertools.islice(parts, MOST_PARTS)}
 
 
 def _everything_in(value: object, deep: int = 0) -> Iterator[object]:
@@ -327,6 +343,11 @@ def _everything_in(value: object, deep: int = 0) -> Iterator[object]:
 
 def values_at_fault(error: BaseException | None) -> list[object]:
     """The values the expression that raised works on, in the innermost call where one can be read."""
+    return next(filter(None, _read_at(error, _operands)), [])
+
+
+def _read_at(error: BaseException | None, wanted: Callable[[ast.AST | None], list[ast.expr]]) -> Iterator[list[object]]:
+    """What can be read of the wanted parts of the expression that raised, from the innermost call out."""
     traces = []
     trace = error.__traceback__ if error is not None else None
     while trace is not None:
@@ -338,9 +359,16 @@ def values_at_fault(error: BaseException | None) -> list[object]:
         positions = list(code.co_positions())
         place = positions[trace.tb_lasti // 2] if trace.tb_lasti // 2 < len(positions) else (None,) * 4
         node = _expression_at(code.co_filename, place)
-        found = [value for operand in _operands(node) for value in _read(operand, trace.tb_frame.f_locals)]
-        if found:
-            return found
+        yield [value for part in wanted(node) for value in _read(part, trace.tb_frame.f_locals)]
+
+
+def _looked_up(node: ast.AST | None) -> list[ast.expr]:
+    """The key or index an expression looks up as it was given: items[index] or items.pop(index), not items[n - 1]."""
+    match node:
+        case ast.Subscript(slice=ast.Name() as index):
+            return [index]
+        case ast.Call(args=arguments):
+            return [argument for argument in arguments if isinstance(argument, ast.Name)]
     return []
 
 
@@ -357,7 +385,8 @@ def _operands(node: ast.AST | None) -> list[ast.expr]:
             return [value]
         case ast.Call(func=function, args=arguments, keywords=keywords):
             holder = [function.value] if isinstance(function, ast.Attribute) else []
-            return [function, *holder, *arguments, *(keyword.value for keyword in keywords)]
+            named = [keyword.value if keyword.arg else ast.Starred(keyword.value) for keyword in keywords]
+            return [function, *holder, *arguments, *named]
         case ast.Name() | ast.Attribute():
             return [node]
     return []
@@ -368,7 +397,9 @@ def _read(node: ast.expr, names: dict[str, object]) -> list[object]:
     if isinstance(node, ast.Name):
         return [names[node.id]] if node.id in names else []
     if isinstance(node, ast.Starred):
-        return _read(node.value, names)
+        # A function's own *args and **options are new, but hold what its caller passed.
+        spread = _read(node.value, names)
+        return [*spread, *(item for value in spread for item in _everything_in(value))]
     if isinstance(node, ast.BinOp):
         # What it was computed from answers for it.
         return [*_read(node.left, names), *_read(node.right, names)]

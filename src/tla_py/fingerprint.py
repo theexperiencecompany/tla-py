@@ -16,6 +16,7 @@ import io
 import logging
 import pathlib
 import re
+import sys
 import types
 import typing
 import uuid
@@ -26,6 +27,8 @@ from tla_py.copying import LOCKS, times_held, viewed
 
 PLAIN_TYPES = (bool, int, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.time, datetime.timedelta, decimal.Decimal, uuid.UUID, pathlib.PurePath)
+# How deep the calls of one walk may go: about 1,500 objects that each hold the next.
+DEEP = 10_000
 PYDANTIC_EXTRAS = ("__pydantic_extra__", "__pydantic_private__")
 
 
@@ -41,7 +44,15 @@ def fingerprint(value: object, hook: Hook | None = None) -> object:
 
     hook, when given, is asked first at every level and keys any value it returns a key for.
     """
-    return _Walk(hook).key(value)
+    limit = sys.getrecursionlimit()
+    # A parsed page or a linked list is a chain of objects, each a few calls deep.
+    sys.setrecursionlimit(max(limit, DEEP))
+    try:
+        return _Walk(hook).key(value)
+    except RecursionError as error:
+        raise UnsupportedValueError(f"a {type(value).__name__} is nested too deep to compare") from error
+    finally:
+        sys.setrecursionlimit(limit)
 
 
 def fingerprint_each(values: list[object], hook: Hook | None = None) -> tuple[object, ...]:

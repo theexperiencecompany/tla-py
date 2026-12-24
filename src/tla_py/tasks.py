@@ -74,6 +74,8 @@ IMMUTABLE = (str, bytes, bool, int, float, type(None))
 BAD_YIELD = "got bad yield"
 # What tells a task from the others: its slot, or for one the code created its name, the same on every way to a state.
 Owner = int | str
+# What each task holds of what others can reach, by where it was first met: the part of the state, then the place.
+Holdings = dict[Owner, frozenset[object]]
 
 
 @types.coroutine
@@ -259,7 +261,7 @@ class Run:
         self.notes: list[str] = []
         self.last_slot: int | None = None
         # What each task holds of what others can reach, as core_key last saw it.
-        self.holdings: dict[Owner, frozenset[object]] = {}
+        self.holdings: Holdings = {}
         # What holds state no key shows though other tasks may reach it, if core_key last saw any.
         self.unseen = ""
         self._by_task: dict[int, _Task] = {}

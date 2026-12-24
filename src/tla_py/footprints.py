@@ -15,7 +15,7 @@ from tla_py.determinism import clock, streams
 from tla_py.realcode import Access, noting_access
 from tla_py.schedule import Fire, Start, Tick, Transition
 from tla_py.task_keys import MODULE
-from tla_py.tasks import EMPTY_SLOT, Owner, Run
+from tla_py.tasks import EMPTY_SLOT, Holdings, Owner, Run
 
 
 class Shared(Enum):
@@ -68,8 +68,6 @@ def of_access(access: Access) -> Footprint:
     return Footprint(reads, keys | {Shared.ANY_KEY} if access.is_write else frozenset())
 
 
-# What each task holds of what others can reach, by where it was first met: the part of the state, then the place.
-Holdings = dict[Owner, frozenset[object]]
 NOTHING: frozenset[object] = frozenset()
 
 
@@ -82,6 +80,7 @@ class StepNote:
         self.task = run.stepping(transition)
         self.runs_unseen_code = run.runs_unseen_code(transition)
         self.reads_clock = isinstance(transition, Tick)
+        self.held = run.holdings
         # The random streams it drew from, by name.
         self.drawn: set[str] = set()
 
@@ -96,15 +95,8 @@ class StepNote:
         after = streams.drawn()
         self.drawn = {name for name in {*before, *after} if before.get(name) != after.get(name)}
 
-    def footprint(
-        self,
-        access: Access,
-        before: tuple[object, ...],
-        after: tuple[object, ...],
-        held_before: Holdings,
-        held_after: Holdings,
-    ) -> Footprint:
-        """What the step read and wrote, given on either side of it the state's key and what tasks hold in common."""
+    def footprint(self, access: Access, before: tuple[object, ...], after: tuple[object, ...]) -> Footprint:
+        """What the step read and wrote, given the state's key on either side of it, the later one just taken."""
         own = {Task(self.task.owner)} if self.task is not None else set()
         touched = of_access(access)
         reads, writes = set(touched.reads), set(touched.writes)
@@ -121,7 +113,7 @@ class StepNote:
             reads |= own
             writes |= own
         writes |= self._changed(before, after) - own
-        writes |= self._changed_unseen(held_before, held_after)
+        writes |= self._changed_unseen(self.held, self.run.holdings)
         return Footprint(frozenset(reads), frozenset(writes))
 
     def _changed(self, before: tuple[object, ...], after: tuple[object, ...]) -> set[object]:

@@ -534,7 +534,11 @@ class Environment:
         for index, stand_in in enumerate(self.stand_ins):
             contents = getattr(stand_in, "contents", None)
             if contents is not None:
-                yield f"stand-in {index}", object_numbers(contents())
+                held = contents()
+                numbers = object_numbers(held)
+                # The stand-in itself, which is always the same, or a list made just now of what is in it.
+                numbers.pop(id(held), None)
+                yield f"stand-in {index}", numbers
 
     def capture(self) -> None:
         for stand_in in self.stand_ins:

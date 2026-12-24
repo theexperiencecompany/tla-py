@@ -172,12 +172,8 @@ def code_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def a_shared_object_is_seen_to_change(monkeypatch: pytest.MonkeyPatch) -> None:
-    true = footprints.StepNote.footprint
-    monkeypatch.setattr(
-        footprints.StepNote,
-        "footprint",
-        lambda self, access, before, after, *_: true(self, access, before, after, {}, {}),
-    )
+    """The state's key shows every change to an object, whoever holds it."""
+    monkeypatch.setattr(footprints.StepNote, "_changed_unseen", lambda *_: set())
 
 
 def the_clock_is_no_shared_thing(monkeypatch: pytest.MonkeyPatch) -> None:

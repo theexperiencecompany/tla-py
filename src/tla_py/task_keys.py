@@ -58,6 +58,8 @@ class StateWalk(_Walk):
         self.holdings: dict[int | str, set[object]] = {}
         # Where each object was first met that changes and that a key shows only by what is in it now.
         self.unnumbered: dict[int, tuple[object, ...]] = {}
+        # The objects of the stand-ins looked at so far, each by the stand-in and the place in it.
+        self.in_stand_ins: dict[int, tuple[object, ...]] = {}
         # What holds state no key shows and other tasks may reach, if anything does.
         self.unseen = ""
 
@@ -78,8 +80,12 @@ class StateWalk(_Walk):
         """Note that the part walked now holds an object whose key doesn't say which object it is."""
         place = self.unnumbered.get(id(value))
         if place is None:
-            place = self.unnumbered[id(value)] = (self.part, "unnumbered", len(self.unnumbered))
-        self._note(place)
+            self.unnumbered[id(value)] = (self.part, "unnumbered", len(self.unnumbered))
+        elif place[0] == self.part:
+            # Two names for one object, which the key shows as it would two equal ones.
+            self.holdings.setdefault(self.part, set()).add((*place, "twice"))
+        else:
+            self._note(place)
 
     def _note(self, place: tuple[object, ...]) -> None:
         """Note that the part walked now holds the object first met at a place, if that is in another part."""
@@ -87,10 +93,11 @@ class StateWalk(_Walk):
             self.holdings.setdefault(self.part, set()).add(place)
 
     def hold_parts_of(self, name: str, numbers: dict[int, object]) -> None:
-        """Note which tasks hold an object of a stand-in, given the numbers of the stand-in's objects."""
-        for address, place in (*self.numbers.items(), *self.unnumbered.items()):
-            if place[0] != MODULE and address in numbers:  # type: ignore[index]
-                self.holdings.setdefault(place[0], set()).add((MODULE, name, numbers[address]))  # type: ignore[index]
+        """Note who holds an object of a stand-in too, given the numbers of the stand-in's objects."""
+        for address, place in (*self.numbers.items(), *self.unnumbered.items(), *self.in_stand_ins.items()):
+            if address in numbers:
+                self.holdings.setdefault(place[0], set()).add((MODULE, *place, name, numbers[address]))  # type: ignore[index, misc]
+        self.in_stand_ins |= {address: (name, number) for address, number in numbers.items()}
 
     def resolve(self, key: object) -> object:
         """Key an int that is the address of an object this walk numbered by that number; others by value."""

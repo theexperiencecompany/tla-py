@@ -273,11 +273,13 @@ def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result |
 def _is_to_be_expected(error: BaseException, model: Model, action: Action, given: tuple[object, ...]) -> bool:
     """Whether every caller knows a call may end so: a file that isn't there, or nothing left to pop.
 
-    An error class that isn't Python's own was made to be raised, by whatever library it is. A plain LookupError is
+    An error class that isn't Python's own was made to be raised, by whatever library it is. A SyntaxError while the
+    program runs is what Python answers to text that was to be code. A plain LookupError is
     what Python answers to the name of an encoding it doesn't have. A ValueError or KeyError about the very value a
     caller passed, float("x") say, is what it answers to a bad value.
     """
-    if isinstance(error, OSError) or type(error).__module__ != "builtins" or type(error) is LookupError:
+    is_answer = isinstance(error, OSError | SyntaxError) or type(error) is LookupError
+    if is_answer or type(error).__module__ != "builtins":
         return True
     if refuses_what_was_passed(error, given):
         return True

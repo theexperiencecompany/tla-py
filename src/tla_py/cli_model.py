@@ -123,6 +123,9 @@ def _check_model(
         with tracking_only_here(model.module, model.untouched):
             codes.append(_check_functions(model, options, tlc_options, tlc_settings))
     codes.append(_check_classes(model, options, tlc_options, is_all=not has_functions))
+    if recorded is not None and 0 in codes:
+        # Functions without a rule say nothing against the classes whose rules held, nor the other way round.
+        codes = [code for code in codes if code != EXIT_UNTRANSLATABLE]
     return next((code for code in codes if code), 0)
 
 

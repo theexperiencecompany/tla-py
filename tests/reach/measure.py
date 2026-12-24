@@ -1,7 +1,8 @@
 """Score one installed package: how much of its public code tla-py runs with nothing written for it.
 
 Usage: python -m tests.reach.measure PACKAGE [TESTS] > PACKAGE.json   (tests/reach/run.sh runs many, sandboxed)
-TESTS is a folder tests/reach/fetch.py made: its tests run once first, as with tla-py --tests. Each line of the output is the score so far; the last one counts.
+TESTS is a folder tests/reach/fetch.py made: its tests run once first, as with tla-py --tests.
+Each line of the output is the score so far; the last one counts.
 
 A line counts when a call tla-py makes runs it and that call ends well: it returns, or a raise statement
 ends it. A call ended by an error Python itself raised (a TypeError in the first line, say) counts nothing and

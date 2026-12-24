@@ -14,7 +14,8 @@ from pathlib import Path
 
 ALWAYS = ("pytest", "pytest-timeout")
 TEST_GROUP = re.compile(r"^(tests?|testing|dev|develop|ci)([-_].*)?$|[-_]tests?$", re.IGNORECASE)
-NEVER = re.compile(r"^(ruff|black|flake8.*|pylint|mypy|pyright|isort|pre-commit|sphinx.*|mkdocs.*|twine|tox|nox|build)$")
+# Linters, documentation and release tools: no test imports them.
+NEVER = re.compile(r"^(ruff|black|flake8.*|pylint|mypy|pyright|isort|pre-commit|sphinx.*|mkdocs.*|twine|tox|nox)$")
 SECONDS = 420
 
 

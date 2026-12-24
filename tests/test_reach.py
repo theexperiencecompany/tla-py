@@ -6,9 +6,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-# Only a test says what title() takes. No copy of a lock can be kept, so tla-py never calls held().
+# Only a test says what title() takes. No copy of a generator can be kept, so tla-py never calls held().
 CODE = """
-import threading
 import types
 
 
@@ -21,9 +20,9 @@ def title(book: types.SimpleNamespace):
     return book.name.title()
 
 
-def held(gate: threading.Lock):
-    with gate:
-        return "held"
+def held(gate: types.GeneratorType):
+    first = next(gate)
+    return first
 """
 TESTS = """
 import threading
@@ -35,12 +34,12 @@ def test_title():
     assert title(SimpleNamespace(name="dune")) == "Dune"
 
 def test_held():
-    assert held(threading.Lock()) == "held"
+    assert held(letter for letter in "ab") == "a"
 
 def test_left_running():
     def keep_calling():
         while True:
-            held(threading.Lock())
+            held(letter for letter in "ab")
 
     threading.Thread(target=keep_calling, daemon=True).start()
 """

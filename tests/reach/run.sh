@@ -10,16 +10,17 @@ mkdir -p "$out"
 # The folder that holds every uv Python: a venv may point at one through a link beside it.
 python=$(dirname "$(dirname "$(dirname "$(readlink -f "$venv/bin/python")")")")
 seconds=${REACH_SECONDS:-120}
-# How long a package's tests may take on top, and the load above which no container is started.
+# How long a package's tests may take on top.
 tests_seconds=${REACH_TESTS_SECONDS:-300}
-max_load=${REACH_MAX_LOAD:-16}
 tests=${REACH_TESTS:+$(realpath "$REACH_TESTS")}
 deps=${REACH_DEPS:+$(realpath "$REACH_DEPS")}
 if [ "$python" = / ]; then
   echo "the packages must be installed for a uv-managed Python, not the system's" >&2
   exit 2
 fi
-export venv root python out seconds tests_seconds max_load tests deps
+export GATE_LOCK=${GATE_LOCK:-$(dirname "$(realpath "$out")")/gate.lock}
+. "$(dirname "$0")/gate.sh"
+export venv root python out seconds tests_seconds tests deps
 one() {
   local limit=$((seconds + 30)) with=() args=("$1")
   if [ -n "$tests" ]; then
@@ -30,12 +31,13 @@ one() {
     [ -d "$deps/$1" ] && with+=(-v "$deps/$1:$deps/$1:ro" -e "REACH_DEPS=$deps/$1" -e PYTEST_ADDOPTS=--timeout=10)
     args+=("$tests/$1")
   fi
-  while awk -v max="$max_load" '$1 <= max { exit 1 }' /proc/loadavg; do sleep 30; done
-  docker run --rm --name "tlascore-$(basename "$out")-$1" "${with[@]}" --network none --read-only --tmpfs /tmp --memory 2g --cpus 1 --pids-limit 256 \
+  rm -f "$out/$1.load"
+  LOAD_FILE=$out/$1.load gated --rm --name "tlascore-$(basename "$out")-$1" "${with[@]}" --network none --read-only --tmpfs /tmp --memory 2g --cpus 1 --pids-limit 256 \
     --user "$(id -u):$(id -g)" -e HOME=/tmp -e REACH_SECONDS="$seconds" -w /tmp -v "$venv:$venv:ro" -v "$python:$python:ro" -v "$root:$root:ro" \
     -e PYTHONPATH="$root/src:$root" python:3.12-slim \
     timeout -k 5 "$limit" "$venv/bin/python" -m tests.reach.measure "${args[@]}" >"$out/$1.json" 2>"$out/$1.err" ||
     echo "$1: cut short (exit $?)"
+  loadavg >>"$out/$1.load"
 }
 export -f one
 printf '%s\n' "$@" | xargs -P "${REACH_JOBS:-6}" -I{} bash -c 'one "$1"' _ {}

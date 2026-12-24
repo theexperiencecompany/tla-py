@@ -13,7 +13,6 @@ import sys
 import sysconfig
 import tarfile
 import urllib.request
-import zipfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
@@ -118,8 +117,7 @@ def _extract(archive: Path, url: str, tree: Path, name: str) -> None:
     """Unpack without the archive's top folder; of a repository of many packages, only this one's folder."""
     tree.mkdir()
     if url.endswith(".zip"):
-        with zipfile.ZipFile(archive) as zipped:
-            zipped.extractall(tree)
+        shutil.unpack_archive(archive, tree, "zip")
         (top,) = tree.iterdir()
         for item in top.iterdir():
             item.rename(tree / item.name)

@@ -18,6 +18,10 @@ SAME = 0.002
 SHOWN = 10
 
 
+def _lines(file: Path) -> list[str]:
+    return file.read_text().split() if file.is_file() else []
+
+
 def last_score(file: Path) -> dict[str, object] | None:
     for line in reversed(file.read_text().splitlines() if file.is_file() else []):
         try:
@@ -33,8 +37,10 @@ def why_unused(package: str, out: Path, tests: Path, score: dict[str, object] | 
     if not source["paths"]:
         return "no tests found"
     if score is not None:
-        return None if score["tests"].get("calls") else "tests ran but called nothing of the package's that returned"  # type: ignore[attr-defined]
-    err = (out / "tests" / f"{package}.err").read_text(errors="replace") if (out / "tests" / f"{package}.err").is_file() else ""
+        is_used = score["tests"].get("calls")  # type: ignore[attr-defined]
+        return None if is_used else "tests ran but no call of the package's returned"
+    said = out / "tests" / f"{package}.err"
+    err = said.read_text(errors="replace") if said.is_file() else ""
     for pattern, reason in (
         (r"No module named", "no test ran: a module is missing"),
         (r"unrecognized arguments|unknown config|INTERNALERROR|UsageError|ERROR: ", "no test ran: pytest can't start"),
@@ -64,7 +70,8 @@ def main() -> None:
             scores["tests"][name] = scores["branch"][name]
     scored = [name for name in packages if all(scores[run][name] for run in RUNS)]
     some = [name for name in packages if any(scores[run][name] for run in RUNS)]
-    print(f"{len(packages)} packages, {len(scored)} scored in all three; scored in only some: {len(some) - len(scored)}")
+    only = len(some) - len(scored)
+    print(f"{len(packages)} packages, {len(scored)} scored in all three; scored in only some: {only}")
 
     shares = {}
     for run in RUNS:
@@ -75,6 +82,11 @@ def main() -> None:
             counts.update(found)
             shares[run][name] = found.get("lines run", 0) / found["lines"]
         calls = sum(count for what, count in counts.items() if what.startswith("calls "))
+        loads = [float(line) for name in scored for line in _lines(out / run / f"{name}.load")]
+        print(
+            f"{run:>6}: load {statistics.median(loads or [0]):.0f} typical, {max(loads, default=0):.0f} at most, "
+            f"as containers started and ended"
+        )
         print(
             f"{run:>6}: {statistics.mean(shares[run].values()):.1%} of an average package's lines run; "
             f"noise {counts['calls crashed'] / max(calls, 1):.1%} of {calls:,} calls; {counts['lines']:,} lines seen"

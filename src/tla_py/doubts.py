@@ -148,7 +148,7 @@ def _noted(search: "_Search", model: Model, run: Callable[[Model], Result]) -> t
         if blamed is None:
             break
         guesses = _guesses(model, blamed)
-        if result.error is None or not _is_wrong_guess(result.error, guesses):
+        if result.error is None or not _is_wrong_guess(result.error, guesses, is_tested=model.recorded is not None):
             found.append(Doubt(result, blamed, guesses))
         model = replace(model, actions=tuple(action for action in model.actions if action is not blamed))
     return found, model
@@ -198,7 +198,7 @@ def _watched(search: _Search, model: Model, action: Action) -> Action:
         except CALL_ERRORS as error:
             given = (*arguments, *keywords.values())
             is_expected = model.recorded is not None and _is_to_be_expected(error, model, action, given)
-            if is_expected or _is_wrong_guess(error, guesses):
+            if is_expected or _is_wrong_guess(error, guesses, is_tested=model.recorded is not None):
                 raise NotAStepError from error
             search.saw(error)
 
@@ -303,17 +303,16 @@ def _is_called_on_an_object(model: Model, action: Action) -> bool:
     return not isinstance(method, classmethod | staticmethod)
 
 
-def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...]) -> bool:
+def _is_wrong_guess(error: BaseException, guesses: tuple[Guess, ...], *, is_tested: bool) -> bool:
     """Whether an error is about a guessed input: refused on purpose, or of a type that can't do what is asked.
 
     What a test passes has the right type, and so has a small change of it.
     """
-    is_from_test = any(guess.is_from_tests for guess in guesses)
     if is_raised_by_statement(error):
         # A library that refuses a type refuses what the project's code gave it: a None where a path should be, say.
-        return not (is_from_test and type(error) is TypeError and not is_project_file(place_of(error)[0]))
+        return not (is_tested and type(error) is TypeError and not is_project_file(place_of(error)[0]))
     guessed = {kind for guess in guesses if not guess.is_from_tests for kind in guess.kinds}
-    if not guessed and is_from_test:
+    if not guessed and is_tested:
         return False
     if isinstance(error, AttributeError):
         return type(error.obj) in guessed

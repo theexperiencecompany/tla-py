@@ -453,7 +453,7 @@ def test_a_long_argument_is_shown_short(project):
 
 def test_a_library_refusing_what_the_code_gives_it_is_a_finding(project):
     code = (
-        "from pathlib import Path\n\ndef read(text=None, path=None):\n"
+        "from pathlib import Path\n\ndef read(text: str | None = None, path: str | None = None):\n"
         "    return text.split() if text else Path(path).read_text().split()\n"
     )
     tests = "from words import read\ndef test_it():\n    assert read('a b') == ['a', 'b']\n"

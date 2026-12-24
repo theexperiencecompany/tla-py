@@ -39,6 +39,8 @@ class CheckedLoop(asyncio.BaseEventLoop):
         # Every async generator the code started, held so the collector never finalizes one at a random moment.
         self.async_generators: list[types.AsyncGeneratorType] = []
         self.created = 0
+        # The order timers were set in, by the timer's address: two due at once fire in either order, told apart by it.
+        self.timer_numbers: dict[int, int] = {}
 
     def time(self) -> float:
         return clock.now()
@@ -56,6 +58,11 @@ class CheckedLoop(asyncio.BaseEventLoop):
             self.on_task_created(task)
         return task
 
+    def call_at(self, when: float, callback: object, *arguments: object, context: object = None) -> asyncio.TimerHandle:
+        timer = super().call_at(when, callback, *arguments, context=context)  # type: ignore[arg-type]
+        self.timer_numbers[id(timer)] = len(self.timer_numbers)
+        return timer
+
     def _write_to_self(self) -> None:
         """call_soon_threadsafe wakes a selector; this loop has none, the checker runs what is ready."""
 
@@ -72,6 +79,7 @@ class CheckedLoop(asyncio.BaseEventLoop):
         self._ready.clear()  # type: ignore[attr-defined]
         self._scheduled.clear()  # type: ignore[attr-defined]
         self.created = 0
+        self.timer_numbers.clear()
         self.callback_errors.clear()
 
     # --------------------------------------------------------------- running
@@ -156,11 +164,15 @@ class CheckedLoop(asyncio.BaseEventLoop):
     def timers(self) -> list[asyncio.TimerHandle]:
         """Every timer still to fire that is no asyncio.sleep, earliest first."""
         pending = [timer for timer in self._scheduled if not timer.cancelled()]  # type: ignore[attr-defined]
-        return sorted((timer for timer in pending if timer._callback is not SLEEP_CALLBACK), key=_timer_order)
+        return sorted(
+            (timer for timer in pending if timer._callback is not SLEEP_CALLBACK),
+            key=lambda timer: (timer.when(), self.timer_numbers[id(timer)]),
+        )
 
-    def sleep_deadlines(self) -> list[float]:
+    def sleeps(self) -> list[tuple[float, object]]:
+        """When each asyncio.sleep ends, and the future it waits on."""
         return [
-            timer.when()
+            (timer.when(), timer._args[0])  # type: ignore[attr-defined]
             for timer in self._scheduled  # type: ignore[attr-defined]
             if timer._callback is SLEEP_CALLBACK and not timer.cancelled()
         ]
@@ -172,7 +184,7 @@ class CheckedLoop(asyncio.BaseEventLoop):
             # Time moves only while no task is ready: the code under check takes no time to run.
             return []
         first = timers[0].when()
-        if any(deadline < first for deadline in self.sleep_deadlines()):
+        if any(when < first for when, _future in self.sleeps()):
             return []
         return [timer for timer in timers if timer.when() == first]
 
@@ -229,10 +241,6 @@ def _never_finalized(generator: types.AsyncGeneratorType) -> None:
 
 def _callbacks_stream(_task: asyncio.Task | None) -> str:
     return "<callbacks>"
-
-
-def _timer_order(timer: asyncio.TimerHandle) -> tuple[float, int]:
-    return (timer.when(), id(timer))
 
 
 def task_of(handle: asyncio.Handle) -> asyncio.Task | None:

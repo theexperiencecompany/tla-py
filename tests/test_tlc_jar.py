@@ -1,4 +1,5 @@
 import hashlib
+import socket
 from pathlib import Path
 
 import pytest
@@ -41,3 +42,23 @@ def test_find_jar_fails_loud_when_the_override_is_missing(monkeypatch: pytest.Mo
     monkeypatch.setenv(tlc_jar.JAR_ENVIRONMENT_VARIABLE, str(tmp_path / "absent.jar"))
     with pytest.raises(tlc_jar.TlcJarError, match="not a file"):
         tlc_jar.find_jar()
+
+
+def test_the_pinned_release_is_a_copy_that_never_changes():
+    """Regression: the TLA+ project rebuilt v1.8.0 in place, and no new machine could download it."""
+    assert tlc_jar.TLC_URL.startswith("https://github.com/theexperiencecompany/tla-py/releases/download/")
+
+
+def test_a_failed_download_is_an_error_tla_py_names(tmp_path: Path):
+    with pytest.raises(release_cache.ReleaseError, match="couldn't download"):
+        release_cache.download((tmp_path / "absent.jar").as_uri(), tmp_path / "x.jar", expected_sha256="")
+    assert not (tmp_path / "x.jar").exists()
+
+
+def test_a_server_that_never_answers_does_not_hang_the_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(release_cache, "STALLED_SECONDS", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/tla2tools.jar"
+        with pytest.raises(release_cache.ReleaseError, match="couldn't download"):
+            release_cache.download(url, tmp_path / "x.jar", expected_sha256="")
+    assert list(tmp_path.iterdir()) == []

@@ -39,7 +39,7 @@ After a successful cross-check, tla-py also names actions that never changed sta
 | `--every-order` | Let a framework's own tasks run in any order too, not only in asyncio's first-in, first-out order (a much larger search) |
 | `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
 | `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |
-| `--engine tlc\|manyan\|python` | How to check. By default TLC checks a translation to TLA+, or [Manyan](https://github.com/soasme/manyan) does when there is no Java (`pip install 'tla-python[manyan]'`); a model neither can check is checked by running the Python directly, and the run says so. `tlc` and `manyan` stop with exit code 3 instead; `python` always runs the Python directly |
+| `--engine tlc\|manyan\|python` | How to check. By default TLC checks a translation to TLA+, or [Manyan](https://github.com/soasme/manyan) does when there is no Java (`pip install 'tla-python[manyan]'`); a model neither can check is checked by running the Python directly, and the run says so. The same goes when TLC can't be downloaded. CI that needs TLC's verdict should pass `--engine tlc`. `tlc` and `manyan` stop with exit code 3 instead; `python` always runs the Python directly |
 | `--no-cross-check` | With `--engine tlc` or `manyan`, skip checking the checker's verdict against Python |
 | `--emit-tla DIR` | Write the TLA+ module, its config and TLC's output to DIR |
 | `--frame` | Print the outline of the model's TLA+ before the check (see below) |

@@ -360,6 +360,9 @@ def _check_certain(
         return EXIT_UNTRANSLATABLE
     except (TlcError, ReleaseError) as error:
         print(f"tla-py couldn't run {_CHECKER_NAMES[engine]}: {error}")
+        if isinstance(error, ReleaseError) and options.engine is None and not tlc_options and not options.emit_tla:
+            print("Checking it by running the Python directly instead.")
+            return run_the_python()
         return EXIT_TLC_FAILED
     if options.emit_tla:
         (options.emit_tla / "tlc-output.txt").write_text(run.output)

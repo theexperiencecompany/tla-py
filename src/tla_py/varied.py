@@ -30,6 +30,10 @@ FLOATS = (0.0, -0.0, 1e-7, 0.1, 1e21)
 Arguments = tuple[object, ...]
 
 
+class UnusableError(Exception):
+    """Raised by the call given to variations for one that can't be made at all: it is neither kept nor changed."""
+
+
 def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments], object | None]) -> list[Arguments]:
     """The calls seen that between them run every line the seen ones do, then the changed ones worth keeping.
 
@@ -41,7 +45,10 @@ def variations(name: str, seen: Sequence[Arguments], call: Callable[[Arguments],
 
     def is_news(arguments: Arguments) -> bool:
         lines.clear()
-        failure = call(arguments)
+        try:
+            failure = call(arguments)
+        except UnusableError:
+            return False
         if not lines and failure in failures:
             return False
         failures.add(failure)

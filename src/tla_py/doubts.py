@@ -25,7 +25,8 @@ MAX_DOUBTS = 5
 MAX_RUNS = 25
 # What Python's own containers call the methods that refuse what isn't there.
 CONTAINER_METHODS = frozenset({"pop", "popitem", "popleft", "remove", "index", "update"})
-# How long one search for crashes with the tests' inputs may take; it says so when it was cut short.
+# How long one search for crashes with the tests' inputs may take; it says so when it was cut short. In processor time:
+# a busy machine doesn't shorten the search, and tla-py's own clock, which code under check sees, never replaces it.
 SEARCH_SECONDS = 15.0
 FINDINGS = frozenset({Outcome.INVARIANT, Outcome.STEP_RULE, Outcome.EXCEPTION, Outcome.TEMPORAL})
 
@@ -123,8 +124,8 @@ class _Search:
     is_cut_short: bool = False
 
     def start(self, wanted: object = None) -> None:
-        # The way to a place noted within the time is found again within it, if the machine isn't much busier.
-        self.wanted, self.ends = wanted, time.monotonic() + self.seconds * (1 if wanted is None else 3)
+        # The way to a place noted within the time is found again within it, give or take.
+        self.wanted, self.ends = wanted, time.process_time() + self.seconds * (1 if wanted is None else 2)
 
     def saw(self, error: BaseException) -> None:
         """Stop the search with this error, or note it and make the call no step."""
@@ -144,7 +145,7 @@ def _watched(search: _Search, model: Model, action: Action) -> Action:
 
     @functools.wraps(action.function)
     def call(*arguments: object, **keywords: object) -> object:
-        if time.monotonic() > search.ends:
+        if time.process_time() > search.ends:
             search.is_cut_short = True
             raise _TimeUpError
         try:

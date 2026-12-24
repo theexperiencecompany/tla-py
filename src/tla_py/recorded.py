@@ -228,13 +228,13 @@ class _Recorder:
     @contextlib.contextmanager
     def _timed(self, item: _Watched) -> Iterator[None]:
         """Count the time against the function's, and watch none of the calls made meanwhile."""
-        started = time.perf_counter()
+        started = time.process_time()
         self.copying.is_on = True
         try:
             yield
         finally:
             self.copying.is_on = False
-            item.seconds += time.perf_counter() - started
+            item.seconds += time.process_time() - started
 
     def _keep_object(self, item: _Watched, receiver: object) -> None:
         made = self._copied(item, receiver)

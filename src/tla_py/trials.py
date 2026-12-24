@@ -10,19 +10,19 @@ import copy
 import functools
 import inspect
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tla_py.domains import UnlistableTypeError, distinct, spread
-from tla_py.evidence import Evidence, evidence_of
+from tla_py.evidence import Evidence, Guess, evidence_of
 from tla_py.fingerprint import instance_fields, is_instance
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.raising import is_raised_by_statement, place_of
 from tla_py.signatures import arguments_of, calls_seen, parameter_domains
 from tla_py.usage import Use
-from tla_py.varied import variations
+from tla_py.varied import UnusableError, variations
 
 if TYPE_CHECKING:
     from tla_py.model import Action, Model
@@ -65,24 +65,13 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
         if not action.is_guessed and model.recorded is None:
             actions.append(action)
             continue
-        if (
-            action.is_guessed
-            and model.recorded is not None
-            and not model.has_rules
-            and not evidence_of(action.definition).seen
-        ):
-            skipped.append((action.name, "its tests never call it, and it has no type hints"))
-            notes.pop(action.name, None)
-            continue
         with model.untouched.watching():
-            found = _settle(model, action)
+            found = _settle(model, action) if model.recorded is None or model.has_rules else _as_tested(model, action)
         if isinstance(found, str):
             skipped.append((action.name, found))
             notes.pop(action.name, None)
             continue
         settled_action, said = found
-        if model.recorded is not None:
-            settled_action = _with_variations(model, settled_action)
         if said:
             notes[action.name] = said
         if is_guarded:
@@ -92,24 +81,34 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
     return replace(model, actions=tuple(actions), skipped=tuple(skipped), notes=notes)
 
 
-def _with_variations(model: "Model", action: "Action") -> "Action":
-    """The action with the calls that changing what the tests pass leads to, when they do something new."""
+def _as_tested(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]] | str":
+    """The action with calls like those its tests make: with no rule, a crash counts only for a call someone makes."""
     seen = calls_seen(action.definition, inspect.signature(action.function).parameters)
+    if not seen:
+        return "its tests never call it, and it has no type hints" if action.is_guessed else _settle(model, action)
+    kept, refused = _with_variations(model, action, seen)
+    if not kept:
+        return next(iter(refused), "none of the calls its tests make can be made again")
+    said = [note for note in model.notes.get(action.name, ()) if isinstance(note, Guess)]
+    if refused:
+        said.append(f"without {len(refused):,} calls like the ones its tests make: {refused[0]}")
+    return replace(action, argument_lists=tuple(kept), is_guessed=False), tuple(said)
+
+
+def _with_variations(
+    model: "Model", action: "Action", seen: Sequence[tuple[object, ...]]
+) -> tuple[list[tuple[object, ...]], list[str]]:
+    """Calls the tests make and small changes of them that do something new, and why each other one can't be made."""
+    refused: list[str] = []
 
     def failure(arguments: tuple[object, ...]) -> object | None:
         ending = _ending(model, action, arguments)
-        if isinstance(ending, str) or ending.error is None:
-            return ending if isinstance(ending, str) else None
-        return type(ending.error), place_of(ending.error)
+        if isinstance(ending, str):
+            refused.append(ending)
+            raise UnusableError
+        return None if ending.error is None else (type(ending.error), place_of(ending.error))
 
-    with model.untouched.watching():
-        found = variations(action.name, spread(seen, SEEN_AGAIN), failure)
-        kept = [arguments for arguments in found if not isinstance(failure(arguments), str)]
-    if not kept:
-        return action
-    # A rule must hold for every value the hints allow; a crash counts only for calls like the ones a test makes.
-    lists = distinct([*action.argument_lists, *kept]) if model.has_rules else kept
-    return replace(action, argument_lists=tuple(lists), is_guessed=action.is_guessed and model.has_rules)
+    return variations(action.name, spread(seen, SEEN_AGAIN), failure), refused
 
 
 def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
@@ -127,7 +126,9 @@ def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
 def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]] | str":
     """The action with a guess that works and what to say of it, or why none does."""
     if not action.is_guessed:
-        return _without_refused_calls(model, action, model.notes.get(action.name, ()))
+        if model.recorded is None:
+            return action, model.notes.get(action.name, ())
+        return _without_refused_calls(model, _with_seen(model, action), model.notes.get(action.name, ()))
     evidence = evidence_of(action.definition)
     why = ""
     for _ in range(ROUNDS):
@@ -160,6 +161,13 @@ def _settle(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]]
             break
     # Mixed with one another the tests' arguments make no sense; each list by itself does.
     return (replace(action, argument_lists=tuple(seen)), tuple(notes)) if seen else why
+
+
+def _with_seen(model: "Model", action: "Action") -> "Action":
+    """The action with the calls its tests make, varied, beside those its hints allow."""
+    seen = calls_seen(action.definition, inspect.signature(action.function).parameters)
+    kept, _ = _with_variations(model, action, seen) if seen else ([], [])
+    return replace(action, argument_lists=tuple(distinct([*action.argument_lists, *kept])))
 
 
 def _without_refused_calls(

@@ -92,7 +92,7 @@ def test_only_the_calls_that_reach_outside_are_left_out(project):
         "def test_written(tmp_path):\n    assert save('b', tmp_path / 'x') == 'b'\n"
     )
     _, out = project({"store.py": code, "test_store.py": tests}, "store.py", "--tests", "test_store.py")
-    assert "without 2 of its argument lists: it writes a file" in out
+    assert "calls like the ones its tests make: it writes a file" in out
     assert "called 1 of store.py" in out
     # What is left is still varied: an empty text.
     assert "after save('', None)" in out
@@ -234,3 +234,13 @@ def test_more_failing_places_than_are_shown_are_counted(project):
     _, out = project({"pick.py": code, "test_pick.py": tests}, "pick.py", "--tests", "test_pick.py")
     assert out.count("IndexError: list index out of range at pick.py") == 5
     assert "and 3 more places where calls fail" in out
+
+
+def test_a_search_that_takes_too_long_stops_and_says_so(project):
+    code = (
+        "ticks = []\n\nclass Meter:\n    def __init__(self):\n        self.seen = 0\n\n"
+        "    def tick(self):\n        self.seen += sum(range(400_000)) > 0\n        ticks.append(self.seen)\n"
+    )
+    tests = "from meter import Meter\ndef test_it():\n    Meter().tick()\n"
+    _, out = project({"meter.py": code, "test_meter.py": tests}, "meter.py", "--tests", "test_meter.py")
+    assert "tla-py stopped looking for crashes after 15 seconds: there may be more." in out

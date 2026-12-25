@@ -57,6 +57,7 @@ ASYNCIO_PRIMITIVES = (
 )
 LIST_ITERATOR = type(iter([]))
 DICT_ITERATORS = (type(iter({})), type(iter({}.values())), type(iter({}.items())))
+SET_ITERATOR = type(iter(set()))
 ITERATOR_TYPES = tuple(
     type(iterator)
     for iterator in (
@@ -66,6 +67,7 @@ ITERATOR_TYPES = tuple(
         iter({}),
         iter({}.values()),
         iter({}.items()),
+        iter(set()),
     )
 )
 BAD_YIELD = "got bad yield"
@@ -1017,21 +1019,24 @@ def key_of(state: State, model: Model, environment: Environment | None = None) -
 def _iterator_parts(iterator: object) -> tuple[object, ...]:
     """What a loop's iterator remembers, as the TLA+ heap iterator holds it (objects.IterOf).
 
-    Over a list: the list itself and the position, so an append another task makes is seen. Over a dict:
-    the dict, its size when the loop began and the keys to come. Over anything else: the items to come.
+    Over a list: the list itself and the position, so an append another task makes is seen. Over a dict or a
+    set: that, its size when the loop began and what is to come. Over anything else: the items to come.
     """
     if type(iterator) is LIST_ITERATOR:
         reduced = iterator.__reduce__()  # type: ignore[attr-defined]
         return ("list", reduced[1][0], reduced[2]) if len(reduced) > 2 else ("used up",)
-    if type(iterator) in DICT_ITERATORS:
-        walked = [item for item in gc.get_referents(iterator) if isinstance(item, dict)]
+    if type(iterator) is SET_ITERATOR or type(iterator) in DICT_ITERATORS:
+        walked = [item for item in gc.get_referents(iterator) if isinstance(item, dict | set | frozenset)]
         if not walked:
             return ("used up",)
-        # dictiterobject: the object header, di_dict, then di_used, the dict's size when the loop began.
+        # dictiterobject and setiterobject: the object header, what is walked, then its size when the loop began.
         size = ctypes.c_ssize_t.from_address(id(iterator) + object.__basicsize__ + ctypes.sizeof(ctypes.c_void_p))
+        kind = "dict" if isinstance(walked[0], dict) else "set"
         if len(walked[0]) != size.value:
-            # The next step raises RuntimeError, and the keys to come can't be read (reading them raises too).
-            return ("dict", walked[0], size.value, "changed size")
+            # The next step raises RuntimeError, and what is to come can't be read (reading it raises too).
+            return (kind, walked[0], size.value, "changed size")
+        if kind == "set":
+            return (kind, walked[0], size.value, tuple(_remaining(iterator)))
         try:
             return ("dict", walked[0], size.value, tuple(_remaining(iterator)))
         except RuntimeError:

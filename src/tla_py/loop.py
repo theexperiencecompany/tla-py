@@ -52,6 +52,10 @@ class CheckedLoop(asyncio.BaseEventLoop):
         self.created += 1
         return task
 
+    def create_future(self) -> asyncio.Future:
+        """A future that a set keeps in the same order on every replay."""
+        return CheckedFuture(loop=self)
+
     def _create_task(self, loop: asyncio.AbstractEventLoop, coro: object, **options: object) -> asyncio.Task:
         task = self.task(coro, **options)
         if self.on_task_created is not None:
@@ -217,6 +221,17 @@ class CheckedTask(asyncio.Task):  # type: ignore[misc]
 
     def __hash__(self) -> int:
         return self.order
+
+
+class CheckedFuture(asyncio.Future):  # type: ignore[misc]
+    """An asyncio future for the sets code hands to asyncio.wait, which would keep them in the order of their addresses.
+
+    All have one hash, so a set keeps them in the order they were put in. By creation order, as for tasks, it would
+    also go by how many futures there were before, which a state doesn't say.
+    """
+
+    def __hash__(self) -> int:
+        return 0
 
 
 def close_async_generator(generator: types.AsyncGeneratorType) -> None:

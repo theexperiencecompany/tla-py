@@ -178,6 +178,8 @@ The Redis write landed, the reply timed out, and the claim is held with no job d
 | `--replay '<schedule>'` | Re-run one printed trace against your real code |
 | `--crashes` | Report any exception the model doesn't expect, even with no rules |
 
+**Read the keys you need, not all of them.** Two requests can make the same keys in a different order. tla-py counts both ways as one state, which keeps the search small: the only thing that could tell them apart is a look at every key. When your code or a rule does that (`KEYS`, `SCAN`, a Lua script), tla-py keeps the two apart, and the search can be ten times larger. So write a rule with `tla.peek(redis.get("claim:42"))`, not with `redis.keys("*")`. A model with an `@tla.always` rule also keeps them apart.
+
 ### Skipping orders that shouldn't matter
 
 Two requests that each make four calls to Redis can be interleaved in thousands of ways. When they touch different keys, all of those orders end the same, so one would be enough. With `--skip-orders`, tla-py leaves the others out:
@@ -191,7 +193,7 @@ The depth of the state graph search is 19. Finished in 0.13s.
 Skipped orders that shouldn't matter (18 steps), so this is weaker than a pass without --skip-orders.
 ```
 
-Without the option, the same model has 1,919 states. It works for calls to Redis, through fakeredis. In a model without it, every order is tried.
+Without the option, the same model has 180 states. It works for calls to Redis, through fakeredis. In a model without it, every order is tried.
 
 **What it can miss.** tla-py skips an order when it sees two steps share nothing. If they share something it doesn't see change, it can skip the one order that has a bug. It looks at your variables, your objects, what your classes and functions hold, and every Redis key. It doesn't look at what a library keeps for itself, unless you declare it with `tla.state(...)`. So use `--skip-orders` to find bugs in a model that is too large otherwise, and check without it when a pass has to mean that no order breaks a rule.
 

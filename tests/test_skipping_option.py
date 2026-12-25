@@ -31,7 +31,7 @@ def test_no_order_is_skipped_unless_asked(tmp_path: Path, capsys: pytest.Capture
     code, output = said(tmp_path, capsys, UNRELATED)
     assert code == 0
     assert "weaker" not in output
-    assert "1,919 distinct" in output
+    assert "180 distinct" in output
 
 
 def test_a_pass_that_skipped_orders_says_it_is_weaker(tmp_path: Path, capsys: pytest.CaptureFixture[str]):

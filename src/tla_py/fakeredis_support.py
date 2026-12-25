@@ -221,14 +221,16 @@ class RedisServerState:
 
     def key(self) -> object:
         contents = tuple(
-            (index, tuple((key, _value_key(item.value), item.expireat) for key, item in self._ordered(items)))
+            (index, tuple((key, _value_key(item.value), item.expireat) for key, item in self._ordered(index, items)))
             for index, items in self._live()
             if items
         )
         return (contents, tuple(sorted(self._scripts()))) if self._scripts() else contents
 
-    def _ordered(self, items: list[tuple[bytes, object]]) -> list[tuple[bytes, object]]:
-        return sorted(items, key=lambda item: item[0]) if self.ignores_key_order else items
+    def _ordered(self, index: int, items: list[tuple[bytes, object]]) -> list[tuple[bytes, object]]:
+        # Only where a look at every key would be noticed.
+        is_watched = isinstance(self.server.dbs[index]._dict, _NotingItems)
+        return sorted(items, key=lambda item: item[0]) if self.ignores_key_order and is_watched else items
 
     def show(self) -> object:
         shown: dict[str, object] = {}

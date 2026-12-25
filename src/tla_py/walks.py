@@ -41,7 +41,7 @@ class DrawsMatterError(NamesMatterError):
 
 
 class KeyOrderMattersError(WalkAgainError):
-    """A rule looked at every key of a stand-in, so the order they were made in is part of the state."""
+    """A rule or a step looked at every key of a stand-in, so the order they were made in is part of the state."""
 
 
 class OrdersMatterError(WalkAgainError):
@@ -233,8 +233,10 @@ class Walker:
         attempt = dataclasses.replace(branch.transition, choices=choices)
         stood = run.position(attempt)
         note = None if self.rules_read is None else StepNote(run, attempt)
-        with contextlib.nullcontext() if note is None else note.watching() as access:
+        with noting_access() if note is None else note.watching() as access:
             outcome = run.apply(attempt, is_strict_throws=self.is_strict_throws)
+        if note is None and access.whole and not self.key_order_matters:
+            raise KeyOrderMattersError
         if not self.draws_matter and run.has_drawn():
             raise DrawsMatterError
         if not self.names_matter and run.children:
@@ -246,7 +248,7 @@ class Walker:
             edge.after = self._place_of(run)
             if self.tracker.checks_steps and edge.after.key != place.key:
                 edge.broken = self.tracker.step_rule_failure(place.state, run.key, edge.after.key)
-        if note is not None and access is not None:
+        if note is not None:
             edge.footprint = self._footprint(run, note, access, place, edge.after or place)
         branch.untried.pop()
         for position in range(len(choices), len(run.options)):

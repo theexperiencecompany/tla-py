@@ -13,6 +13,9 @@ description: >
 Follow `docs/finding-bugs.md` in the tla-py repo
 (https://tla-py.com/finding-bugs/) exactly. The short version:
 
+0. If the project has pytest tests, run `tla-py FILE.py --tests tests/test_file.py` for each file first
+   (`--tests-once` if they reach a paid API or a shared database). It lists crashes and races with
+   nothing written. Take each as a candidate for step 5, not as a bug.
 1. `grep -rnE "^(async )?def [a-z]" <folder>` lists the functions. Check every one, in file
    order; don't pick the ones you suspect.
 2. One model per function, from the template: the real function, called with

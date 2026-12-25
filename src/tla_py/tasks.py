@@ -910,7 +910,7 @@ class Run:
         # Less asyncio's own, which tell whoever waits for the task: its key names the task, and says how it ended.
         if called := tuple(call for call in wired_to(task.task) if not is_from_asyncio(call[0])):  # type: ignore[index]
             key += (("then", self._keyed(called, f"what runs once {task.label()} is done", walk)),)
-        key += (walk.key(task.task.get_context()),)
+        key += (walk.key(task.task.get_context()), walk.given_to(task.task))
         pending = self._pending(task)
         if pending is not None:
             request = (

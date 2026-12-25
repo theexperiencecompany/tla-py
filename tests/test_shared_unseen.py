@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.kinds import IMPORTS, KINDS, Kind
 from tla_py import footprints
 from tla_py.checker import check
 from tla_py.model import load_model
@@ -18,26 +19,7 @@ from tla_py.outside import forgetting_imports
 from tla_py.tasks import UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
-HEADER = """import asyncio
-import collections
-import contextvars
-import dataclasses
-import enum
-import functools
-import io
-import itertools
-import random
-import types
-import weakref
-
-import fakeredis
-
-import tla_py as tla
-
-r = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
-tla.environment(r)
-name = contextvars.ContextVar("name", default="")
-
+HEADER = f"""{IMPORTS}
 
 def nothing_seen() -> bool:
     return tla.peek(r.get("seen")) is None
@@ -96,162 +78,6 @@ async def look() -> None:
 """
 
 
-@dataclass(frozen=True)
-class Kind:
-    """How to make a thing, change it, and see whether it has changed; and the classes and functions this takes."""
-
-    make: str
-    change: str
-    has_changed: str
-    helpers: str = ""
-    # Module state is copied, which not every kind of thing can be.
-    fits_module_state: bool = True
-
-
-KINDS = {
-    "a list": Kind("shared = []", "shared.append(1)", "bool(shared)"),
-    "a list's own class": Kind("shared = Names()", "shared.append(1)", "bool(shared)", "class Names(list): ..."),
-    "a dataclass": Kind(
-        "shared = Count()", "shared.n += 1", "shared.n == 1", "@dataclasses.dataclass\nclass Count:\n    n: int = 0"
-    ),
-    "a class with slots": Kind(
-        "shared = Count(); shared.n = 0", "shared.n = 1", "shared.n == 1", 'class Count:\n    __slots__ = ("n",)'
-    ),
-    "a deque": Kind("shared = collections.deque()", "shared.append(1)", "bool(shared)"),
-    "a ChainMap": Kind("shared = collections.ChainMap({})", 'shared["a"] = 1', '"a" in shared'),
-    "a bytearray": Kind("shared = bytearray()", "shared.append(1)", "bool(shared)"),
-    "a StringIO": Kind("shared = io.StringIO()", 'shared.write("a")', 'shared.getvalue() == "a"'),
-    "a BytesIO being read": Kind('shared = io.BytesIO(b"ab")', "shared.read(1)", 'shared.read(1) == b"b"'),
-    "a view of a dict": Kind(
-        "items = {}; shared = (types.MappingProxyType(items), items)",
-        'shared[1]["a"] = 1',
-        '"a" in shared[0]',
-        fits_module_state=False,
-    ),
-    "an iterator": Kind("shared = iter([0, 1, 2])", "next(shared)", "next(shared) == 1"),
-    "a counter": Kind("shared = itertools.count()", "next(shared)", "next(shared) == 1", fits_module_state=False),
-    "a generator": Kind(
-        "shared = _turns()",
-        "next(shared)",
-        "next(shared) == 1",
-        "def _turns():\n    yield 0\n    yield 1\n    yield 2",
-        fits_module_state=False,
-    ),
-    "an async generator": Kind(
-        "shared = _turns()",
-        "await anext(shared)",
-        "await anext(shared) == 1",
-        "async def _turns():\n    yield 0\n    yield 1\n    yield 2",
-        fits_module_state=False,
-    ),
-    "an event": Kind("shared = asyncio.Event()", "shared.set()", "shared.is_set()"),
-    "a queue": Kind("shared = asyncio.Queue()", "shared.put_nowait(1)", "not shared.empty()"),
-    "a queue's open work": Kind(
-        "shared = asyncio.Queue(); shared.put_nowait(1); shared.get_nowait()",
-        "shared.task_done()",
-        "shared._unfinished_tasks == 0",
-    ),
-    "a lock": Kind("shared = asyncio.Lock()", "await shared.acquire()", "shared.locked()"),
-    "a semaphore": Kind("shared = asyncio.Semaphore(1)", "await shared.acquire()", "shared.locked()"),
-    "a future": Kind(
-        "shared = asyncio.get_running_loop().create_future()",
-        "shared.set_result(1)",
-        "shared.done()",
-        fits_module_state=False,
-    ),
-    "a future's callback": Kind(
-        "ran = []; shared = (ran, asyncio.get_running_loop().create_future());"
-        " shared[1].add_done_callback(lambda _: ran.append(1))",
-        "shared[1].set_result(1)",
-        "bool(shared[0])",
-        fits_module_state=False,
-    ),
-    "a call the loop makes soon": Kind(
-        "shared = []", "asyncio.get_running_loop().call_soon(shared.append, 1)", "bool(shared)"
-    ),
-    "a task's name": Kind(
-        "shared = asyncio.current_task()",
-        'shared.set_name("other")',
-        'shared.get_name() == "other"',
-        fits_module_state=False,
-    ),
-    "a task's attribute": Kind(
-        "shared = asyncio.current_task()", "shared.seen = 1", 'hasattr(shared, "seen")', fits_module_state=False
-    ),
-    "how often a task was cancelled": Kind(
-        "shared = asyncio.current_task(); shared.cancel()\n"
-        "    try:\n        await r.get('x')\n    except asyncio.CancelledError:\n        pass",
-        "shared.uncancel()",
-        "shared.cancelling() == 0",
-        fits_module_state=False,
-    ),
-    "all of the loop's tasks": Kind(
-        "shared = None",
-        "asyncio.create_task(asyncio.sleep(0))",
-        "len(asyncio.all_tasks()) > 3",
-        fits_module_state=False,
-    ),
-    "a context variable": Kind("shared = None", 'name.set("ana")', 'name.get() == "ana"', fits_module_state=False),
-    "a list in a context variable": Kind(
-        "shared = None; name.set([])", "name.get().append(1)", "bool(name.get())", fits_module_state=False
-    ),
-    "a context": Kind(
-        "shared = contextvars.copy_context()",
-        'shared.run(name.set, "ana")',
-        'shared.run(name.get) == "ana"',
-        fits_module_state=False,
-    ),
-    "an error's notes": Kind('shared = ValueError("a")', 'shared.add_note("b")', 'hasattr(shared, "__notes__")'),
-    "an error's arguments": Kind('shared = ValueError("a")', 'shared.args = ("b",)', 'shared.args == ("b",)'),
-    "an error's cause": Kind(
-        'shared = ValueError("a")', 'shared.__cause__ = KeyError("b")', "shared.__cause__ is not None"
-    ),
-    "an error's number": Kind('shared = OSError("a")', "shared.errno = 5", "shared.errno == 5"),
-    "a lambda's attribute": Kind("shared = lambda: 0", "shared.seen = 1", 'hasattr(shared, "seen")'),
-    "a function's default": Kind(
-        "shared = _counting()",
-        "shared(1)",
-        "shared() == [1]",
-        "def _counting():\n    def count(*n, seen=[].copy()):\n        seen.extend(n)\n        return seen\n"
-        "    return count",
-    ),
-    "what two functions captured": Kind(
-        "shared = _box()",
-        "shared[0](1)",
-        "shared[1]() == 1",
-        "def _box():\n    held = 0\n    def put(n):\n        nonlocal held\n        held = n\n"
-        "    return put, lambda: held",
-    ),
-    "a partial": Kind("shared = functools.partial(dict, {})", 'shared.args[0]["a"] = 1', "bool(shared.args[0])"),
-    "a bound method": Kind("shared = [].append", "shared(1)", "bool(shared.__self__)"),
-    "a class made in a call": Kind('shared = type("Made", (), {"n": 0})', "shared.n = 1", "shared.n == 1"),
-    "a weak reference": Kind(
-        "key = Key(); shared = (key, weakref.ref(key))",
-        "shared[1]().n = 1",
-        "shared[1]().n == 1",
-        "class Key:\n    n = 0",
-        fits_module_state=False,
-    ),
-    "a weak dictionary": Kind(
-        "key = Key(); shared = (key, weakref.WeakKeyDictionary({key: 0}))",
-        "shared[1][shared[0]] = 1",
-        "shared[1][shared[0]] == 1",
-        "class Key: ...",
-        fits_module_state=False,
-    ),
-    "a functools cache": Kind(
-        "shared = functools.lru_cache(lambda n: n)",
-        "shared(1)",
-        "shared.cache_info().currsize == 1",
-        fits_module_state=False,
-    ),
-    "a random number generator": Kind(
-        "shared = random.Random(1)", "shared.random()", "shared.random() != random.Random(1).random()"
-    ),
-    "a pipeline": Kind("shared = r.pipeline()", 'shared.set("z", 1)', "len(shared) == 1", fits_module_state=False),
-}
-
-
 def run(tmp_path: Path, source: str, *, skip_orders: bool = True) -> Result:
     path = tmp_path / "model.py"
     path.write_text(HEADER + source)
@@ -275,6 +101,10 @@ def source_of(kind: Kind, form: str, *, seen: bool) -> str:
 @pytest.mark.parametrize("seen", [True, False], ids=["changed", "as it was"])
 @pytest.mark.parametrize("kind", KINDS.values(), ids=KINDS.keys())
 def test_a_change_to_what_two_tasks_share_is_seen_and_not_seen(kind: Kind, seen: bool, tmp_path: Path):
+    if kind.refused:
+        with pytest.raises(UnkeyableValueError, match=kind.refused):
+            run(tmp_path, source_of(kind, TWO_TASKS, seen=seen))
+        return
     assert run(tmp_path, source_of(kind, TWO_TASKS, seen=seen)).outcome is Outcome.INVARIANT
     if kind.fits_module_state:
         assert run(tmp_path, source_of(kind, TWO_REQUESTS, seen=seen)).outcome is Outcome.INVARIANT
@@ -283,7 +113,7 @@ def test_a_change_to_what_two_tasks_share_is_seen_and_not_seen(kind: Kind, seen:
 def test_without_who_holds_what_a_look_at_it_as_it_was_is_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The claim that a key shows every change to a thing, whoever holds it, is wrong for these."""
     monkeypatch.setattr(footprints.StepNote, "_changed_unseen", lambda *_: set())
-    kinds = {name: kind for name, kind in KINDS.items() if kind.fits_module_state}
+    kinds = {name: kind for name, kind in KINDS.items() if kind.fits_module_state and not kind.refused}
     lost = {
         name
         for name, kind in kinds.items()
@@ -556,26 +386,3 @@ async def second() -> None:
     assert run(tmp_path, source, skip_orders=False).outcome is Outcome.INVARIANT
     result = run(tmp_path, source)
     assert result.outcome is Outcome.INVARIANT
-
-
-def test_a_class_that_says_how_to_copy_it_is_not_asked(tmp_path: Path):
-    """Asking runs its code, which could change the state while the check reads it."""
-    source = """
-copies = 0
-
-
-class Dice(random.Random):
-    def __reduce__(self) -> tuple:
-        global copies
-        copies += 1
-        return super().__reduce__()
-
-
-@tla.max_calls(1)
-async def hold() -> None:
-    held = Dice(1)
-    await r.get("x")
-    if copies:
-        await r.set("seen", "1")
-"""
-    assert run(tmp_path, source).outcome is Outcome.PASSED

@@ -35,7 +35,7 @@ manyan = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "fakeredis>=2.34", "attrs>=26.1.0", "pydantic>=2.14.4", "prometheus-client>=0.20", "lupa>=2.0", "manyan>=0.33.2"]
+dev = ["pytest>=8", "pytest-cov>=5", "pytest-xdist>=3.5", "fakeredis>=2.34", "attrs>=26.1.0", "pydantic>=2.14.4", "prometheus-client>=0.20", "lupa>=2.0", "manyan>=0.33.2"]
 
 [build-system]
 requires = ["hatchling"]
@@ -75,6 +75,9 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "BLE", "S", "RUF", "C4", "PIE"]
 # TLC runs from the pinned jar on the user's own spec and options, as the user asked.
 "src/tla_py/spec.py" = ["S603"]
 "src/tla_py/tlapm.py" = ["S603"]
+# The project's own tests run again in processes of their own, started from fixed arguments.
+"src/tla_py/rehearsal.py" = ["S603"]
+"src/tla_py/rerun.py" = ["S603"]
 # SANY runs from the pinned jar on the caller's module, and its XML is SANY's own output.
 "src/tla_py/tla_module.py" = ["S603", "S314"]
 # Closing a discarded replay's coroutines runs their finally blocks; an error there is cancellation, which

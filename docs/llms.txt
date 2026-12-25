@@ -4,6 +4,16 @@
 
 Install: `pip install tla-python` (or `uv add --dev tla-python`). Needs Java 11+ on PATH, or `tla-python[manyan]`, which is used when there is no Java; the pinned TLC jar is downloaded and cached on first use. Command: `tla-py model.py`. Python package: `tla_py`.
 
+## Start from the tests, with nothing written
+
+If the project has pytest tests, run this first: `tla-py FILE.py --tests tests/test_file.py` (repeat `--tests`; a folder or one test works too). The code needs no type hints and no model.
+
+- It records what the tests call the file's functions and methods with, changes those inputs a little at a time, and lists each line that crashes under "Worth a look".
+- For async methods it runs the tests again to make two calls at once, and to cancel or fail a call part way. It lists what no order of making the calls one by one gives, and what a stopped call leaves behind, such as a lock.
+- These findings don't fail the check (a file without a rule exits 3). Each comes with a `--replay` command. Read the code, and confirm each with a plain script before you call it a bug.
+- Add rules marked `@tla.invariant` to the file to turn it into a verdict on the same inputs.
+- Looking for races runs the tests many times, cut short part way. Add `--tests-once` when they reach a paid API or a shared database.
+
 ## Writing a model
 
 A model is a normal Python file:

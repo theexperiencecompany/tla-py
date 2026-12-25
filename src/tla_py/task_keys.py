@@ -7,7 +7,9 @@ its address, so two replays that reach the same configuration key the same.
 """
 
 import asyncio
+import contextlib
 import contextvars
+import ctypes
 import dataclasses
 import decimal
 import enum
@@ -16,14 +18,15 @@ import gc
 import io
 import itertools
 import logging
+import random
 import re
 import sys
 import threading
 import types
 import weakref
-from collections import deque
 from collections.abc import Callable
 
+from tla_py.copying import times_held
 from tla_py.fingerprint import HEAP_TYPE, VALUE_TYPES, Hook, UnsupportedValueError, _Walk, instance_fields
 
 THREAD_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
@@ -52,10 +55,6 @@ CONSTANT_KINDS = frozenset({"contextvar", "token", "descriptor", "module", "typi
 CONSTANT_TYPES = (
     *(int, str, bytes, float, complex, tuple, frozenset, range, re.Pattern, enum.Enum, *VALUE_TYPES),
     *(types.BuiltinFunctionType, types.MethodType, types.CodeType, type(Ellipsis), type(NotImplemented)),
-)
-# Built-in types whose key shows all they hold, attributes included.
-SHOWN_WHOLE = frozenset(
-    {object, list, dict, set, deque, bytearray, io.StringIO, io.BytesIO, types.SimpleNamespace, functools.partial}
 )
 
 
@@ -173,10 +172,15 @@ class StateWalk(_Walk):
         return keyed
 
     def _plain(self, value: object) -> object:
-        if self.shows_all and isinstance(value, type) and not _is_importable(value):
-            self.unseen = f"{value.__qualname__}, a class made as the code runs"
+        if isinstance(value, type) and not _is_importable(value):
+            # A class made while the code runs: no name leads to it, so what it holds is only known from here.
+            if self.shows_all:
+                # Skipping orders needs all of it, and Python keeps part of a class under names of its own.
+                self.unseen = f"{value.__qualname__}, a class made as the code runs"
+            named = [(name, item) for name, item in sorted(vars(value).items()) if name[:2] != "__"]
+            return ("class", self._numbered(value, lambda: (value.__qualname__, self._attached(named))))
         try:
-            keyed = super().key(value)
+            return super().key(value)
         except UnsupportedValueError as error:
             kind = type(value)
             if str(error).endswith(f"type {kind.__qualname__}"):
@@ -184,29 +188,11 @@ class StateWalk(_Walk):
                     f"tla-py can't compare values of type {kind.__qualname__} (from {kind.__module__})"
                 ) from error
             raise
-        return (keyed, self._state_in_c(value)) if self.shows_all and id(value) in self.numbers else keyed
-
-    def _state_in_c(self, value: object) -> object:
-        """What a value of a class written in C holds beside its attributes, as copying it would tell."""
-        if isinstance(value, CONSTANT_TYPES) or not _keeps_state_in_c(type(value)):
-            return None
-        if _says_how_to_copy(type(value)):
-            # Its own code would run, and could change the state while it is read.
-            self.unseen = f"a {type(value).__qualname__}"
-            return None
-        try:
-            reduced = value.__reduce_ex__(4)
-        except TypeError:
-            self.unseen = f"a {type(value).__qualname__}"
-            return None
-        return self._attached([("state", reduced[1:3])]) if isinstance(reduced, tuple) else reduced
 
     def _error(self, value: BaseException, described: object) -> object:
-        fields = instance_fields(value)
-        if self.shows_all:
-            fields |= {name: getattr(value, name, None) for name in _built_in_members(type(value))}
-        named = sorted(fields.items())
-        return self._numbered(value, lambda: (described, self.key(value.args), self._attached(named)))
+        members = {name: getattr(value, name, None) for name in _built_in_members(type(value))}
+        fields = sorted((instance_fields(value) | members).items())
+        return self._numbered(value, lambda: (described, self.key(value.args), self._attached(fields)))
 
     def _attached(self, named: list[tuple[str, object]]) -> object:
         """Key what code attached to an error, a function or a context; of what can't be compared, only its type.
@@ -226,23 +212,36 @@ class StateWalk(_Walk):
         # Someone asked it to stop, which it only learns when it goes on.
         asked = 0 if value.done() else value.cancelling()
         if name := self.task_name(value):
-            keyed: tuple[object, ...] = ("task", name, self._outcome(value), asked)
+            keyed: tuple[object, ...] = ("task", name, self._outcome(value), asked, self.given_to(value))
         else:
-            keyed = ("task", self._numbered(value, lambda: self._outcome(value)))
-        if not self.shows_all:
-            return keyed
-        attributes = [(name, item) for name, item in sorted(_attributes(value).items()) if name != "order"]
-        # asyncio's own names count up over the whole process.
-        given = None if value.get_name().startswith("Task-") else value.get_name()
-        return (*keyed, value.cancelling(), given, self._attached(attributes))
+            keyed = ("task", self._numbered(value, lambda: (self._outcome(value), self.given_to(value))))
+        return (*keyed, value.cancelling()) if self.shows_all else keyed
+
+    def given_to(self, task: asyncio.Task) -> object:
+        """Key the name and the attributes code gave a task; asyncio's own names count up over the whole process."""
+        name = task.get_name()
+        return (None if name.startswith("Task-") else name, self._attached(_attributes_of(task)))
 
     def _future(self, value: asyncio.Future) -> object:
-        return ("future", self._numbered(value, lambda: (self._outcome(value), self.key(wired_to(value)))))
+        def contents() -> object:
+            return self._outcome(value), self.key(wired_to(value)), self._attached(_attributes_of(value))
+
+        return ("future", self._numbered(value, contents))
 
     def _handle(self, value: asyncio.Handle) -> object:
-        callback = value._callback  # type: ignore[attr-defined]
+        if value.cancelled():
+            return ("handle", "cancelled")
         when = value.when() if isinstance(value, asyncio.TimerHandle) else None
-        return ("handle", getattr(callback, "__qualname__", type(callback).__qualname__), value.cancelled(), when)
+        called = called_in(value._callback, value._context)  # type: ignore[attr-defined]
+        return ("handle", self._numbered(value, lambda: (when, self.key(called), self.key(value._args))))  # type: ignore[attr-defined]
+
+    def _cache(self, value: object) -> object:
+        if _is_importable(value):
+            return super().key(value.__wrapped__)  # type: ignore[attr-defined]
+        raise UnsupportedValueError(
+            "tla-py can't tell what an lru_cache made while the code runs holds (declare it with tla_py.opaque(...) if "
+            "that changes nothing)"
+        )
 
     def _context(self, value: contextvars.Context) -> object:
         # Numbered, as two tasks may run in one context, where each sees what the other sets.
@@ -337,29 +336,33 @@ class StateWalk(_Walk):
             ),
         )
 
-    def _slotted(self, value: object) -> object:
-        return self._object(value, {name: getattr(value, name) for name in _slots(type(value)) if hasattr(value, name)})
-
     def _instance(self, value: object) -> object:
-        return self._object(value, instance_fields(value) if self.shows_all else _state_fields(value))
+        fields = instance_fields(value) if self.shows_all else _state_fields(value)
 
-    def _object(self, value: object, fields: dict[str, object]) -> object:
         def contents() -> object:
             keyed = (type(value).__qualname__, tuple((name, self.key(fields[name])) for name in sorted(fields)))
-            return (*keyed, self._state_in_c(value)) if self.shows_all else keyed
+            return (*keyed, self._held_in_c(value)) if _keeps_state_in_c(type(value)) else keyed
 
         return self._numbered(value, contents)
+
+    def _held_in_c(self, value: object) -> object:
+        """Key what an object of a class written in C holds beside its attributes, as copying it would tell."""
+        if isinstance(value, random.SystemRandom):
+            # It draws from os.urandom, whose place in its stream is part of the state already.
+            return None
+        kind = type(value)
+        # A copying method of the code's own would run it, which could change the state while it is read.
+        if not _says_how_to_copy(kind):
+            with contextlib.suppress(TypeError, NotImplementedError):
+                reduced = value.__reduce_ex__(4)
+                return self.key(reduced[1:3]) if isinstance(reduced, tuple) else reduced
+        raise UnsupportedValueError(f"tla-py can't tell all that a {kind.__qualname__} (from {kind.__module__}) holds")
 
     def _numbered(self, value: object, contents: Callable[[], object]) -> object:
         """Key an object by its place in the walk, numbered before its contents so a cycle through it ends."""
         if (found := self._reference(value)) is not None:
             return found
         return (self._number(value), contents())
-
-    def _partial(self, value: functools.partial) -> object:
-        if self.shows_all:
-            return self._plain(value)
-        return ("partial", self.key(value.func), self.key(value.args), self.key(value.keywords))
 
     def _cell(self, cell: types.CellType) -> object:
         try:
@@ -377,24 +380,7 @@ class StateWalk(_Walk):
         return ("raised", self.key(error)) if error is not None else ("result", self.key(future._result))  # type: ignore[attr-defined]
 
 
-def _state_fields(value: object) -> dict[str, object]:
-    """An object's attributes, less those a functools.cached_property computed: a cache, filled on first use."""
-    fields = instance_fields(value)
-    cached = _cached_properties(type(value))
-    return {name: item for name, item in fields.items() if name not in cached} if cached else fields
-
-
-def _attributes(value: object) -> dict[str, object]:
-    return dict(getattr(value, "__dict__", None) or {})
-
-
-def _is_constant(value: object, kind: str) -> bool:
-    """Whether no step can change a value, or none that watching what is reached by name wouldn't see."""
-    if isinstance(value, type | types.FunctionType):
-        return _is_importable(value)
-    return kind in CONSTANT_KINDS or isinstance(value, CONSTANT_TYPES)
-
-
+@functools.lru_cache(maxsize=10_000)
 def _is_importable(value: object) -> bool:
     """Whether a class or function is found under its own name in the module that made it."""
     found: object = sys.modules.get(getattr(value, "__module__", None) or "")
@@ -405,8 +391,18 @@ def _is_importable(value: object) -> bool:
 
 @functools.cache
 def _keeps_state_in_c(cls: type) -> bool:
-    """Whether a class derives from one written in C that may hold more than attributes and items."""
-    return any(not base.__flags__ & HEAP_TYPE and base not in SHOWN_WHOLE for base in cls.__mro__)
+    """Whether a class derives from one written in C that keeps something beside attributes."""
+    return any(
+        base.__base__ is not None and base.__basicsize__ > base.__base__.__basicsize__ and _is_written_in_c(base)
+        for base in cls.__mro__
+        if base is not types.SimpleNamespace
+    )
+
+
+def _is_written_in_c(cls: type) -> bool:
+    """A class statement makes a heap type, as some C code does, but only C code fills one with C functions."""
+    c_functions = (types.MethodDescriptorType, types.WrapperDescriptorType)
+    return not cls.__flags__ & HEAP_TYPE or any(isinstance(item, c_functions) for item in vars(cls).values())
 
 
 @functools.cache
@@ -434,6 +430,20 @@ def _built_in_members(cls: type[BaseException]) -> tuple[str, ...]:
     )
 
 
+def _state_fields(value: object) -> dict[str, object]:
+    """An object's attributes, less those a functools.cached_property computed: a cache, filled on first use."""
+    fields = instance_fields(value)
+    cached = _cached_properties(type(value))
+    return {name: item for name, item in fields.items() if name not in cached} if cached else fields
+
+
+def _is_constant(value: object, kind: str) -> bool:
+    """Whether no step can change a value, or none that watching what is reached by name wouldn't see."""
+    if isinstance(value, type | types.FunctionType):
+        return _is_importable(value)
+    return kind in CONSTANT_KINDS or isinstance(value, CONSTANT_TYPES)
+
+
 @functools.cache
 def _cached_properties(cls: type) -> frozenset[str]:
     return frozenset(
@@ -454,6 +464,12 @@ def awaited_by(value: object) -> tuple[object, ...]:
         found, *more = (item for item in gc.get_referents(found) if not isinstance(item, type))
         others = (*others, *more)
     return found, *others
+
+
+def _attributes_of(future: asyncio.Future) -> list[tuple[str, object]]:
+    """The attributes code gave a future or a task, whose C classes keep them but have no __dict__ to show them."""
+    own = ("order", "__tla_pending__")
+    return sorted((name, item) for name, item in _DICT_OF(future, None).items() if name not in own)
 
 
 def wired_to(future: asyncio.Future) -> tuple[object, ...]:
@@ -496,6 +512,8 @@ def _slots(cls: type) -> tuple[str, ...]:
 
 
 _MET_VARIABLES: dict[contextvars.ContextVar, int] = {}
+_DICT_OF = ctypes.pythonapi.PyObject_GenericGetDict
+_DICT_OF.argtypes, _DICT_OF.restype = [ctypes.py_object, ctypes.c_void_p], ctypes.py_object
 
 # CPython's objects sit at 16-byte aligned heap addresses far above any count code keeps in practice.
 ADDRESS_FLOOR = 1 << 32
@@ -542,13 +560,13 @@ _KEYERS: dict[str, Callable[[StateWalk, object], object]] = {
     "set": _keyer("_set"),
     "bound builtin": _keyer("_bound_builtin"),
     "descriptor": lambda _walk, item: ("callable", item.__qualname__),  # type: ignore[attr-defined]
-    "thread lock": lambda _walk, item: ("thread-lock", item.locked() if hasattr(item, "locked") else None),  # type: ignore[attr-defined]
+    "thread lock": lambda _walk, item: ("thread-lock", times_held(item)),
+    "cache": _keyer("_cache"),
     "weakref": lambda walk, item: ("weakref", walk.key(item())),  # type: ignore[operator]
     "generator": _keyer("_generator"),
     "iterator": _keyer("_iterator"),
     "traceback": _keyer("_traceback"),
     "frame": lambda _walk, item: ("frame", item.f_code.co_qualname, item.f_lineno),  # type: ignore[attr-defined]
-    "partial": _keyer("_partial"),
     "logger": lambda _walk, item: ("logger", item.name),  # type: ignore[attr-defined]
     "module": lambda _walk, item: ("module", item.__name__),  # type: ignore[attr-defined]
     "mappingproxy": lambda walk, item: ("mappingproxy", walk.key(dict(item))),  # type: ignore[call-overload]
@@ -557,7 +575,6 @@ _KEYERS: dict[str, Callable[[StateWalk, object], object]] = {
     "decimal": lambda _walk, item: (type(item).__qualname__, repr(item)),
     "sentinel": lambda walk, item: walk._numbered(item, lambda: "object"),
     "function": _keyer("_function"),
-    "slotted": _keyer("_slotted"),
     "instance": _keyer("_instance"),
 }
 
@@ -578,7 +595,8 @@ _KINDS: tuple[tuple[type | tuple[type, ...], str], ...] = (
     ((*PIPELINE_ITERATORS, *SEQUENCE_ITERATORS), "iterator"),
     (types.TracebackType, "traceback"),
     (types.FrameType, "frame"),
-    (functools.partial, "partial"),
+    ((functools.partial, io.StringIO, io.BytesIO), "plain"),
+    (functools._lru_cache_wrapper, "cache"),
     (logging.Logger, "logger"),
     (types.ModuleType, "module"),
     (types.MappingProxyType, "mappingproxy"),
@@ -604,9 +622,7 @@ def _kind_of(kind: type) -> str:
         # A namedtuple or a dict subclass is its contents, as the builtin it extends is, not its attributes.
         return "plain"
     has_dict = kind.__dictoffset__ != 0
-    if not has_dict and _slots(kind):
-        return "slotted"
-    if has_dict or dataclasses.is_dataclass(kind):
+    if has_dict or dataclasses.is_dataclass(kind) or _slots(kind):
         # A callable object (a tool, a runnable) is still an object: its attributes are its state.
         return "instance"
     if kind.__module__ == "itertools":

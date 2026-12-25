@@ -27,6 +27,19 @@ Or give your coding agent this:
 2. **Run tla-py.** It turns your file into [TLA+](https://lamport.azurewebsites.net/tla/tla.html), a language for describing systems exactly, and runs TLC, the official TLA+ checker, over every input and every order of calls. You never need to read TLA+.
 3. **Get the steps.** If anything can make your rule return `False`, you get the shortest sequence of calls that does it. tla-py also runs your real Python the same way and checks both give the same answer.
 
+## No rule yet? Start from your tests
+
+```shell
+tla-py bank.py --tests tests/test_bank.py
+```
+
+tla-py runs your tests once to see what they pass, and goes on from there. There is nothing to write, and your code needs no type hints.
+
+- **Crashes:** it changes those inputs a little at a time and makes the calls in other orders.
+- **Races:** it makes two of your async calls at once, and stops one part way, as a timeout would.
+
+What it finds is listed as "worth a look", with a command to see it again. Only a rule you wrote can fail the check. To look for races, it runs async tests many times: add `--tests-once` if yours reach something that costs money. [More on this](https://tla-py.com/models/#inputs-from-your-tests)
+
 ## What you can check
 
 - **Plain functions:** round trips, parsers, formatters, edge cases.

@@ -11,6 +11,16 @@ Don't guess where the bugs are. List every function. For each one, write a few g
 input built from characters that tend to break code. tla-py prints the shortest input that breaks
 a rule.
 
+## Start from the tests
+
+If the project has tests, let tla-py use them first. It takes a minute or two for each file, and you write nothing:
+
+```bash
+tla-py src/shop/cart.py --tests tests/test_cart.py
+```
+
+It lists the calls that crash and the async calls that get in each other's way. Confirm each finding with a plain script, then go on with the functions the tests don't reach. See [inputs from your tests](models.md#inputs-from-your-tests) and [races found from your tests](async-and-real-code.md#races-found-from-your-tests-with-no-rule-written).
+
 ## The commands
 
 ```bash

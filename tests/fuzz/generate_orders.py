@@ -168,6 +168,8 @@ SHARED = [
     "if await store.get(K) == 1:\n    await r.set(J, '1')",
     "if len(ledger) < 3:\n    ledger.append(V)",
     "size = len(ledger)\nawait r.get(K)\nif len(ledger) == size and size < 3:\n    ledger.append(V)",
+    "ledger.append(V)\nawait r.get(K)\nledger.clear()",
+    "await r.get(K)\nif ledger:\n    await r.set('bad', '1')",
 ]
 # How to make something a key shows only part of, or shows as another that is equal; to change it; to see it changed.
 THINGS = [
@@ -179,6 +181,7 @@ THINGS = [
     ("type('Made', (), {'n': 0})", "thing.n = 1", "thing.n == 1"),
     ("asyncio.Event()", "thing.set()", "thing.is_set()"),
     ("Limits", "Limits.most = 1", "Limits.most == 1"),
+    ("ledger", "ledger.append(1)\nawait r.get('x')\nledger.clear()", "bool(ledger)"),
 ]
 CHANGE = """thing = things.setdefault('t', {make})
 await r.get(K)

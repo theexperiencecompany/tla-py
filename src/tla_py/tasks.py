@@ -823,9 +823,10 @@ class Run:
                 keys.append(stand_in.key())
                 continue
             inner = StateWalk(self._hook, self.task_name, self._frame_contents, self.outer_context, shows_all=True)
-            held = contents()
+            # A copy, as a list, dict or set declared with tla_py.state(...) is itself keyed by its name alone.
+            held = copy.copy(contents())
             keys.append(inner.key(held))
-            # Less the stand-in itself, which is always the same, or a list made just now of what is in it.
+            # Less the copy, which is another one each time.
             places = {address: place for address, place in inner.places().items() if address != id(held)}
             walk.hold_parts_of(f"stand-in {index}", places)
             walk.unseen = walk.unseen or inner.unseen

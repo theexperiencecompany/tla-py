@@ -290,6 +290,55 @@ def test_without_who_holds_what_a_look_at_it_as_it_was_is_lost(tmp_path: Path, m
     assert lost >= {"a list", "a queue", "an error's notes", "an error's number", "a lambda's attribute"}
 
 
+# ------------------------------------------------------------------- declared
+
+DECLARED = """
+class Kept:
+    def __init__(self) -> None:
+        self.items: list[int] = []
+
+
+kept = {made}
+tla.state(kept, name="kept")
+is_under_way = False
+
+
+@tla.max_calls(1)
+async def change() -> None:
+    global is_under_way
+    is_under_way = True
+    await r.get("x")
+    {change}
+    await r.get("x")
+    {undo}
+
+
+@tla.max_calls(1)
+async def look() -> None:
+    if is_under_way:
+        await r.get("y")
+        if {has_changed}:
+            await r.set("seen", "1")
+"""
+STATE = {
+    "a list": ("[]", "kept.append(1)", "kept.clear()", "kept"),
+    "a dict": ("{}", 'kept["a"] = 1', "kept.clear()", "kept"),
+    "a set": ("set()", "kept.add(1)", "kept.clear()", "kept"),
+    "an object": ("Kept()", "kept.items.append(1)", "kept.items.clear()", "kept.items"),
+    "a list in a list": ("[[]]", "kept[0].append(1)", "kept[0].clear()", "kept[0]"),
+}
+
+
+@pytest.mark.parametrize(("made", "change", "undo", "has_changed"), STATE.values(), ids=STATE.keys())
+def test_a_change_to_declared_state_is_seen(made: str, change: str, undo: str, has_changed: str, tmp_path: Path):
+    """Regression: of a list, dict or set given to tla_py.state(...), only the name was part of the state."""
+    source = DECLARED.format(made=made, change=change, undo=undo, has_changed=has_changed)
+    assert run(tmp_path, source, skip_orders=False).outcome is Outcome.INVARIANT
+    result = run(tmp_path, source)
+    assert result.outcome is Outcome.INVARIANT
+    assert not result.why_every_order
+
+
 # ------------------------------------------------------------ reached by name
 
 BY_NAME = """

@@ -61,6 +61,8 @@ class StateWalk(_Walk):
         # Keys a suspended frame's locals and stack, which is all a generator or a coroutine is.
         self.frame_contents = frame_contents
         self.addresses = False
+        # The tasks whose name and attributes are in the key already, by address.
+        self.tasks: set[int] = set()
 
     def resolve(self, key: object) -> object:
         """Key an int that is the address of an object this walk numbered by that number; others by value."""
@@ -133,7 +135,13 @@ class StateWalk(_Walk):
         return ("task", self._numbered(value, lambda: (self._outcome(value), self.given_to(value))))
 
     def given_to(self, task: asyncio.Task) -> object:
-        """Key the name and the attributes code gave a task; asyncio's own names count up over the whole process."""
+        """Key the name and the attributes code gave a task, once: they may lead back to it.
+
+        asyncio's own names count up over the whole process.
+        """
+        if id(task) in self.tasks:
+            return None
+        self.tasks.add(id(task))
         name = task.get_name()
         return (None if name.startswith("Task-") else name, self._attached(_attributes_of(task)))
 
@@ -259,12 +267,18 @@ class StateWalk(_Walk):
         if isinstance(value, random.SystemRandom):
             # It draws from os.urandom, whose place in its stream is part of the state already.
             return None
+        if isinstance(value, random.Random):
+            # Its own method, as a class made from it may have another, which would run.
+            return self.key(random.Random.getstate(value))
         kind = type(value)
         # A copying method of the code's own would run it, which could change the state while it is read.
         if not _says_how_to_copy(kind):
             with contextlib.suppress(TypeError, NotImplementedError):
                 reduced = value.__reduce_ex__(4)
-                return self.key(reduced[1:3]) if isinstance(reduced, tuple) else reduced
+                if not isinstance(reduced, tuple):
+                    return reduced
+                # What it is made from and its state; then its items, and its pairs, each given by an iterator.
+                return self.key((*reduced[1:3], *(None if part is None else tuple(part) for part in reduced[3:5])))
         raise UnsupportedValueError(f"tla-py can't tell all that a {kind.__qualname__} (from {kind.__module__}) holds")
 
     def _numbered(self, value: object, contents: Callable[[], object]) -> object:
@@ -320,14 +334,17 @@ def _is_written_in_c(cls: type) -> bool:
 
 @functools.cache
 def _says_how_to_copy(cls: type) -> bool:
-    """Whether a class defines what copying one of its objects calls; the standard library's change nothing."""
-    hooks = {"__reduce__", "__reduce_ex__", "__getstate__", "__getnewargs__", "__getnewargs_ex__", "__iter__"}
-    return any(
-        base.__flags__ & HEAP_TYPE
-        and base.__module__.partition(".")[0] not in sys.stdlib_module_names
-        and hooks & vars(base).keys()
-        for base in cls.__mro__
-    )
+    """Whether copying one of a class's objects would run a method of the code's own.
+
+    That is one of those Python calls, or one a class of the standard library has and may call from its own.
+    """
+    called = {"__reduce__", "__reduce_ex__", "__getstate__", "__getnewargs__", "__getnewargs_ex__", "__iter__"}
+    written_in_python = [base for base in cls.__mro__ if base.__flags__ & HEAP_TYPE and not _is_written_in_c(base)]
+    own = [base for base in written_in_python if base.__module__.partition(".")[0] not in sys.stdlib_module_names]
+    for base in written_in_python:
+        if base not in own:
+            called |= {name for name, item in vars(base).items() if isinstance(item, types.FunctionType)}
+    return any((called - {"__init__"}) & vars(base).keys() for base in own)
 
 
 @functools.cache

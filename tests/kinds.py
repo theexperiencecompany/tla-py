@@ -195,12 +195,28 @@ KINDS = {
         "shared.random() != random.Random(1).random()",
         "class Dice(random.Random): ...",
     ),
-    "a class that says how to copy it": Kind(
+    "a random number generator that says how to save it": Kind(
         "shared = Dice(1)",
         "shared.random()",
         "shared.random() != random.Random(1).random()",
-        "class Dice(random.Random):\n    def __reduce__(self) -> tuple:\n        raise AssertionError('its code ran')",
-        refused="Dice",
+        "class Dice(random.Random):\n    def getstate(self) -> tuple:\n        raise AssertionError('its code ran')",
+        fits_module_state=False,
+    ),
+    "a class that says how to copy it": Kind(
+        "shared = Log()",
+        "shared.append(1)",
+        "bool(shared)",
+        "class Log(collections.deque):\n    def __reduce__(self):\n        raise AssertionError('its code ran')",
+        refused="Log",
+    ),
+    "a deque's own class": Kind(
+        "shared = Log(); shared.tag = 0", "shared.append(1)", "bool(shared)", "class Log(collections.deque): ..."
+    ),
+    "a task that refers to itself": Kind(
+        "shared = asyncio.current_task(); shared.first = shared.second = shared.third = shared",
+        "shared.seen = 1",
+        'hasattr(shared, "seen")',
+        fits_module_state=False,
     ),
     "a StringIO's own class": Kind(
         "shared = Log()", 'shared.write("a")', 'shared.getvalue() == "a"', "class Log(io.StringIO): ..."

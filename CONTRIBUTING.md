@@ -11,7 +11,7 @@ uv run python -m tests.fuzz.run 0 100 fuzz-objects objects   # classes, dataclas
 uv run python -m tests.fuzz.run 0 100 fuzz-heap heap         # lists, dicts and sets shared between names and calls
 uv run python -m tests.fuzz.run 0 100 fuzz-heap-async heap-async   # the same, in async actions that await while they hold one
 uv run python -m tests.fuzz.run 0 500 fuzz-props props   # models with properties, fairness and constraints; props-async too
-uv run python -m tests.fuzz.run 0 500 fuzz-orders orders   # async models with every order of steps, and with those that can't matter skipped
+uv run python -m tests.fuzz.run 0 500 fuzz-orders orders   # async models with every order of steps, and with --skip-orders
 uv run python -m benchmarks.bench out.json [models...] --pause 3   # TLC's time per phase, checked against Python
 uv run python -m benchmarks.bench --compare before.json out.json   # before/after table
 ```

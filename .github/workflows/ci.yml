@@ -53,8 +53,8 @@ jobs:
 
   fuzz:
     # Random models checked by TLC and by running the Python: any disagreement fails. One job per kind, side by side.
-    # The skipped orders jobs search each model twice by running the Python: with every order of its steps, and
-    # without the orders tla-py takes to change nothing.
+    # The skipped orders jobs search each model by running the Python: with every order of its steps, and without the
+    # orders tla-py takes to change nothing. fuzz-orders.yml does that for thousands, when someone starts it.
     strategy:
       fail-fast: false
       matrix:
@@ -65,18 +65,8 @@ jobs:
           - {name: shared containers, first: 500000, count: 100, mode: heap, accept: agree}
           - {name: properties, first: 300000, count: 100, mode: props, accept: agree}
           - {name: async properties, first: 400000, count: 20, mode: props-async, accept: agree|refused}
-          - {name: skipped orders 1, first: 900000, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 2, first: 900500, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 3, first: 901000, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 4, first: 901500, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 5, first: 902000, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 6, first: 902500, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 7, first: 903000, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 8, first: 903500, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 9, first: 904000, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 10, first: 904500, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 11, first: 905000, count: 500, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 12, first: 905500, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 1, first: 900000, count: 45, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 2, first: 900500, count: 45, mode: orders, accept: agree|refused|bound}
     name: fuzz (${{ matrix.name }})
     runs-on: ubuntu-latest
     steps:

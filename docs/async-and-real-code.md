@@ -173,33 +173,45 @@ The Redis write landed, the reply timed out, and the claim is held with no job d
 | `tla.peek(...)` | Read a stand-in's value inside a rule |
 | `tla.clock` | Time only moves when tla-py moves it, so keys expire and timeouts fire at a chosen moment |
 | `@tla.expected(Error)` | With `--crashes`, this action may end with this exception |
-| `--every-state` | Try every order of steps, even those that can't matter |
+| `--skip-orders` | Leave out orders of steps that shouldn't matter: faster, but a pass is weaker |
 | `--max-faults N` | How many calls may fail in one run (default 1; 0 turns failures off) |
 | `--replay '<schedule>'` | Re-run one printed trace against your real code |
 | `--crashes` | Report any exception the model doesn't expect, even with no rules |
 
-### Orders that can't matter
+### Skipping orders that shouldn't matter
 
-Two requests that each make four calls to Redis can be interleaved in thousands of ways. When they touch different keys, all of those orders end the same, so one is enough. tla-py skips the others, and says so:
+Two requests that each make four calls to Redis can be interleaved in thousands of ways. When they touch different keys, all of those orders end the same, so one would be enough. With `--skip-orders`, tla-py leaves the others out:
 
 ```text
-$ tla-py two_users.py --max-faults 0
+$ tla-py two_users.py --max-faults 0 --skip-orders
 …
 Model checking completed. No error has been found.
 57 states generated, 54 distinct states found, 0 states left on queue.
 The depth of the state graph search is 19. Finished in 0.13s.
-Skipped 18 steps, as the order they come in can't change any result. --every-state takes them all.
+Skipped orders that shouldn't matter (18 steps), so this is weaker than a pass without --skip-orders.
 ```
 
-This works for calls to Redis, through fakeredis. In a model without it, every order is tried.
+Without the option, the same model has 1,919 states. It works for calls to Redis, through fakeredis. In a model without it, every order is tried.
 
-An order is only skipped when nothing could tell it from the one that was tried:
+**What it can miss.** tla-py skips an order when it sees two steps share nothing. If they share something it doesn't see change, it can skip the one order that has a bug. It looks at your variables, your objects, what your classes and functions hold, and every Redis key. It doesn't look at what a library keeps for itself, unless you declare it with `tla.state(...)`. So use `--skip-orders` to find bugs in a model that is too large otherwise, and check without it when a pass has to mean that no order breaks a rule.
 
-- **Two steps that share something are tried in both orders.** That is: the same Redis key, a variable, an object, a lock, the clock, or a key that can expire. tla-py sees which keys a Redis command touches. It can't see what Python code reads, so it assumes that code reads every variable and object there is.
-- **A step your rules can see is tried in every order.** If a rule reads a key, a write to that key is never skipped over.
-- **When tla-py isn't sure, it tries every order.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), a `functools` cache in the model, and a change to something only a name reaches, such as an attribute of a class or a list in a function's default. The run says why.
+Two steps count as sharing something in these cases:
 
-A broken rule still comes with the shortest path to it: once tla-py knows a rule breaks, it looks for the shortest way there in every order. It also tries every order when the search reaches `--max-states`, so you never miss a bug that `--every-state` finds within the same limit. To check a model without skipping anything, pass `--every-state`. The answer is the same, and it takes longer.
+- **They touch the same thing.** That is: the same Redis key, a variable, an object, a lock, the clock, or a key that can expire. tla-py sees which keys a Redis command touches. It can't see what Python code reads, so it assumes that code reads every variable and object there is.
+- **Your rules can see it.** If a rule reads a key, a write to that key is never skipped over.
+- **tla-py can't tell.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), a `functools` cache in the model, and a change to something only a name reaches, such as an attribute of a class or a list in a function's default. The run says why.
+
+When `--skip-orders` finds a broken rule, tla-py also tries every order, so you get the shortest path to it.
+
+**Past `--max-states`.** When a search of every order reaches `--max-states`, its answer is "incomplete", with or without the option. tla-py then looks once more, skipping orders, with the same limit. If that breaks a rule, it runs those steps again on your code and reports the bug like any other:
+
+```text
+Error: Invariant one_at_a_time is violated.
+…
+Found by skipping orders, after the search of every order stopped at --max-states: there may be a shorter way there.
+```
+
+If it finds nothing, the answer stays "incomplete" (exit 2), never a pass.
 
 ## Code that starts its own tasks
 

@@ -10,9 +10,11 @@ With objects, the models hold class instances, dataclasses and Enums, and use ke
 With heap, the models share lists, dicts and sets between names, containers and calls and change them in
 place; heap-async does the same in async actions that await while they hold a shared container.
 With orders, async models that talk to Redis are searched twice by the Python engine, taking every order of steps and
-skipping the orders that can't matter: the verdict and the trace must be the same. Then every two steps it takes to
-share nothing are looked up in both orders (diamonds.py). At the end it prints how many models used each kind of
-state, how many of those had orders skipped, and how many had a bug that some orders miss, which skipping could lose.
+skipping the orders that shouldn't matter: the verdict and the trace must be the same. Then every two steps it takes to
+share nothing are looked up in both orders (diamonds.py). With a limit on the states that stops the search of every
+order, the search that then skips orders must report no bug that isn't there, and never a pass. At the end it prints
+how many models used each kind of state, how many of those had orders skipped, and how many had a bug that some orders
+miss, which skipping could lose.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -44,6 +46,8 @@ from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
 # How much of a model's states the check of pairs of steps goes through.
 MAX_PAIRED_STATES = 400
+# How many states a model must have to be searched once more with a limit that stops the search.
+MIN_STATES = 30
 REFUSALS = (UnschedulableAwaitError, UnsupportedValueError, ModelBehaviorError)
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
@@ -99,7 +103,7 @@ def main() -> None:
 
 
 def _compare_orders(source: Path, settings: dict[str, object]) -> tuple[str, str]:
-    """Search a model with every order of its steps and without those that can't matter; both must say the same."""
+    """Search a model with every order of its steps and without those that shouldn't matter; both must say the same."""
     found: list[Result | Exception] = []
     # What the search that skips orders found by itself: check() asks the other one whenever that isn't a pass.
     alone: list[Outcome] = []
@@ -127,7 +131,14 @@ def _compare_orders(source: Path, settings: dict[str, object]) -> tuple[str, str
         pairs, wrong = misjudged_pairs(load_model(source), {**settings, "max_states": MAX_PAIRED_STATES})
     if wrong:
         return "MISJUDGED", f"{len(wrong)} of {pairs} pairs of steps: {wrong[0]}"
-    states = f"{every.distinct} states, {fewer.distinct} with {fewer.skipped_steps} steps skipped"
+    states = f"{every.distinct} states, {fewer.distinct} with {fewer.skipped_steps or 0} steps skipped"
+    if not is_bound and every.distinct > MIN_STATES:
+        with forgetting_imports():
+            limits = {**settings, "max_states": every.distinct // 3}
+            past = check(load_model(source), **limits, looks_past_bound=True)
+        if past.outcome is not Outcome.BOUND and (past.outcome is Outcome.PASSED or every.outcome is Outcome.PASSED):
+            return "DISAGREE", f"every order {_said(every)}, past the limit {_said(past)}"
+        states += ", a bug found past the limit" if past.may_be_shorter else ""
     bug = "no bug"
     if not is_bound and every.outcome is not Outcome.PASSED:
         with forgetting_imports():

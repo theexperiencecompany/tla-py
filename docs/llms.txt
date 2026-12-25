@@ -103,7 +103,7 @@ Prove every check can fail before trusting a pass: break the code once (drop a g
 
 `tla-py FILE...`. Each file is a Python model (`.py`) or a TLA+ spec (`Spec.tla`, with `Spec.cfg`). Main options:
 
-- **Search:** `--max-states N`, `--max-tasks N`, `--max-faults N` (default 1; 0 turns faults off), `--max-clock-steps N`, `--check-deadlock`, `--strict-throws`, `--crashes` (with `--expect EXCEPTION`), `--every-state` (take async steps in every order, even when the order can't change any result; by default such orders are skipped and the run says how many steps that saved).
+- **Search:** `--max-states N`, `--max-tasks N`, `--max-faults N` (default 1; 0 turns faults off), `--max-clock-steps N`, `--check-deadlock`, `--strict-throws`, `--crashes` (with `--expect EXCEPTION`), `--skip-orders` (for models with a fakeredis stand-in: leave out orders of async steps that shouldn't change any result; much faster, but a pass is weaker, as state tla-py doesn't see change can hide a bug).
 - **Engine:** `--engine tlc|manyan|python` (manyan checks the same TLA+ with Manyan, no Java: `pip install "tla-python[manyan]"`; python runs the model directly, without TLC). `--no-cross-check`.
 - **Output:** `--emit-tla DIR` writes the TLA+ module, its config and TLC's output. `--frame` prints the model's TLA+ outline. `--explain` prints, as JSON, which functions can be checked and why not.
 - **Other:** `--replay SCHEDULE`; TLC's own options pass through. `tla-py tlapm Module.tla` runs the TLA+ proof system.

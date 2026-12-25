@@ -20,7 +20,7 @@ flowchart LR
 4. **The first broken rule comes with the shortest path to it**, because TLC explores one step at a time: every state one step away, then every state two steps away, and so on.
 5. **tla-py double-checks the answer** by running the same search on your real Python. If the two disagree, tla-py tells you it has a bug instead of giving you a wrong answer.
 
-Code that talks to Redis, a database or a framework is checked by running it, not by translating it. See [Async and real code](async-and-real-code.md). There, tla-py doesn't try two orders of steps when nothing could tell them apart (see [Orders that can't matter](async-and-real-code.md#orders-that-cant-matter)).
+Code that talks to Redis, a database or a framework is checked by running it, not by translating it. See [Async and real code](async-and-real-code.md).
 
 ## Why not just write tests?
 

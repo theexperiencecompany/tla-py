@@ -12,7 +12,7 @@ import pytest
 
 from tla_py.checker import check
 from tla_py.model import load_model
-from tla_py.tasks import UnkeyableValueError
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
 HEADER = """import asyncio
@@ -26,6 +26,8 @@ import tla_py as tla
 r = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
 tla.environment(r)
 seen = contextvars.ContextVar("seen", default=None)
+inherited = contextvars.ContextVar("inherited", default=None)
+inherited.set("set as the module loads")
 writer = "idle"
 
 
@@ -191,6 +193,9 @@ WAYS = {
     "a context variable a timer reads": "found = []\n    seen.set(await _read())\n"
     "    asyncio.get_running_loop().call_later(5, lambda: found.append(seen.get()))\n    seen.set(None)\n"
     "    await _written()\n    await asyncio.sleep(9)\n    got = found[0]",
+    "a context that holds nothing": "got = await _read()\n"
+    "    held = contextvars.Context() if got is None else contextvars.copy_context()\n    del got\n"
+    "    await _written()\n    got = held.run(inherited.get)",
     "the result of a sleep": "got = await asyncio.sleep(5, await _read())\n    await _written()",
 }
 
@@ -200,7 +205,7 @@ ADD_NOTHING = (
     *("one step of an async generator", "one step of an async generator, or else", "or else what was read"),
     *("an awaitable object", "an awaitable object in wait_for", "an awaitable generator", "an iterator of its own"),
     *("a nested function whose maker has returned", "a queue only the task holds"),
-    *("an argument of a call in the making", "a context variable"),
+    *("an argument of a call in the making", "a context variable", "a context that holds nothing"),
 )
 # There are as many states in one way as in the other.
 AS_MANY_STATES = dict.fromkeys(ADD_NOTHING, "a coroutine") | {
@@ -209,9 +214,9 @@ AS_MANY_STATES = dict.fromkeys(ADD_NOTHING, "a coroutine") | {
 }
 
 
-def run(tmp_path: Path, way: str, seen: str) -> Result:
+def run(tmp_path: Path, way: str, seen: str, header: str = HEADER) -> Result:
     path = tmp_path / "model.py"
-    path.write_text(f'{HEADER}    {way}\n    if got is {seen}:\n        await r.set("bad", "1")\n')
+    path.write_text(f'{header}    {way}\n    if got is {seen}:\n        await r.set("bad", "1")\n')
     # A timeout that may fire gives other ways to the same rule, so time only passes where the way needs it.
     settings = {"max_states": 2_000, "max_tasks": 2, "max_faults": 0, "max_clock_steps": int("call_later" in way)}
     return check(load_model(path), is_strict_throws=False, should_check_deadlock=False, **settings)
@@ -241,3 +246,20 @@ def test_what_tla_py_cannot_compare_stops_the_check(way: str, why: str, tmp_path
     """What a task awaits decides how it goes on, so passing over it could merge two different states."""
     with pytest.raises(UnkeyableValueError, match=why):
         run(tmp_path, way, "None")
+
+
+def test_a_set_of_futures_keeps_its_order_however_many_futures_came_before(tmp_path: Path):
+    """A state doesn't say how many futures there have been, so what a set of them gives next must not go by that."""
+    way = (
+        "got = None\n    for _ in range(8):\n"
+        "        first, second, _ = (asyncio.get_running_loop().create_future() for _ in range(3))\n"
+        "        if [*{first, second}] != [first, second]:\n            got = 'the other way round'"
+    )
+    assert run(tmp_path, way, "not None").outcome is Outcome.PASSED
+
+
+def test_what_a_request_changes_in_a_context_the_module_filled_is_not_passed_over(tmp_path: Path):
+    way = "names.get().append(1)\n    await _written()\n    got = None"
+    source = HEADER.replace("inherited =", "names = contextvars.ContextVar('names')\nnames.set([])\ninherited =")
+    with pytest.raises(ReplayDivergedError, match="keeps state tla-py doesn't restore"):
+        run(tmp_path, way, "None", header=source)

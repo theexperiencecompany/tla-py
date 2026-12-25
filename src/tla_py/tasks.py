@@ -13,7 +13,6 @@ before an await), so two schedules that reach the same configuration are searche
 
 import asyncio
 import contextlib
-import contextvars
 import copy
 import ctypes
 import enum
@@ -232,7 +231,6 @@ class Run:
         self.tasks: list[_Task | None] = [None] * max_tasks
         self.children: list[_Task] = []
         self.environment: Environment | None = environment_of(model.module)
-        self.outer_context = contextvars.copy_context()
         self.faults_left = max_faults
         self.clock_steps_left = max_clock_steps
         self.crashes = crashes
@@ -733,7 +731,7 @@ class Run:
     def core_key(self) -> object:
         """Everything that decides what this configuration does next, except how many calls each action has left."""
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
-        walk = StateWalk(self._hook, self.task_name, self._frame_contents, self.outer_context)
+        walk = StateWalk(self._hook, self.task_name, self._frame_contents)
         module = tuple(walk.key(value) for value in self._module_values())
         tasks = tuple(
             None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))

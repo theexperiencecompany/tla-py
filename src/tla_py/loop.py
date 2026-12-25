@@ -39,7 +39,6 @@ class CheckedLoop(asyncio.BaseEventLoop):
         # Every async generator the code started, held so the collector never finalizes one at a random moment.
         self.async_generators: list[types.AsyncGeneratorType] = []
         self.created = 0
-        self.futures_created = 0
         # The order timers were set in, by the timer's address: two due at once fire in either order, told apart by it.
         self.timer_numbers: dict[int, int] = {}
 
@@ -54,11 +53,8 @@ class CheckedLoop(asyncio.BaseEventLoop):
         return task
 
     def create_future(self) -> asyncio.Future:
-        """A future whose hash is the order it was created in, as a task's is."""
-        future = CheckedFuture(loop=self)
-        future.order = self.futures_created
-        self.futures_created += 1
-        return future
+        """A future that a set keeps in the same order on every replay."""
+        return CheckedFuture(loop=self)
 
     def _create_task(self, loop: asyncio.AbstractEventLoop, coro: object, **options: object) -> asyncio.Task:
         task = self.task(coro, **options)
@@ -86,7 +82,7 @@ class CheckedLoop(asyncio.BaseEventLoop):
                 close_async_generator(self.async_generators.pop())
         self._ready.clear()  # type: ignore[attr-defined]
         self._scheduled.clear()  # type: ignore[attr-defined]
-        self.created = self.futures_created = 0
+        self.created = 0
         self.timer_numbers.clear()
         self.callback_errors.clear()
 
@@ -228,12 +224,14 @@ class CheckedTask(asyncio.Task):  # type: ignore[misc]
 
 
 class CheckedFuture(asyncio.Future):  # type: ignore[misc]
-    """An asyncio future hashed by its creation order, for the sets code hands to asyncio.wait."""
+    """An asyncio future for the sets code hands to asyncio.wait, which would keep them in the order of their addresses.
 
-    order: int = 0
+    All have one hash, so a set keeps them in the order they were put in. By creation order, as for tasks, it would
+    also go by how many futures there were before, which a state doesn't say.
+    """
 
     def __hash__(self) -> int:
-        return self.order
+        return 0
 
 
 def close_async_generator(generator: types.AsyncGeneratorType) -> None:

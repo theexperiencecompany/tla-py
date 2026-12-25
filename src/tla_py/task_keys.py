@@ -48,11 +48,8 @@ class StateWalk(_Walk):
         hook: Hook | None,
         task_name: Callable[[asyncio.Task], str],
         frame_contents: Callable[[object, "StateWalk"], object] | None = None,
-        outer_context: contextvars.Context | None = None,
     ) -> None:
         super().__init__(hook)
-        # The context the check runs in: what it holds is the same in every state.
-        self.outer_context = outer_context or contextvars.Context()
         self.task_name = task_name
         # Keys a suspended frame's locals and stack, which is all a generator or a coroutine is.
         self.frame_contents = frame_contents
@@ -129,8 +126,7 @@ class StateWalk(_Walk):
 
     def _context(self, value: contextvars.Context) -> object:
         # Numbered, as two tasks may run in one context, where each sees what the other sets.
-        changed = [variable for variable, held in value.items() if self.outer_context.get(variable, value) is not held]
-        named = [(variable.name, value[variable]) for variable in sorted(changed, key=_place_of_variable)]
+        named = [(variable.name, value[variable]) for variable in sorted(value, key=_place_of_variable)]
         return ("context", self._numbered(value, lambda: self._attached(named)))
 
     def _token(self, value: contextvars.Token) -> object:
@@ -142,12 +138,12 @@ class StateWalk(_Walk):
             # A set of tasks (a TaskGroup's) iterates in hash order, but each task keys by its stable name.
             return (type(value).__name__, frozenset(self.key(item) for item in value))
         if value and all(isinstance(item, asyncio.Future) for item in value):
-            if len(value) > 1 and not all(hasattr(item, "order") for item in value):
+            if len(value) > 1 and any(type(item).__hash__ is asyncio.Future.__hash__ for item in value):
                 raise UnsupportedValueError(
                     "tla-py can't compare a set of futures from asyncio.gather or asyncio.Future(), as Python keeps it "
                     "in the order of their addresses (make each a task, or use loop.create_future())"
                 )
-            # The loop hashes its own futures by the order they were created in, so every replay has them in one order.
+            # Those the loop creates keep the order they were put in, which code that goes through the set sees.
             return (type(value).__name__, tuple(self.key(item) for item in value))
         return super().key(value)
 

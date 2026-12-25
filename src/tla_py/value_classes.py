@@ -26,10 +26,24 @@ CLASS_BODY = frozenset(
         "__static_attributes__",
         "__parameters__",
         "__slotnames__",
+        # Python 3.14's, for annotations worked out when they are asked for.
+        "__annotate_func__",
+        "__annotations_cache__",
+        "__classdictcell__",
     }
 )
 NAMEDTUPLE_MADE = frozenset(
-    {"__slots__", "__match_args__", "__getnewargs__", "__new__", "__repr__", "_make", "_replace", "_asdict"}
+    {
+        "__slots__",
+        "__match_args__",
+        "__getnewargs__",
+        "__new__",
+        "__repr__",
+        "_make",
+        "_replace",
+        "_asdict",
+        "__replace__",
+    }
     | {"_fields", "_field_defaults"}
 )
 DICT_HOOK = "__missing__"

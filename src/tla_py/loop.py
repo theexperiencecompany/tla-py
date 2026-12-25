@@ -121,7 +121,7 @@ class CheckedLoop(asyncio.BaseEventLoop):
         self._scheduled.remove(timer)  # type: ignore[attr-defined]
         heapq.heapify(self._scheduled)  # type: ignore[attr-defined]
         timer._scheduled = False  # type: ignore[attr-defined]
-        if timer.when() > clock.now():
+        if timer.when() > clock.moment:
             clock.advance_to(timer.when())
         with self.running():
             with streams.of(self.stream_name(None)):

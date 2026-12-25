@@ -13,11 +13,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from tla_py.fingerprint import UnsupportedValueError
+from tla_py.footprints import Footprint, Shared, StepNote, of_access
 from tla_py.guard import tentative
 from tla_py.liveness import Tracker
 from tla_py.model import Model, State
+from tla_py.named_state import NamedState
+from tla_py.realcode import Access, noting_access
 from tla_py.schedule import SCHEDULE_SEPARATOR, Transition, format_schedule
-from tla_py.tasks import Applied, Failed, ReplayDivergedError, Run, UnkeyableValueError, differing_parts
+from tla_py.tasks import Applied, Failed, Owner, ReplayDivergedError, Run, UnkeyableValueError, differing_parts
 from tla_py.verdict import ModelBehaviorError, Outcome, evaluate_properties
 
 # How many steps walks may take before the search asks for them, beside one for each it did ask for: a search
@@ -25,8 +28,24 @@ from tla_py.verdict import ModelBehaviorError, Outcome, evaluate_properties
 STEPS_AHEAD = 16
 
 
-class NamesMatterError(Exception):
-    """A step drew a random number or created a task, so how many tasks ran before it now decides what follows."""
+class WalkAgainError(Exception):
+    """A step showed that the walks so far went by something that isn't so."""
+
+
+class NamesMatterError(WalkAgainError):
+    """A step created a task, which is named, like the numbers it draws, by how many tasks ran before."""
+
+
+class DrawsMatterError(NamesMatterError):
+    """A step drew a random number, so two states whose tasks go by other names can go on differently."""
+
+
+class KeyOrderMattersError(WalkAgainError):
+    """A rule looked at every key of a stand-in, so the order they were made in is part of the state."""
+
+
+class OrdersMatterError(WalkAgainError):
+    """A step may have touched anything, or did what tla-py doesn't tell apart, so no order can be skipped."""
 
 
 @dataclass(eq=False)
@@ -41,6 +60,8 @@ class Edge:
     after: "Place | None" = None
     # The always property the step breaks, and why.
     broken: tuple[str, str] | None = None
+    # What the step read and wrote of what tasks share, when the walker was asked to note it.
+    footprint: Footprint = field(default_factory=Footprint)
 
 
 @dataclass(eq=False)
@@ -54,6 +75,8 @@ class Branch:
     transition: Transition
     label: str
     action_name: str
+    # The task it steps; None for a new request, a plain call and passing time.
+    owner: Owner | None
     edges: list[Edge] = field(default_factory=list)
     untried: list[tuple[int, ...]] = field(default_factory=lambda: [()])
 
@@ -70,6 +93,8 @@ class Place:
     # The predicates that hold in it.
     holding: frozenset[str]
     branches: list[Branch]
+    # Whether more than each task's own state decides what may run next.
+    goes_by_the_loop: bool
     # A step taken ahead from it stopped tla-py: the search must ask for that step itself.
     is_blocked: bool = False
 
@@ -118,18 +143,29 @@ class Walker:
         *,
         is_strict_throws: bool,
         names_matter: bool,
+        draws_matter: bool = False,
+        key_order_matters: bool = True,
+        named_state: NamedState | None = None,
     ) -> None:
         self.model = model
         self.tracker = tracker
         self.new_run = new_run
         self.is_strict_throws = is_strict_throws
         self.names_matter = names_matter
+        self.draws_matter = draws_matter
+        self.key_order_matters = key_order_matters
+        # State no key shows, watched while the steps are noted.
+        self.named_state = named_state
         # Every place by its key, then by what the key leaves out that a later step may depend on.
         self.places: dict[object, dict[object, Place]] = {}
         self.taken = 0
         self.asked = 0
         # The kinds of step a second run has taken too.
         self.confirmed: set[object] = set()
+        # Which branch to take ahead of the search from a place.
+        self.prefer: Callable[[Place], Branch | None] = Place.next_branch
+        # What the rules have read of the stand-ins' keys; None when neither they nor the steps are noted.
+        self.rules_read: Footprint | None = None
 
     def first(self, initial: int) -> Place:
         """The place the model starts in."""
@@ -141,32 +177,37 @@ class Walker:
 
     def steps_from(self, node: Node) -> Iterator[tuple[Branch, Edge]]:
         """Every step from a node, in the order its transitions and their outcomes are tried."""
-        node.place.is_blocked = False
         for branch in node.place.branches:
-            read = 0
-            while read < len(branch.edges) or branch.untried:
-                if read == len(branch.edges):
-                    self._walk(node)
-                self.asked += 1
-                yield branch, branch.edges[read]
-                read += 1
+            yield from self.steps_of(node, branch)
         # Everything about them is read: a walk that comes by finds nothing left to take.
         node.place.branches = []
 
+    def steps_of(self, node: Node, branch: Branch) -> Iterator[tuple[Branch, Edge]]:
+        """The steps one branch of a node takes, one for each combination of outcomes."""
+        node.place.is_blocked = False
+        read = 0
+        while read < len(branch.edges) or branch.untried:
+            if read == len(branch.edges):
+                self._walk(node, branch)
+            self.asked += 1
+            yield branch, branch.edges[read]
+            read += 1
+
     # ----------------------------------------------------------------- walking
 
-    def _walk(self, node: Node) -> None:
-        """Take the node's next untried step, then go on from where it led as long as something is untried there."""
+    def _walk(self, node: Node, first: Branch) -> None:
+        """Take a branch's next untried step, then go on from where it led as long as something is untried there."""
         run = self._stand_at(node)
         place = node.place
+        branch: Branch | None = first
         trail: list[_Taken] = []
         try:
-            while (branch := place.next_branch()) is not None:
+            while branch is not None:
                 try:
                     with tentative() if trail else contextlib.nullcontext():
                         edge, kind = self._take(run, place, branch)
                 except BaseException as error:
-                    if not trail or isinstance(error, NamesMatterError | KeyboardInterrupt):
+                    if not trail or isinstance(error, WalkAgainError | KeyboardInterrupt):
                         raise
                     place.is_blocked = True
                     break
@@ -177,6 +218,7 @@ class Walker:
                 self.confirmed.add(kind)
                 if place.is_blocked or place.failure or not place.is_inside or not self._may_go_on():
                     break
+                branch = self.prefer(place)
         finally:
             run.close()
         if any(taken.is_new for taken in trail):
@@ -190,8 +232,12 @@ class Walker:
         choices = branch.untried[-1]
         attempt = dataclasses.replace(branch.transition, choices=choices)
         stood = run.position(attempt)
-        outcome = run.apply(attempt, is_strict_throws=self.is_strict_throws)
-        if not self.names_matter and run.has_drawn_or_forked():
+        note = None if self.rules_read is None else StepNote(run, attempt)
+        with contextlib.nullcontext() if note is None else note.watching() as access:
+            outcome = run.apply(attempt, is_strict_throws=self.is_strict_throws)
+        if not self.draws_matter and run.has_drawn():
+            raise DrawsMatterError
+        if not self.names_matter and run.children:
             raise NamesMatterError
         taken = tuple(choices[index] if index < len(choices) else 0 for index in range(len(run.options)))
         edge = Edge(dataclasses.replace(branch.transition, choices=taken), branch.label + run.step_note(), outcome)
@@ -200,12 +246,25 @@ class Walker:
             edge.after = self._place_of(run)
             if self.tracker.checks_steps and edge.after.key != place.key:
                 edge.broken = self.tracker.step_rule_failure(place.state, run.key, edge.after.key)
+        if note is not None and access is not None:
+            edge.footprint = self._footprint(run, note, access, place, edge.after or place)
         branch.untried.pop()
         for position in range(len(choices), len(run.options)):
             branch.untried.extend((*taken[:position], other) for other in range(1, run.options[position]))
         branch.edges.append(edge)
         self.taken += 1
         return edge, kind
+
+    def _footprint(self, run: Run, note: StepNote, access: Access, before: Place, after: Place) -> Footprint:
+        if access.whole:
+            raise OrdersMatterError(f"{access.whole} may touch any key")
+        if note.looks_at_tasks:
+            raise OrdersMatterError("asyncio.all_tasks() shows every request that starts or ends")
+        if access.keys and note.runs_unseen_code:
+            raise OrdersMatterError("the code reads a redis server's keys itself")
+        if unseen := run.unseen or (self.named_state.changed() if self.named_state is not None else ""):
+            raise OrdersMatterError(f"tla-py doesn't see all that changes in {unseen}")
+        return note.footprint(access, before.key, after.key)  # type: ignore[arg-type]
 
     def _place_of(self, run: Run) -> Place:
         """The place a run stands in, judged by the rules the first time a run gets there."""
@@ -220,12 +279,20 @@ class Walker:
         return place
 
     def _judged(self, run: Run, key: object) -> Place:
-        is_inside = self.tracker.in_model()
-        failure = evaluate_properties(
-            self.model, run.state_key(), run.state_key, lambda: None, is_strict_throws=self.is_strict_throws
-        )
-        branches = [Branch(*offered) for offered in run.enabled()] if is_inside and not failure else []
-        return Place(key, run.globals(), is_inside, failure, self.tracker.holding(), branches)
+        with noting_access() as access:
+            is_inside = self.tracker.in_model()
+            failure = evaluate_properties(
+                self.model, run.state_key(), run.state_key, lambda: None, is_strict_throws=self.is_strict_throws
+            )
+        if access.whole and not self.key_order_matters:
+            raise KeyOrderMattersError
+        if self.rules_read is not None:
+            reads = of_access(access).reads | ({Shared.ANY_KEY} if access.whole else set())
+            self.rules_read = Footprint(self.rules_read.reads | reads)
+        offered = run.enabled() if is_inside and not failure else []
+        branches = [Branch(*item, _owner(run, item[0])) for item in offered]
+        is_ordered = run.goes_by_the_loop()
+        return Place(key, run.globals(), is_inside, failure, self.tracker.holding(), branches, is_ordered)
 
     def _is_at(self, run: Run, place: Place) -> bool:
         """Whether a call that was refused left the run where it stood."""
@@ -283,14 +350,18 @@ class Walker:
             try:
                 if run.key() == keys[length]:
                     continue
-                recorded = keys[length][0] if run.calls else keys[length]  # type: ignore[index]
-                parts = differing_parts(run, recorded)
+                parts = differing_parts(run, keys[length])  # type: ignore[arg-type]
                 taken = format_schedule(initial, schedule[length - 1 : length]).split(SCHEDULE_SEPARATOR)[-1]
                 step = "in its initial state" if length == 0 else f", first after step {length} ({taken})"
                 return f" {step}: {parts}".replace(" ,", ",")
             finally:
                 run.close()
         return ""
+
+
+def _owner(run: Run, transition: Transition) -> Owner | None:
+    task = run.stepping(transition)
+    return None if task is None else task.owner
 
 
 def _keys_to(node: Node) -> list[object]:

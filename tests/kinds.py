@@ -251,6 +251,7 @@ KINDS = {
     ),
     "an attribute of a partial": Kind("shared = functools.partial(dict)", "shared.seen = 1", 'hasattr(shared, "seen")'),
     "an attribute of an event": Kind("shared = asyncio.Event()", "shared.seen = 1", 'hasattr(shared, "seen")'),
+    "an attribute of a lock": Kind("shared = asyncio.Lock()", "shared.seen = 1", 'hasattr(shared, "seen")'),
     "a barrier": Kind("shared = asyncio.Barrier(2)", "await shared.abort()", "shared.broken", fits_module_state=False),
     "how often a thread's lock is held": Kind(
         "shared = threading.RLock(); shared.acquire()",

@@ -181,7 +181,7 @@ def top_level_key(value: object) -> object:
 class _Walk:
     def __init__(self, hook: Hook | None) -> None:
         self.hook = hook
-        self.numbers: dict[int, int] = {}
+        self.numbers: dict[int, object] = {}
         # Keep each numbered object alive so its id can't be reused within one walk.
         self.held: list[object] = []
 
@@ -189,8 +189,8 @@ class _Walk:
         attributes = _added_attributes(value)
         if not attributes:
             return self._key(value)
-        if id(value) in self.numbers:
-            return ("ref", self.numbers[id(value)])
+        if (found := self._reference(value)) is not None:
+            return found
         keyed = self._key(value)
         if id(value) not in self.numbers:
             self._number(value)
@@ -219,8 +219,8 @@ class _Walk:
                 return ("ref", self.numbers[id(value)])
             return (type(value).__name__, self._number(value), times_held(value))
         if isinstance(value, io.BytesIO | io.StringIO | bytearray | functools.partial):
-            if id(value) in self.numbers:
-                return ("ref", self.numbers[id(value)])
+            if (found := self._reference(value)) is not None:
+                return found
             number = self._number(value)
             return (type(value).__name__, number, self._held_by(value))
         if isinstance(value, types.MethodType):
@@ -234,16 +234,14 @@ class _Walk:
             return ("enum", type(value).__qualname__, value.name)
         if isinstance(value, list | dict | set):
             # A list, dict or set two names hold is one object, as in the TLA+ heap: keyed like objects.
-            number = self.numbers.get(id(value))
-            if number is not None:
-                return ("ref", number)
+            if (found := self._reference(value)) is not None:
+                return found
             return (type(value).__name__, self._number(value), self._contents(value))
         if isinstance(value, tuple | deque | frozenset):
             return (type(value).__name__, self._contents(value))
         if is_instance(value):
-            number = self.numbers.get(id(value))
-            if number is not None:
-                return ("ref", number)
+            if (found := self._reference(value)) is not None:
+                return found
             number = self._number(value)
             fields = instance_fields(value)
             return (
@@ -262,8 +260,16 @@ class _Walk:
             return (self.key(value.func), self.key(value.args), self.key(value.keywords), attributes)
         return (stream_state(value), attributes)  # type: ignore[arg-type]
 
-    def _number(self, value: object) -> int:
-        number = len(self.numbers) + 1
+    def _reference(self, value: object) -> object | None:
+        """How to key an object the walk has numbered; None for one it hasn't met."""
+        number = self.numbers.get(id(value))
+        return None if number is None else ("ref", number)
+
+    def _next_number(self) -> object:
+        return len(self.numbers) + 1
+
+    def _number(self, value: object) -> object:
+        number = self._next_number()
         self.numbers[id(value)] = number
         self.held.append(value)
         return number

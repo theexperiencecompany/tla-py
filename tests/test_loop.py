@@ -242,6 +242,29 @@ def test_a_rule_that_cancels_a_task_is_told_that_it_changes_state(tmp_path: Path
         check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
 
 
+@pytest.mark.parametrize("skip_orders", [False, True])
+def test_a_semaphore_nobody_waits_for_is_the_same_whether_anybody_did(skip_orders: bool, tmp_path: Path):
+    """Regression: once a request had waited for it, asyncio's note of its loop made a replay come out different."""
+    path = tmp_path / "slots.py"
+    path.write_text(
+        "import asyncio\n\nimport fakeredis\n\nimport tla_py as tla\n\n"
+        "r = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)\ntla.environment(r)\n"
+        "slots = asyncio.Semaphore(1)\n\n\nasync def _count() -> None:\n    async with slots:\n"
+        "        got = int(await r.get('t') or 0)\n        await r.set('t', got + 1)\n\n\n"
+        "@tla.max_calls(2)\nasync def first() -> None:\n    await _count()\n\n\n"
+        "@tla.max_calls(1)\nasync def second() -> None:\n    await _count()\n\n\n"
+        "def counts() -> bool:\n    return tla.peek(r.get('t')) != '4'\n"
+    )
+    settings = {
+        "is_strict_throws": False,
+        "should_check_deadlock": False,
+        "max_states": 2_000,
+        "skip_orders": skip_orders,
+    }
+    for max_faults in (0, 1):
+        assert check(load_model(path), **settings, max_faults=max_faults).outcome is Outcome.PASSED
+
+
 def test_all_tasks_are_those_of_this_replay(tmp_path: Path):
     """Regression: asyncio kept the tasks of earlier replays, so their number grew and a replay came out different."""
     path = tmp_path / "counted.py"

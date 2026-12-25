@@ -30,7 +30,7 @@ After a successful cross-check, tla-py also names actions that never changed sta
 | --- | --- |
 | `--strict-throws` | Fail on errors the model raises itself too, not only interpreter errors |
 | `--check-deadlock` | Fail on a state where no action changes state |
-| `--max-states N` | Stop after N distinct states (default 1,000,000; exit 2: the search is incomplete) |
+| `--max-states N` | Stop after N distinct states (default 1,000,000; exit 2: the search is incomplete). For async code with a Redis stand-in, tla-py then looks further for bugs by [skipping orders](async-and-real-code.md#skipping-orders-that-shouldnt-matter) |
 | `--class NAME` | Check only this class of the file (see [Checking a class](models.md#checking-a-class)) |
 | `--tests PATH` | Run these pytest tests first, and check the code with what they call it with (see [Inputs from your tests](models.md#inputs-from-your-tests)); for async code, also look for [races no rule was written for](async-and-real-code.md#races-found-from-your-tests-with-no-rule-written); repeat it for more |
 | `--tests-once` | With `--tests`, run them only once: don't look for races, which runs them again many times (see [when to use it](async-and-real-code.md#good-to-know)) |
@@ -38,6 +38,7 @@ After a successful cross-check, tla-py also names actions that never changed sta
 | `--max-faults N` | Injected I/O failures per behaviour (default 1; 0 turns faults off) |
 | `--max-clock-steps N` | Times logical time may jump forward, to a key's expiry or a timeout (default 1) |
 | `--replay SCHEDULE` | Run one printed schedule against the real code, then stop |
+| `--skip-orders` | Leave out orders of async steps that shouldn't change any result: a much smaller search, whose pass is weaker (see [Skipping orders](async-and-real-code.md#skipping-orders-that-shouldnt-matter)) |
 | `--every-order` | Let a framework's own tasks run in any order too, not only in asyncio's first-in, first-out order (a much larger search) |
 | `--crashes` | Report any exception an action ends with that the model doesn't expect, even with no rules (runs the Python directly) |
 | `--expect EXCEPTION` | With `--crashes`, an exception actions may end with: a builtin, a name in the model, or `module.Class`; repeat it for more |

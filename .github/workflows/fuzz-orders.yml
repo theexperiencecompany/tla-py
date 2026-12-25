@@ -1,0 +1,30 @@
+name: Fuzz skipped orders
+# Started by hand, for a change to what tla-py takes two steps to share: 6,000 random models, each searched with every
+# order of its steps and without the orders that shouldn't matter. Give it seeds no run has had, as a change made to
+# fix one model must be tried on others.
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        description: The first of 6,000 seeds
+        default: "1000000"
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    name: part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    env:
+      FIRST: ${{ inputs.first }}
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run python -m tests.fuzz.run $((FIRST + 500 * PART)) 500 fuzz-out orders
+      - run: |
+          test "$(wc -l < fuzz-out/results.tsv)" = 500
+          ! grep -vP '\t(agree|refused|bound)\t' fuzz-out/results.tsv

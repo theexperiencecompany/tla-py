@@ -48,8 +48,7 @@ class CheckedLoop(asyncio.BaseEventLoop):
 
     def task(self, coro: object, **options: object) -> asyncio.Task:
         """A task whose hash is the order it was created in, so a set of tasks iterates the same on every replay."""
-        task = CheckedTask(coro, loop=self, **options)  # type: ignore[arg-type]
-        task.order = self.created
+        task = CheckedTask(coro, order=self.created, loop=self, **options)
         self.created += 1
         return task
 
@@ -218,7 +217,10 @@ class CheckedTask(asyncio.Task):  # type: ignore[misc]
     replay. Equality stays identity, as for any task.
     """
 
-    order: int = 0
+    def __init__(self, coro: object, *, order: int, **options: object) -> None:
+        # First, as asyncio's own set of tasks hashes a new task.
+        self.order = order
+        super().__init__(coro, **options)  # type: ignore[arg-type]
 
     def __hash__(self) -> int:
         return self.order

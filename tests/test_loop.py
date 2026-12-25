@@ -1,5 +1,6 @@
 """Framework async code: every task it creates is scheduled, every wakeup is a choice, and replays stay exact."""
 
+import contextlib
 import shlex
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from tla_py.determinism import CLOCK_EPOCH, ThreadStartError
 from tla_py.display import show
 from tla_py.model import load_model
 from tla_py.replay import replay
-from tla_py.tasks import ReplayDivergedError, UnschedulableAwaitError
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
 LOOP = Path(__file__).parent / "models" / "loop"
@@ -253,6 +254,21 @@ def test_all_tasks_are_those_of_this_replay(tmp_path: Path):
     )
     result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=500)
     assert result.outcome is Outcome.PASSED
+
+
+@pytest.mark.parametrize("made", ["itertools.count()", "itertools.cycle([1, 2])", "enumerate([1, 2, 3])"])
+def test_an_iterator_held_while_waiting_is_compared_or_named(made: str, tmp_path: Path):
+    """Regression: from Python 3.14 on, itertools objects can't be copied, which stopped the check with a TypeError."""
+    path = tmp_path / "numbers.py"
+    path.write_text(
+        "import asyncio\nimport itertools\n\nseen = 0\n\n\nasync def act() -> None:\n    global seen\n"
+        f"    found = {made}\n    next(found)\n    await asyncio.sleep(0)\n    next(found)\n    seen = 1\n\n\n"
+        "def holds() -> bool:\n    return seen < 2\n"
+    )
+    is_told = "cycle" not in made or sys.version_info < (3, 14)
+    with contextlib.nullcontext() if is_told else pytest.raises(UnkeyableValueError, match=r"an itertools\.cycle"):
+        result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=500)
+        assert result.outcome is Outcome.PASSED
 
 
 def test_an_event_waiter_never_runs_before_it_is_set():

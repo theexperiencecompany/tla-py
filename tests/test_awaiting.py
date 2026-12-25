@@ -12,6 +12,7 @@ import pytest
 
 from tla_py.checker import check
 from tla_py.model import load_model
+from tla_py.replay import replay
 from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
@@ -227,6 +228,9 @@ def run(tmp_path: Path, way: str, seen: str, header: str = HEADER) -> Result:
 def test_what_the_awaited_code_read_is_part_of_the_state(way: str, seen: str, tmp_path: Path):
     result = run(tmp_path, WAYS[way], seen)
     assert result.outcome is Outcome.INVARIANT
+    # A search that took two states for one can give the way to the first and what follows from the second.
+    replayed = replay(load_model(tmp_path / "model.py"), result.replay, max_tasks=2, max_faults=0)
+    assert replayed.outcome is Outcome.INVARIANT
     if other := AS_MANY_STATES.get(way):
         assert result.distinct == run(tmp_path, WAYS[other], seen).distinct
 

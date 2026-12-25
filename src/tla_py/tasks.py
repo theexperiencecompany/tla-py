@@ -836,7 +836,7 @@ class Run:
         key += tuple(self._keyed(item, f"what {task.label()} awaits", walk) for item in others)
         if wired := wired_to(task.task):
             key += (("then", self._keyed(wired, f"what runs once {task.label()} is done", walk)),)
-        key += (walk.key(task.task.get_context()),)
+        key += (walk.key(task.task.get_context()), walk.given_to(task.task))
         pending = self._pending(task)
         if pending is not None:
             request = (

@@ -211,6 +211,11 @@ class Grafter:
     ) -> str:
         """Rename each global a function reads to a grafted name: a function or class to its graft, any other
         value to an alias in the model's namespace. A builtin stays as it is. The reason it can't, or ""."""
+        # Nothing reads these while it runs, so a class only they name is none of the model's objects.
+        node.returns = None
+        for parameter in ast.walk(node.args):
+            if isinstance(parameter, ast.arg):
+                parameter.annotation = None
         local = _local_names(node)
         for sub in ast.walk(node):
             if not (isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)) or sub.id in local:

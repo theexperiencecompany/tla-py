@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import sys
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -91,6 +92,8 @@ def chars_module(alphabet: Alphabet = ASCII_ALPHABET) -> str:
         f'Alphabet == "{"".join(ALPHABET).translate(STRING_ESCAPES)}"\n'
         "(* The characters past ASCII the program holds, each to its code point. *)\n"
         f"Wide == {'(' + wide + ')' if wide else '[c \\in {} |-> 0]'}\n"
+        "(* The Python 3 this is checked with: some of CPython's messages differ between releases. *)\n"
+        f"PythonMinor == {sys.version_info.minor}\n"
         "=============================================================================\n"
     )
 

@@ -68,7 +68,7 @@ def poke(how: Literal[0, 1]) -> None:
             where._replace(z=1)
         else:
             where.z
-    except ValueError:
+    except (ValueError, TypeError):
         seen = "value"
     except AttributeError:
         seen = "attribute"

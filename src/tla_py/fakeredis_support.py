@@ -16,6 +16,7 @@ import redis.asyncio
 import redis.exceptions
 from fakeredis import FakeServer
 
+from tla_py.determinism import clock
 from tla_py.fingerprint import fingerprint
 from tla_py.realcode import Access, Environment, Fault, Point, _wrap, current_access
 
@@ -83,8 +84,11 @@ class _NotingItems(dict[bytes, object]):
 
     def expires(self, key: object) -> bool:
         item = dict.get(self, key)
+        if item is None or (item.expireat is not None and item.expireat < clock.moment):
+            # It is gone for good: fakeredis only drops it once someone looks it up.
+            return False
         # A key expires, or a field of the hash it holds does.
-        return item is not None and (item.expireat is not None or bool(getattr(item.value, "_expirations", None)))
+        return item.expireat is not None or bool(getattr(item.value, "_expirations", None))
 
     def _note(self, key: bytes) -> None:
         if (access := current_access()) is not None:
@@ -190,8 +194,6 @@ class RedisServerState:
             client.connection_pool.reset()
 
     def _live(self) -> list[tuple[int, list[tuple[bytes, object]]]]:
-        from tla_py.realcode import clock
-
         now = clock.moment
         return [
             (
@@ -221,8 +223,6 @@ class RedisServerState:
         return sorted(items, key=lambda item: item[0]) if self.ignores_key_order else items
 
     def show(self) -> object:
-        from tla_py.realcode import clock
-
         shown: dict[str, object] = {}
         for index, items in self._live():
             for key, item in items:

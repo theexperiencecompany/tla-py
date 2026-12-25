@@ -14,6 +14,7 @@ from tla_py import footprints
 from tla_py.checker import check
 from tla_py.model import load_model
 from tla_py.named_state import NamedState
+from tla_py.outside import forgetting_imports
 from tla_py.verdict import Outcome, Result
 
 HEADER = """import asyncio
@@ -337,6 +338,56 @@ def test_a_change_to_declared_state_is_seen(made: str, change: str, undo: str, h
     result = run(tmp_path, source)
     assert result.outcome is Outcome.INVARIANT
     assert not result.why_every_order
+
+
+IN_ANOTHER_MODULE = """
+import kept_app as app
+
+{declared}
+is_under_way = False
+
+
+@tla.max_calls(1)
+async def change() -> None:
+    global is_under_way
+    is_under_way = True
+    await r.get("x")
+    {change}
+    await r.get("x")
+    {undo}
+
+
+@tla.max_calls(1)
+async def look() -> None:
+    if is_under_way:
+        await r.get("y")
+        if {has_changed}:
+            await r.set("seen", "1")
+"""
+IN_APP = {
+    "a list": ("app.items.append(1)", "app.items.clear()", "app.items"),
+    "a dict of lists": ('app.by_name["a"].append(1)', 'app.by_name["a"].clear()', 'app.by_name["a"]'),
+    "a number": ("app.count += 1", "app.count = 0", "app.count"),
+    "an object": ("app.service.items.append(1)", "app.service.items.clear()", "app.service.items"),
+}
+
+
+@pytest.mark.parametrize(
+    "declared", ["", "tla.state(app.items, app.by_name, app.service)"], ids=["tracked", "declared"]
+)
+@pytest.mark.parametrize(("change", "undo", "has_changed"), IN_APP.values(), ids=IN_APP.keys())
+def test_a_change_to_another_module_of_the_project_is_seen(
+    change: str, undo: str, has_changed: str, declared: str, tmp_path: Path
+):
+    (tmp_path / "kept_app.py").write_text(
+        "class Service:\n    def __init__(self):\n        self.items = []\n\n\n"
+        'items = []\nby_name = {"a": []}\ncount = 0\nservice = Service()\n'
+    )
+    source = IN_ANOTHER_MODULE.format(declared=declared, change=change, undo=undo, has_changed=has_changed)
+    with forgetting_imports():
+        assert run(tmp_path, source, skip_orders=False).outcome is Outcome.INVARIANT
+    with forgetting_imports():
+        assert run(tmp_path, source).outcome is Outcome.INVARIANT
 
 
 # ------------------------------------------------------------ reached by name

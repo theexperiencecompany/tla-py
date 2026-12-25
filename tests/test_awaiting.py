@@ -263,3 +263,26 @@ def test_what_a_request_changes_in_a_context_the_module_filled_is_not_passed_ove
     source = HEADER.replace("inherited =", "names = contextvars.ContextVar('names')\nnames.set([])\ninherited =")
     with pytest.raises(ReplayDivergedError, match="keeps state tla-py doesn't restore"):
         run(tmp_path, way, "None", header=source)
+
+
+@pytest.mark.parametrize(
+    "way",
+    [
+        'await asyncio.wait_for(r.incr("n"), 5)',
+        'async with asyncio.timeout(5):\n        await r.incr("n")',
+        "async with asyncio.TaskGroup() as group:\n        group.create_task(_read())",
+        'kept.append(asyncio.current_task())\n    await r.incr("n")\n    kept.pop()',
+    ],
+    ids=["wait_for", "a timeout", "a TaskGroup", "the task itself"],
+)
+def test_two_requests_that_refer_to_their_own_task_are_replayed(way: str, tmp_path: Path):
+    """Regression: a request was named by how many ran before it, which two ways to one state can differ in."""
+    path = tmp_path / "model.py"
+    path.write_text(
+        HEADER.partition("@tla.max_calls(1)")[0] + "kept: list[asyncio.Task] = []\n\n\n@tla.max_calls(2)\n"
+        f'async def save() -> None:\n    await r.set("a", "1")\n    await r.get("a")\n    {way}\n\n\n'
+        'def holds() -> bool:\n    return tla.peek(r.get("a")) != "2"\n'
+    )
+    settings = {"max_states": 3_000, "max_tasks": 2, "max_faults": 1, "max_clock_steps": 1}
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, **settings)
+    assert result.outcome in (Outcome.PASSED, Outcome.BOUND)

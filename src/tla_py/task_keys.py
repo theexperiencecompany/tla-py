@@ -116,7 +116,9 @@ class StateWalk(_Walk):
     def _task(self, value: asyncio.Task) -> object:
         # Someone asked it to stop, which it only learns when it goes on.
         asked = 0 if value.done() else value.cancelling()
-        return ("task", self.task_name(value), self._outcome(value), asked)
+        if name := self.task_name(value):
+            return ("task", name, self._outcome(value), asked)
+        return ("task", self._numbered(value, lambda: self._outcome(value)))
 
     def _future(self, value: asyncio.Future) -> object:
         return ("future", self._numbered(value, lambda: (self._outcome(value), self.key(wired_to(value)))))

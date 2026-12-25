@@ -124,7 +124,9 @@ def _changeable(value: object) -> list[object]:
     """Everything in a value that a change in place would replace, in order."""
     found: list[object] = []
     if isinstance(value, dict):
-        found += [item for pair in dict.items(value) for item in pair]
+        # An OrderedDict moves a key to the end in an order of its own.
+        items = OrderedDict.items(value) if isinstance(value, OrderedDict) else dict.items(value)
+        found += [item for pair in items for item in pair]
     elif isinstance(value, list | set | deque):
         found += value
     elif isinstance(value, bytearray):

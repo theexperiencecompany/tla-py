@@ -372,6 +372,10 @@ def _method_target(name: str, value: object, module: types.ModuleType, state_nam
     return Target(call, inspect.unwrap(method.__func__), "", runs_definition_only=False, kind=CallKind.METHOD)
 
 
+# What the module of a file outside any package is named, before the file's own name.
+OUTSIDE_PACKAGE = "tla_py_model_"
+
+
 def import_file(path: Path) -> types.ModuleType:
     """Import a file, by its dotted name when it is inside a package."""
     package_root = _package_root(path)
@@ -385,7 +389,7 @@ def import_file(path: Path) -> types.ModuleType:
     # As python model.py does: the files next to the model can be imported.
     if str(path.parent) not in sys.path:
         sys.path.insert(0, str(path.parent))
-    name = f"tla_py_model_{path.stem}"
+    name = f"{OUTSIDE_PACKAGE}{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ModelError(f"can't import {path}")

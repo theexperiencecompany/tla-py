@@ -4,6 +4,7 @@ A test passes "rgb(1, 2, 3)"; "rgb()" is one deletion away from it, and no list 
 change is kept when it runs a line no call has run or ends in an error of its own, and the next is made from it.
 """
 
+import bisect
 import contextlib
 import random
 import re
@@ -177,11 +178,16 @@ def _vary_text(text: str, choose: random.Random) -> str:
 
 def _pairs(words: list[str]) -> list[tuple[int, int]]:
     """Where each bracket or quote that holds something opens and closes."""
+    closings: dict[str, list[int]] = {closing: [] for closing in PAIRS.values()}
+    for position, word in enumerate(words):
+        if word in closings:
+            closings[word].append(position)
     found = []
     for opened, word in enumerate(words):
-        closing = PAIRS.get(word)
-        if closing in words[opened + 2 :]:
-            found.append((opened, words.index(closing, opened + 2)))
+        later = closings[PAIRS[word]] if word in PAIRS else []
+        closed = bisect.bisect_left(later, opened + 2)
+        if closed < len(later):
+            found.append((opened, later[closed]))
     return found
 
 

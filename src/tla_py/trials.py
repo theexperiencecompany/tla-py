@@ -19,20 +19,22 @@ from typing import TYPE_CHECKING
 from tla_py.domains import UnlistableTypeError, distinct, spread
 from tla_py.evidence import MAX_DEEP, Evidence, Guess, evidence_of
 from tla_py.fingerprint import instance_fields, is_instance
-from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent, time_limit
+from tla_py.guard import CALL_ERRORS, TOO_LONG, RefusedCallError, guarded, silent, time_limit
 from tla_py.raising import is_raised_by_statement, place_of
-from tla_py.signatures import arguments_of, calls_seen, parameter_domains
+from tla_py.signatures import SEEN_LISTS, arguments_of, calls_seen, parameter_domains
 from tla_py.usage import Use
 from tla_py.varied import UnusableError, variations
 
 if TYPE_CHECKING:
-    from tla_py.model import Action, Model
+    from tla_py.model import Action, Model, State
 
 ROUNDS = 8
 CALLS = 8
 CALL_SECONDS = 0.25
 # How many of the tests' calls are made again, to find the few that between them do all the others do.
 SEEN_AGAIN = 600
+# On how many of the objects its tests made a call is tried before it counts as one that can't be made.
+RECEIVERS = 12
 # A guess stands when at least this share of its calls end the way a call may.
 ENOUGH = 0.5
 MAX_STEPS = 50
@@ -71,7 +73,7 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
             actions.append(action)
             continue
         with model.untouched.watching():
-            found = _settle(model, action) if model.recorded is None or model.has_rules else _as_tested(model, action)
+            found = _as_tested(model, action) if _goes_by_tests(model, action) else _settle(model, action)
         if isinstance(found, str):
             skipped.append((action.name, found))
             notes.pop(action.name, None)
@@ -86,15 +88,30 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
     return replace(model, actions=tuple(actions), skipped=tuple(skipped), notes=notes)
 
 
+def _goes_by_tests(model: "Model", action: "Action") -> bool:
+    """Whether an action gets only calls like those its tests make.
+
+    With no rule, a crash counts only for a call someone makes. With one, what the tests pass is no guess, as what
+    tla-py works out for a function without type hints is, so there a broken rule is a verdict.
+    """
+    if model.recorded is None or not model.has_rules:
+        return model.recorded is not None
+    return action.is_guessed and bool(calls_seen(action.definition, inspect.signature(action.function).parameters))
+
+
 def _as_tested(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]] | str":
-    """The action with calls like those its tests make: with no rule, a crash counts only for a call someone makes."""
+    """The action with calls like those its tests make."""
     seen = calls_seen(action.definition, inspect.signature(action.function).parameters)
     if not seen:
         return "its tests never call it, and it has no type hints" if action.is_guessed else _settle(model, action)
     kept, refused = _with_variations(model, action, seen)
+    said = [note for note in model.notes.get(action.name, ()) if isinstance(note, Guess)]
+    if model.has_rules:
+        # Two calls that run the same lines may leave states a rule tells apart.
+        every = tuple(distinct([*spread(seen, SEEN_LISTS // 4), *kept]))
+        return _without_refused_calls(model, replace(action, argument_lists=every, is_guessed=False), tuple(said))
     if not kept:
         return next(iter(refused), "none of the calls its tests make can be made again")
-    said = [note for note in model.notes.get(action.name, ()) if isinstance(note, Guess)]
     if refused:
         said.append(f"without {len(refused):,} calls like the ones its tests make: {refused[0]}")
     return replace(action, argument_lists=tuple(kept), is_guessed=False), tuple(said)
@@ -212,8 +229,24 @@ def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:
 
 
 def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...]) -> Ending | str:
-    """How one call from the first state ends, or why it can't be made."""
-    model.restore(model.initial_states[0])
+    """How one call ends, from the first state that lets it be made, or why none does.
+
+    One of the objects the tests made may write a file where another returns at once.
+    """
+    refusal = ""
+    states = model.initial_states[:RECEIVERS] if model.recorded is not None else model.initial_states[:1]
+    for state in states:
+        ending = _ending_from(state, model, action, argument_list)
+        if not isinstance(ending, str):
+            return ending
+        refusal = refusal or ending
+        if ending.startswith(TOO_LONG):
+            break
+    return refusal
+
+
+def _ending_from(state: "State", model: "Model", action: "Action", argument_list: tuple[object, ...]) -> Ending | str:
+    model.restore(state)
     arguments: tuple[object, ...] | None = None
     try:
         with silent(), guarded({}) as guard, time_limit(seconds=CALL_SECONDS):

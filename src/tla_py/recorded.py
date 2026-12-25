@@ -16,7 +16,7 @@ import threading
 import time
 import types
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -26,7 +26,7 @@ from tla_py.classes import methods_of, own_bases, own_classes, put_back
 from tla_py.evidence import evidence_of
 from tla_py.fingerprint import fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
-from tla_py.model import ModelError, import_file
+from tla_py.model import OUTSIDE_PACKAGE, ModelError, import_file
 from tla_py.outside import Outside
 from tla_py.snapshot import Snapshot
 
@@ -94,13 +94,14 @@ def record(files: Sequence[Path], tests: Sequence[str]) -> Recorded:
     if importlib.util.find_spec("pytest") is None:
         raise TestsError("--tests runs them with pytest, which isn't installed beside tla-py")
     recorder = _Recorder()
-    for file in files:
-        path = file.resolve()
-        # One that can't be imported says so when it is checked.
-        with contextlib.suppress(ModelError, *CALL_ERRORS):
-            recorder.found.modules[path] = import_file(path)
-    with _left_as_they_were(list(recorder.found.modules.values())), _by_their_own_names(recorder.found.modules):
-        recorder.run(tests)
+    with _by_their_own_names() as load:
+        for file in files:
+            path = file.resolve()
+            # One that can't be imported says so when it is checked.
+            with contextlib.suppress(ModelError, *CALL_ERRORS):
+                recorder.found.modules[path] = load(path)
+        with _left_as_they_were(list(recorder.found.modules.values())):
+            recorder.run(tests)
     return recorder.found
 
 
@@ -312,17 +313,23 @@ def _parameter_count(code: types.CodeType) -> int:
 
 
 @contextlib.contextmanager
-def _by_their_own_names(modules: dict[Path, types.ModuleType]) -> Iterator[None]:
-    """Let the tests import a file outside any package by its own name and get the copy under check."""
-    added = [
-        path.stem for path, module in modules.items() if module.__name__ != path.stem and "." not in module.__name__
-    ]
-    added = [name for name in added if name not in sys.modules]
-    for path, module in modules.items():
-        if path.stem in added:
+def _by_their_own_names() -> Iterator[Callable[[Path], types.ModuleType]]:
+    """Import files so that the tests, and one another, get the copy under check of one outside any package."""
+    added: list[str] = []
+
+    def load(path: Path) -> types.ModuleType:
+        # Another of the files may have imported it already.
+        known = sys.modules.get(path.stem)
+        if known is not None and getattr(known, "__file__", None) and Path(known.__file__).resolve() == path:  # type: ignore[arg-type]
+            return known
+        module = import_file(path)
+        if known is None and module.__name__ == f"{OUTSIDE_PACKAGE}{path.stem}":
             sys.modules[path.stem] = module
+            added.append(path.stem)
+        return module
+
     try:
-        yield
+        yield load
     finally:
         for name in added:
             sys.modules.pop(name, None)

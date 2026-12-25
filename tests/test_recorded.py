@@ -2,9 +2,13 @@
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+
+from tla_py.guard import silent
+from tla_py.varied import _pairs
 
 SHELF = """
 class Shelf:
@@ -106,9 +110,10 @@ def test_the_tests_leave_no_trace_in_the_code_under_check(project):
     tests = (
         "import book\ndef test_add():\n    for n in range(9):\n        book.add('ab'[n % 2])\n    assert book.names\n"
     )
-    _, out = project({"book.py": code, "test_book.py": tests}, "book.py", "--tests", "test_book.py")
+    ended, out = project({"book.py": code, "test_book.py": tests}, "book.py", "--tests", "test_book.py")
     assert "Invariant few is violated" in out
-    assert "after add('a'), then add('a'), then add('a'), then add('a')" in out
+    assert out.count("<add('a')>") == 4
+    assert ended == 12
 
 
 def test_tests_that_do_not_run_are_an_error_and_not_a_pass(project):
@@ -575,6 +580,92 @@ def test_an_object_that_answers_no_question_about_itself_is_left_alone(project):
     tests = "from lazy import first\ndef test_it():\n    assert first(['a']) == 'a'\n"
     _, out = project({"lazy.py": code, "test_lazy.py": tests}, "lazy.py", "--tests", "test_lazy.py")
     assert "after first([])" in out
+
+
+def test_a_sampled_constructor_adds_to_the_objects_its_tests_made(project):
+    code = (
+        "import tla_py as tla\n\nclass Wide:\n"
+        "    def __init__(self, a: int, b: int, c: int, d: int, e: int):\n        self.all = (a, b, c, d, e)\n\n"
+        "    def clear(self) -> None:\n        self.all = (1,)\n\n"
+        "    @tla.invariant\n    def has_no_zero(self) -> bool:\n        return 0 not in self.all\n"
+    )
+    tests = "from wide import Wide\ndef test_it():\n    Wide(1, 1, 1, 1, 1).clear()\n"
+    files = {"wide.py": code, "test_wide.py": tests}
+    assert project(files, "wide.py", "--max-states", "300")[0] == 12
+    assert project(files, "wide.py", "--max-states", "300", "--tests", "test_wide.py")[0] == 12
+
+
+def test_the_time_for_crashes_ends_a_search_of_async_calls_too(project):
+    code = "class Slow:\n    def __init__(self):\n        self.n = 0\n\n    async def go(self):\n        self.n += 1\n"
+    tests = "import asyncio\nfrom slow import Slow\ndef test_it():\n    asyncio.run(Slow().go())\n"
+    soon = "import tla_py.doubts\ntla_py.doubts.SEARCH_SECONDS = 0"
+    files = {"slow.py": code, "test_slow.py": tests}
+    _, out = project(files, "slow.py", "--tests", "test_slow.py", first=soon)
+    assert "tla-py stopped looking for crashes after 0 seconds" in out
+
+
+def test_a_rule_that_raises_after_a_call_is_a_verdict(project):
+    code = (
+        "import tla_py as tla\n\nn = 0\n\ndef put(value):\n    global n\n    n = value\n\n"
+        "@tla.invariant\ndef is_fine() -> bool:\n    return 1 // (1 - n) > 0\n"
+    )
+    tests = "from puts import put\ndef test_it():\n    put(1)\n"
+    ended, out = project({"puts.py": code, "test_puts.py": tests}, "puts.py", "--tests", "test_puts.py")
+    assert "Check is_fine raised ZeroDivisionError" in out
+    assert ended == 12
+
+
+def test_files_that_import_one_another_are_recorded_whatever_their_order(project):
+    files = {
+        "first.py": "import second\n\ndef head(rows):\n    return second.top(rows)\n",
+        "second.py": "def top(rows):\n    return rows[0]\n",
+        "test_both.py": "import second\ndef test_it():\n    assert second.top(['a']) == 'a'\n",
+    }
+    for order in (["first.py", "second.py"], ["second.py", "first.py"]):
+        _, out = project(files, *order, "--tests", "test_both.py")
+        assert "after top([])" in out
+
+
+def test_arguments_that_call_themselves_equal_are_both_kept(project):
+    code = (
+        "import dataclasses\nimport tla_py as tla\n\nlast = 1\n\n"
+        "@dataclasses.dataclass(frozen=True)\nclass Job:\n    name: str\n"
+        "    size: int = dataclasses.field(compare=False)\n\n"
+        "def run(job):\n    global last\n    last = job.size\n\n"
+        "@tla.invariant\ndef is_some() -> bool:\n    return last > 0\n"
+    )
+    tests = "from jobs import Job, run\ndef test_it():\n    run(Job('a', 5))\n    run(Job('a', -5))\n"
+    ended, out = project({"jobs.py": code, "test_jobs.py": tests}, "jobs.py", "--tests", "test_jobs.py")
+    assert ended == 12
+    assert "is_some" in out
+
+
+def test_a_call_one_object_can_not_make_is_made_on_another(project):
+    code = (
+        "class Worker:\n    def __init__(self, quiet):\n        self.quiet = quiet\n\n"
+        "    def read(self, rows):\n        if not self.quiet:\n            open('log', 'w').close()\n"
+        "        return rows[0]\n"
+    )
+    tests = (
+        "from worker import Worker\n"
+        "def test_logs():\n    assert Worker('').read(['a']) == 'a'\n"
+        "def test_quiet():\n    assert Worker('yes').read(['b']) == 'b'\n"
+    )
+    _, out = project({"worker.py": code, "test_worker.py": tests}, "worker.py", "--tests", "test_worker.py")
+    assert "after Worker.read([])" in out
+
+
+def test_what_the_code_prints_is_kept_nowhere():
+    with silent():
+        print("a line")
+        assert sys.stdout.getvalue() == ""
+
+
+def test_the_pairs_of_a_long_text_are_found_at_once():
+    words = ["a", " "] * 20_000 + ["(", "b", ")", "[", "]", '"', "c", '"']
+    started = time.process_time()
+    assert [(words[opened], words[closed]) for opened, closed in _pairs(words)] == [("(", ")"), ('"', '"')]
+    assert time.process_time() - started < 1
 
 
 def test_nothing_is_taken_from_a_test_that_fails(project):

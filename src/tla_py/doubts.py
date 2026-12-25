@@ -166,6 +166,12 @@ class _Search:
         # The way to a place noted within the time is found again within it, give or take.
         self.wanted, self.ends = wanted, time.process_time() + self.seconds * (1 if wanted is None else 2)
 
+    def go_on(self) -> None:
+        """Stop the search once its time is up."""
+        if time.process_time() > self.ends:
+            self.is_cut_short = True
+            raise _TimeUpError
+
     def saw(self, error: BaseException) -> None:
         """Stop the search with this error, or note it and make the call no step."""
         kind = _kind(error)
@@ -178,16 +184,17 @@ class _Search:
 
 def _watched(search: _Search, model: Model, action: Action) -> Action:
     """The action with its errors handed to the search, except those that say nothing of the code."""
-    if action.is_async or not (action.is_guessed or _is_all_doubtful(model)):
+    if action.is_async:
+        # Its errors come out of the task it runs in, where the search reports the first; only the time is watched.
+        return replace(action, function=_in_time(search, action.function))
+    if not (action.is_guessed or _is_all_doubtful(model)):
         return action
     guesses = _guesses(model, action)
     defaults = {name: each.default for name, each in inspect.signature(action.function).parameters.items()}
 
     @functools.wraps(action.function)
     def call(*arguments: object, **keywords: object) -> object:
-        if time.process_time() > search.ends:
-            search.is_cut_short = True
-            raise _TimeUpError
+        search.go_on()
         passed = parts_of(_not_defaults(defaults, arguments, keywords)) if model.recorded is not None else {}
         try:
             return action.function(*arguments, **keywords)
@@ -198,6 +205,15 @@ def _watched(search: _Search, model: Model, action: Action) -> Action:
             search.saw(error)
 
     return replace(action, function=call)
+
+
+def _in_time(search: _Search, function: Callable[..., object]) -> Callable[..., object]:
+    @functools.wraps(function)
+    def call(*arguments: object, **keywords: object) -> object:
+        search.go_on()
+        return function(*arguments, **keywords)
+
+    return call
 
 
 def _not_defaults(
@@ -243,7 +259,8 @@ def check_rules(model: Model, run: Callable[[Model], tuple[Model, Result, LeftOu
 
     while True:
         result, name, reason = _run_guarded(model, run_and_keep)
-        if result is not None and result.outcome is not Outcome.EXCEPTION:
+        # Only an action's error comes with the result; a rule that raises is broken, and that is a verdict.
+        if result is not None and (result.outcome is not Outcome.EXCEPTION or result.error is None):
             [(checked, omitted)] = last
             in_part = [(name, f"{why}, in some of its calls") for name, why in stopped.items()]
             return checked, result, (*left_out, *omitted, *in_part)

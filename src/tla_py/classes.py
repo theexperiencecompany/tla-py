@@ -206,7 +206,7 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
             # The objects its tests found in the file, which it may hold too.
             held_by_module = model.recorded.held[model.module]  # type: ignore[union-attr]
             after(made, {name: held_by_module.get(name, value) for name, value in initial.items()})
-    from_tests, making = dict(states), []
+    from_tests, making, is_open = dict(states), [], False
     for initial in model.initial_states:
         try:
             list_values(cls, making, Making(lambda initial=initial: model.restore(initial), after))
@@ -214,8 +214,9 @@ def _states_with_one(model: Model, cls: type, held: str, notes: list[str]) -> li
             if not from_tests:
                 raise UncheckableClassError(f"tla-py can't make one: {error}") from error
             making.append(str(error))
+            is_open = True
             break
-    if from_tests and making:
+    if from_tests and (is_open or rests_on_a_guess(making)):
         # The constructor's hints leave something open, and the tests show what it is made with.
         states = from_tests
         making = [f"starts from {len(from_tests)} objects its tests made"]

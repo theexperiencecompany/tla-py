@@ -192,7 +192,7 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
 
     def stop(*_: object) -> None:
         if not is_over:
-            guard.refuse(f"it didn't return within {seconds:g} seconds")
+            guard.refuse(f"{TOO_LONG} {seconds:g} seconds")
 
     previous = signal.signal(signal.SIGALRM, stop)
     started = time.monotonic()
@@ -212,10 +212,21 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
             signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - started), 1e-6), interval)
 
 
+# How the reason starts when a call was stopped for the time it took.
+TOO_LONG = "it didn't return within"
+
+
+class _Nowhere(io.StringIO):
+    """A text file that keeps nothing: a search calls code that prints thousands of times."""
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+
 @contextlib.contextmanager
 def silent() -> Iterator[None]:
     """Drop what the code under check prints or warns of: it would land in the middle of the report."""
-    said = io.StringIO()
+    said = _Nowhere()
     with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         yield

@@ -43,6 +43,8 @@ def check_async(
     if assumed.is_skipping:
         assumed.stop_skipping(_why_every_order(model))
     named_state = NamedState(model) if assumed.is_skipping else None
+    if named_state is not None and named_state.unseen:
+        assumed.stop_skipping(f"tla-py doesn't see all that changes in {named_state.unseen}")
 
     def new_run(initial: int, schedule: tuple[Transition, ...]) -> Run:
         return Run.replay(
@@ -84,8 +86,11 @@ def check_async(
 
     def search_until_sure() -> Result:
         while True:
-            if named_state is not None:
-                named_state.put_back()
+            if named_state is not None and (stuck := named_state.put_back()):
+                raise UnkeyableValueError(
+                    f"a step changed {stuck}, which tla-py can't put back to search again; take every order from the "
+                    "start with --every-state"
+                )
             try:
                 return search()
             except WalkAgainError as error:

@@ -190,6 +190,10 @@ class StateWalk(_Walk):
         """What a value of a class written in C holds beside its attributes, as copying it would tell."""
         if isinstance(value, CONSTANT_TYPES) or not _keeps_state_in_c(type(value)):
             return None
+        if _says_how_to_copy(type(value)):
+            # Its own code would run, and could change the state while it is read.
+            self.unseen = f"a {type(value).__qualname__}"
+            return None
         try:
             reduced = value.__reduce_ex__(4)
         except TypeError:
@@ -403,6 +407,18 @@ def _is_importable(value: object) -> bool:
 def _keeps_state_in_c(cls: type) -> bool:
     """Whether a class derives from one written in C that may hold more than attributes and items."""
     return any(not base.__flags__ & HEAP_TYPE and base not in SHOWN_WHOLE for base in cls.__mro__)
+
+
+@functools.cache
+def _says_how_to_copy(cls: type) -> bool:
+    """Whether a class defines what copying one of its objects calls; the standard library's change nothing."""
+    hooks = {"__reduce__", "__reduce_ex__", "__getstate__", "__getnewargs__", "__getnewargs_ex__", "__iter__"}
+    return any(
+        base.__flags__ & HEAP_TYPE
+        and base.__module__.partition(".")[0] not in sys.stdlib_module_names
+        and hooks & vars(base).keys()
+        for base in cls.__mro__
+    )
 
 
 @functools.cache

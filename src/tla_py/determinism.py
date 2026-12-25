@@ -49,6 +49,7 @@ _REAL_SEED = random.Random.seed
 _REAL_THREAD_START = threading.Thread.start
 _REAL_SUBMIT = concurrent.futures.ThreadPoolExecutor.submit
 _REAL_AS_COMPLETED = asyncio.as_completed
+_REAL_ALL_TASKS = asyncio.all_tasks
 
 
 # The logical clock starts at a fixed, realistic Unix time so code doing date arithmetic on it behaves.
@@ -321,6 +322,17 @@ def _started(waited: Iterable[Awaitable[object]]) -> list[asyncio.Future]:
     return [asyncio.ensure_future(item) for item in dict.fromkeys(waited)]
 
 
+class TasksLookedAt:
+    """Whether code asked for all of the loop's tasks, and so depends on any that starts or ends."""
+
+    is_read = False
+
+
+def _all_tasks(loop: asyncio.AbstractEventLoop | None = None) -> set[asyncio.Task]:
+    TasksLookedAt.is_read = True
+    return _REAL_ALL_TASKS(loop)
+
+
 def _refuse_thread(what: str) -> None:
     error = ThreadStartError(
         f"{_call_site()} starts a thread ({what}); tla-py doesn't interleave threads yet, so it can't check this "
@@ -368,6 +380,7 @@ _FAKES: dict[int, object] = {
     id(os.urandom): _urandom,
     id(uuid.uuid1): _uuid1,
     id(asyncio.as_completed): _as_completed,
+    id(asyncio.all_tasks): _all_tasks,
 }
 # Replaced only outside the standard library (and in datetime itself), whose modules compare types exactly.
 _DATETIME_FAKES: dict[int, object] = {id(_REAL_DATETIME): ClockDatetime, id(_REAL_DATE): ClockDate}

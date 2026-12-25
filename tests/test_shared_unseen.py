@@ -15,6 +15,7 @@ from tla_py.checker import check
 from tla_py.model import load_model
 from tla_py.named_state import NamedState
 from tla_py.outside import forgetting_imports
+from tla_py.tasks import UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
 HEADER = """import asyncio
@@ -444,6 +445,36 @@ NAMED = {
         "Kept.error.__notes__",
         "Kept.error.__notes__.clear()",
     ),
+    "the order of a dict": Named(
+        'class Kept:\n    by_name = {"a": 1, "b": 2}',
+        'Kept.by_name["a"] = Kept.by_name.pop("a")',
+        'next(iter(Kept.by_name)) == "b"',
+        'Kept.by_name["b"] = Kept.by_name.pop("b")',
+    ),
+    "a list replaced by an equal one": Named(
+        "class Kept:\n    left = right = []",
+        "Kept.left = []",
+        "Kept.left is not Kept.right",
+        "Kept.left = Kept.right",
+    ),
+    "a function's new default": Named(
+        "def _limit(most=1):\n    return most",
+        "_limit.__defaults__ = (2,)",
+        "_limit() == 2",
+        "_limit.__defaults__ = (1,)",
+    ),
+    "what a dict makes for a missing key": Named(
+        "class Kept:\n    counts = collections.defaultdict(int)",
+        "Kept.counts.default_factory = str",
+        "Kept.counts.default_factory is str",
+        "Kept.counts.default_factory = int",
+    ),
+    "an object that is a dict's key": Named(
+        "class Key:\n    seen = False\n\n\nclass Kept:\n    by_key = {Key(): 0}",
+        "next(iter(Kept.by_key)).seen = True",
+        "next(iter(Kept.by_key)).seen",
+        "next(iter(Kept.by_key)).seen = False",
+    ),
     "where a file is read": Named(
         'class Kept:\n    file = io.StringIO("ab")', "Kept.file.read(1)", "Kept.file.tell()", "Kept.file.seek(0)"
     ),
@@ -466,4 +497,85 @@ def test_a_change_to_what_only_a_name_reaches_turns_skipping_off(
     assert result.outcome is Outcome.INVARIANT
     assert "doesn't see all that changes in" in result.why_every_order
     monkeypatch.setattr(NamedState, "changed", lambda self: "")
+    assert run(tmp_path, source).outcome is Outcome.PASSED
+
+
+@pytest.mark.parametrize("name", NAMED)
+def test_what_only_a_name_reaches_is_put_back(name: str, tmp_path: Path):
+    """The search of every order starts from what was there before the first step of the search that skipped some."""
+    path = tmp_path / "model.py"
+    path.write_text(f"{HEADER}\n{NAMED[name].helpers}\n")
+    module = load_model(path).module
+    kept = NamedState(load_model(path))
+    module = kept.model.module
+    assert kept.changed() == ""
+    exec(NAMED[name].change, vars(module))  # noqa: S102 - the change the model above makes
+    assert eval(NAMED[name].has_changed, vars(module))  # noqa: S307
+    assert kept.changed()
+    assert kept.put_back() == ""
+    assert not eval(NAMED[name].has_changed, vars(module))  # noqa: S307
+    assert kept.changed() == ""
+
+
+def test_an_iterator_a_step_used_up_stops_the_check(tmp_path: Path):
+    """Regression: the second search started with the iterator at its end, never saw the bug, and passed."""
+    (tmp_path / "turns_app.py").write_text("turns = iter([1])\n")
+    source = """
+import turns_app as app
+
+
+@tla.max_calls(1)
+async def take() -> None:
+    if next(app.turns, 0):
+        await r.set("seen", "1")
+"""
+    with forgetting_imports(), pytest.raises(UnkeyableValueError, match="can't put back"):
+        run(tmp_path, source)
+
+
+def test_a_look_at_all_tasks_turns_skipping_off(tmp_path: Path):
+    """A request that ends is gone from them, and the one that looks need not hold it."""
+    source = """
+is_under_way = False
+
+
+@tla.max_calls(1)
+async def first() -> None:
+    global is_under_way
+    is_under_way = True
+    await r.get("x")
+
+
+@tla.max_calls(1)
+async def second() -> None:
+    if is_under_way:
+        await r.get("y")
+        if len(asyncio.all_tasks()) == 2:
+            await r.set("seen", "1")
+"""
+    assert run(tmp_path, source, skip_orders=False).outcome is Outcome.INVARIANT
+    result = run(tmp_path, source)
+    assert result.outcome is Outcome.INVARIANT
+
+
+def test_a_class_that_says_how_to_copy_it_is_not_asked(tmp_path: Path):
+    """Asking runs its code, which could change the state while the check reads it."""
+    source = """
+copies = 0
+
+
+class Dice(random.Random):
+    def __reduce__(self) -> tuple:
+        global copies
+        copies += 1
+        return super().__reduce__()
+
+
+@tla.max_calls(1)
+async def hold() -> None:
+    held = Dice(1)
+    await r.get("x")
+    if copies:
+        await r.set("seen", "1")
+"""
     assert run(tmp_path, source).outcome is Outcome.PASSED

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 
-from tla_py.determinism import clock, streams
+from tla_py.determinism import TasksLookedAt, clock, streams
 from tla_py.realcode import Access, noting_access
 from tla_py.schedule import Fire, Start, Tick, Transition
 from tla_py.task_keys import MODULE
@@ -81,17 +81,19 @@ class StepNote:
         self.runs_unseen_code = run.runs_unseen_code(transition)
         self.reads_clock = isinstance(transition, Tick)
         self.held = run.holdings
+        self.looks_at_tasks = False
         # The random streams it drew from, by name.
         self.drawn: set[str] = set()
 
     @contextmanager
     def watching(self) -> Iterator[Access]:
-        clock.is_read, before = False, streams.drawn()
+        clock.is_read, TasksLookedAt.is_read, before = False, False, streams.drawn()
         with noting_access() as access:
             yield access
         # A call that starts a task is that task's first step.
         self.task = self.task or self.run.started()
         self.reads_clock |= clock.is_read and self.runs_unseen_code
+        self.looks_at_tasks = TasksLookedAt.is_read
         after = streams.drawn()
         self.drawn = {name for name in {*before, *after} if before.get(name) != after.get(name)}
 

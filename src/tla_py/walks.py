@@ -258,6 +258,8 @@ class Walker:
     def _footprint(self, run: Run, note: StepNote, access: Access, before: Place, after: Place) -> Footprint:
         if access.whole:
             raise OrdersMatterError(f"{access.whole} may touch any key")
+        if note.looks_at_tasks:
+            raise OrdersMatterError("asyncio.all_tasks() shows every request that starts or ends")
         if access.keys and note.runs_unseen_code:
             raise OrdersMatterError("the code reads a redis server's keys itself")
         if unseen := run.unseen or (self.named_state.changed() if self.named_state is not None else ""):

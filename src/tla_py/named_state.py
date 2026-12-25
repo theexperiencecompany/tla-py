@@ -3,6 +3,9 @@
 Two requests can share it without holding anything in common, and a replay doesn't put it back. So a search that
 skips orders watches it. Once a step changes any of it, it is put back, and the search starts again with every order.
 What a library keeps for itself is not watched: declare it with tla_py.state(...), as for any search.
+
+Each object is watched for which objects it holds, and in which order, and each of those in turn. So one list put in
+the place of an equal one is a change, as code that holds the first would no longer see what is added to the second.
 """
 
 import asyncio
@@ -12,8 +15,8 @@ import itertools
 import random
 import sys
 import types
-from collections import deque
-from collections.abc import Callable, Iterator
+from collections import OrderedDict, defaultdict, deque
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 from tla_py.fingerprint import instance_fields, stream_state
@@ -26,17 +29,30 @@ from tla_py.task_keys import PIPELINE_ITERATORS, SEQUENCE_ITERATORS
 SHARING_MODULES = frozenset({"asyncio", "collections", "itertools", "random", "threading", "_thread", "weakref"})
 CONTAINERS = (dict, list, set, deque, bytearray)
 ITERATORS = (*PIPELINE_ITERATORS, *SEQUENCE_ITERATORS)
+# They never run out, so a search that starts further along sees what one from the start would.
+ENDLESS = (itertools.count, itertools.cycle, itertools.repeat)
+PLAIN = frozenset({type(None), bool, int, str, bytes})
+# What Python itself fills in or changes on a module, class or function as code looks at it.
+OWN_TO_PYTHON = frozenset(
+    {
+        *("__annotations__", "__annotate__", "__annotate_func__", "__annotations_cache__", "__builtins__"),
+        *("__conditional_annotations__", "__warningregistry__", "__firstlineno__", "__static_attributes__"),
+    }
+)
+OF_A_FUNCTION = ("__defaults__", "__kwdefaults__", "__code__")
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Watched:
     """Something that can change, by the name code reaches it under: how to look at it, and what it was."""
 
     name: str
     look: Callable[[], object]
     was: object
-    # None for what can't be: an iterator that moved on, a generator, a thread's lock.
-    put_back: Callable[[object], None] | None = None
+    # None for what can't be put back: an iterator that moved on, a generator, a thread's lock.
+    put_back: Callable[[], None] | None = None
+    # Whether a search may as well start from what it is now.
+    is_endless: bool = False
 
 
 class NamedState:
@@ -55,6 +71,8 @@ class NamedState:
         self.watched: list[_Watched] = []
         # Keeps what is watched alive, so no other object takes its address.
         self.held: list[object] = []
+        # The name of something that changes in a way Python doesn't show.
+        self.unseen = ""
         self.modules = 0
         self._watch_new_modules()
 
@@ -62,13 +80,22 @@ class NamedState:
         """The name of something a step changed; empty when nothing did."""
         if len(sys.modules) != self.modules:
             self._watch_new_modules()
-        return next((item.name for item in self.watched if item.look() != item.was), "")
+        return self.unseen or next((item.name for item in self.watched if item.look() != item.was), "")
 
-    def put_back(self) -> None:
-        """Undo what the steps changed, so another search starts from the same."""
+    def put_back(self) -> str:
+        """Undo what the steps changed, so another search starts from the same; the name of what can't be."""
+        stuck = ""
         for item in self.watched:
-            if item.put_back is not None and item.look() != item.was:
-                item.put_back(item.was)
+            if item.look() == item.was:
+                continue
+            if item.put_back is not None:
+                item.put_back()
+            elif item.is_endless:
+                item.was = item.look()
+        for item in self.watched:
+            if item.look() != item.was:
+                stuck = stuck or item.name
+        return stuck
 
     def _watch_new_modules(self) -> None:
         self.modules = len(sys.modules)
@@ -81,7 +108,7 @@ class NamedState:
         pending: list[tuple[str, object]] = [(short, module)]
         while pending:
             name, value = pending.pop()
-            if id(value) in self.seen or self._is_tracked(value):
+            if type(value) in PLAIN or id(value) in self.seen or self._is_tracked(value):
                 continue
             self.seen.add(id(value))
             self.held.append(value)
@@ -97,8 +124,7 @@ class NamedState:
             if self._is_own_module(owner):
                 yield from self._watch_attributes(name, value)
         elif isinstance(value, types.CellType):
-            held = self._remember(name, lambda: _held_in(value), lambda was: _fill(value, was))  # type: ignore[arg-type]
-            yield from ((name, item) for item in held)
+            yield from self._watch_cell(name, value)
         elif isinstance(value, staticmethod | classmethod):
             yield (name, value.__func__)
         elif isinstance(value, property):
@@ -108,21 +134,27 @@ class NamedState:
         elif isinstance(value, tuple | frozenset):
             yield from ((name, item) for item in value)
         elif isinstance(value, CONTAINERS):
-            self.watched.append(_Watched(name, lambda: value, value.copy(), lambda was: _refill(value, was)))
-            yield from ((name, item) for item in (value.values() if isinstance(value, dict) else value))
+            yield from self._watch_container(name, value)
         elif isinstance(value, random.Random):
-            self._remember(name, value.getstate, value.setstate)  # type: ignore[arg-type]
+            state = value.getstate()
+            self._remember(name, value.getstate, lambda: value.setstate(state))
         elif type(value).__module__ == "itertools" or isinstance(value, ITERATORS):
-            self._remember(name, lambda: _progress(value))
+            self._watch_iterator(name, value)
         elif isinstance(value, types.GeneratorType):
-            yield from ((name, item) for item in self._remember(name, lambda: _held_by_generator(value)))
+            held = _held_by_generator(value)
+            self._remember(name, lambda: _told_apart(_held_by_generator(value)))
+            yield from ((name, item) for item in held)
         elif isinstance(value, io.StringIO | io.BytesIO):
-            self._remember(name, lambda: stream_state(value), lambda was: value.__setstate__((*was, None)))  # type: ignore[misc]
-        elif isinstance(value, BaseException):
-            hidden = self._remember(
-                name, lambda: (value.args, getattr(value, "__notes__", None)), lambda was: _set_error(value, *was)
+            stream = stream_state(value)
+            self._remember(
+                name,
+                lambda: stream_state(value),
+                None if stream is None else lambda: value.__setstate__((*stream, None)),  # type: ignore[misc]
             )
-            yield from ((name, item) for item in hidden)
+        elif isinstance(value, BaseException):
+            args = value.args
+            self._remember(name, lambda: _told_apart(value.args), lambda: setattr(value, "args", args))
+            yield (name, args)
             yield from self._watch_attributes(name, value)
         elif type(value).__module__ == "_thread" and hasattr(value, "locked"):
             self._remember(name, value.locked)
@@ -132,23 +164,80 @@ class NamedState:
     def _watch_attributes(self, name: str, value: object) -> Iterator[tuple[str, object]]:
         tracked = self.tracked.get(value.__name__, set()) if isinstance(value, types.ModuleType) else set()
 
-        def look() -> dict[str, object]:
-            fields = dict(vars(value)) if isinstance(value, types.ModuleType | type) else instance_fields(value)
-            # Python itself fills in some of the names with underscores, such as __annotations__.
-            return {key: item for key, item in fields.items() if key[:2] != "__" and key not in tracked}
+        def fields() -> dict[str, object]:
+            by_name = dict(vars(value)) if isinstance(value, types.ModuleType | type) else instance_fields(value)
+            if isinstance(value, types.FunctionType):
+                by_name |= {key: getattr(value, key) for key in OF_A_FUNCTION}
+            return {key: item for key, item in by_name.items() if key not in OWN_TO_PYTHON and key not in tracked}
 
-        def put_back(was: dict[str, object]) -> None:
-            now = look()
+        def put_back() -> None:
+            now = fields()
             for key in now.keys() - was.keys():
                 delattr(value, key)
-            for key in was:
-                if key not in now or now[key] is not was[key]:
-                    setattr(value, key, was[key])
+            for key, item in was.items():
+                if key not in now or now[key] is not item:
+                    setattr(value, key, item)
 
-        yield from ((f"{name}.{key}", item) for key, item in self._remember(name, look, put_back).items())  # type: ignore[attr-defined, arg-type]
+        was = fields()
+        self._remember(name, lambda: _told_apart(*zip(*sorted(fields().items()), strict=True)), put_back)
+        yield from ((f"{name}.{key}", item) for key, item in was.items())
         if isinstance(value, types.FunctionType):
-            hidden = (value.__defaults__, value.__kwdefaults__, value.__closure__, getattr(value, "__wrapped__", None))
-            yield from ((name, item) for item in hidden)
+            yield from ((name, cell) for cell in value.__closure__ or ())
+
+    def _watch_container(self, name: str, value: object) -> Iterator[tuple[str, object]]:
+        items = value.copy()  # type: ignore[attr-defined]
+        factory = value.default_factory if isinstance(value, defaultdict) else None
+
+        def look() -> object:
+            if isinstance(value, bytearray):
+                return bytes(value)
+            if isinstance(value, set):
+                return frozenset(_told_apart(value))
+            if isinstance(value, dict):
+                return _told_apart(value.keys(), value.values(), [getattr(value, "default_factory", None)])
+            return _told_apart(value)  # type: ignore[arg-type]
+
+        def put_back() -> None:
+            value.clear()  # type: ignore[attr-defined]
+            if isinstance(value, dict | set):
+                value.update(items)  # type: ignore[call-overload]
+            else:
+                value.extend(items)  # type: ignore[attr-defined]
+            if isinstance(value, defaultdict):
+                value.default_factory = factory
+
+        self._remember(name, look, put_back)
+        if isinstance(value, dict):
+            yield from ((name, item) for pair in items.items() for item in pair)
+            yield (name, factory)
+        elif not isinstance(value, bytearray):
+            yield from ((name, item) for item in items)
+        if type(value) not in {*CONTAINERS, defaultdict, OrderedDict} and hasattr(value, "__dict__"):
+            yield from self._watch_attributes(name, value)
+
+    def _watch_cell(self, name: str, cell: types.CellType) -> Iterator[tuple[str, object]]:
+        held = _held_in(cell)
+
+        def put_back() -> None:
+            if held:
+                cell.cell_contents = held[0]
+            else:
+                del cell.cell_contents
+
+        self._remember(name, lambda: _told_apart(_held_in(cell)), put_back)
+        yield from ((name, item) for item in held)
+
+    def _watch_iterator(self, name: str, iterator: object) -> None:
+        if isinstance(iterator, itertools.count):
+            # Its text says where it is; since Python 3.14 nothing else does.
+            self._remember(name, lambda: repr(iterator), is_endless=True)
+            return
+        try:
+            iterator.__reduce__()
+        except TypeError:
+            self.unseen = self.unseen or name
+            return
+        self._remember(name, lambda: repr(iterator.__reduce__()), is_endless=isinstance(iterator, ENDLESS))
 
     def _is_shared_object(self, value: object) -> bool:
         """Whether an object is of a class of the project's, or one of those code shares on purpose."""
@@ -162,44 +251,19 @@ class NamedState:
         return self.own_modules[name]  # type: ignore[index]
 
     def _remember(
-        self, name: str, look: Callable[[], object], put_back: Callable[[object], None] | None = None
-    ) -> object:
-        now = look()
-        self.watched.append(_Watched(name, look, now, put_back))
-        return now
+        self,
+        name: str,
+        look: Callable[[], object],
+        put_back: Callable[[], None] | None = None,
+        *,
+        is_endless: bool = False,
+    ) -> None:
+        self.watched.append(_Watched(name, look, look(), put_back, is_endless))
 
 
-def _refill(container: object, was: object) -> None:
-    container.clear()  # type: ignore[attr-defined]
-    if isinstance(container, dict | set):
-        container.update(was)  # type: ignore[call-overload]
-    else:
-        container.extend(was)  # type: ignore[attr-defined]
-
-
-def _fill(cell: types.CellType, was: tuple[object, ...]) -> None:
-    if was:
-        cell.cell_contents = was[0]
-    else:
-        del cell.cell_contents
-
-
-def _set_error(error: BaseException, args: tuple[object, ...], notes: list[str] | None) -> None:
-    error.args = args
-    if notes is not None:
-        error.__notes__ = notes
-    elif hasattr(error, "__notes__"):
-        del error.__notes__
-
-
-def _progress(iterator: object) -> object:
-    """Where an iterator stands; something new each time when Python doesn't say, so it counts as changed."""
-    if isinstance(iterator, itertools.count):
-        return repr(iterator)
-    try:
-        return repr(iterator.__reduce__())
-    except TypeError:
-        return object()
+def _told_apart(*groups: Iterable[object]) -> tuple[object, ...]:
+    """Values as they are told apart: a plain one by what it is, any other by which object it is."""
+    return tuple(tuple((type(item), item) if type(item) in PLAIN else id(item) for item in group) for group in groups)
 
 
 def _held_by_generator(generator: types.GeneratorType) -> tuple[object, ...]:

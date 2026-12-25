@@ -28,19 +28,35 @@ gated "${networked[@]}" --name "tlascore-fetch-$name" -v "$work/tests:$work/test
   "$venv/bin/python" -m tests.reach.fetch "$work/tests" "$@" >>"$work/$name/fetch.log" 2>&1
 
 # One package at a time: its test dependencies are installed, used and deleted, as a set's together are many GB.
+# A package whose dependencies pass this many MB is scored without its tests.
+export LARGEST_DEPS_MB=3072
 with_tests() {
   local mine=$work/depswork/$1
   if [ -d "$work/tests/$1/tree" ]; then
     mkdir -p "$mine"
+    (
+      while sleep 10; do
+        [ "$(du -sm "$mine" 2>/dev/null | cut -f1)" -le "$LARGEST_DEPS_MB" ] && continue
+        touch "$mine.too-large"
+        docker rm -f "tlascore-deps-$1" >/dev/null 2>&1
+      done
+    ) &
+    local watching=$!
     gated --rm --cap-drop ALL --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 \
       --pids-limit 256 --user "$who" -e HOME=/tmp -e "PYTHONPATH=$root/src:$root" -w /tmp \
       -e "UV_CACHE_DIR=$mine/cache" -e UV_LINK_MODE=hardlink -v "$venv:$venv:ro" -v "$python:$python:ro" \
       -v "$root:$root:ro" -v "$uv:/uv:ro" -v "$mine:$mine" -v "$work/tests/$1:$work/tests/$1:ro" \
       python:3.12-slim timeout 900 "$venv/bin/python" -m tests.reach.deps /uv "$work/tests/$1/tree" "$mine/deps/$1" \
       "$1" >"$work/$name/deps/$1.log" 2>&1 || echo "$1: dependencies cut short"
+    kill "$watching"
+    [ "$(du -sm "$mine" | cut -f1)" -le "$LARGEST_DEPS_MB" ] || touch "$mine.too-large"
   fi
-  REACH_TESTS=$work/tests REACH_DEPS=$mine/deps "$root/tests/reach/run.sh" "$venv" "$work/$name/tests" "$1"
-  rm -rf "${mine:?}"
+  if [ -f "$mine.too-large" ]; then
+    echo "its test dependencies are too large" >"$work/$name/tests/$1.err"
+  else
+    REACH_TESTS=$work/tests REACH_DEPS=$mine/deps "$root/tests/reach/run.sh" "$venv" "$work/$name/tests" "$1"
+  fi
+  rm -rf "${mine:?}" "$mine.too-large"
 }
 export -f with_tests
 export work venv python root uv name

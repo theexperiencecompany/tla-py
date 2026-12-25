@@ -42,6 +42,7 @@ def why_unused(package: str, out: Path, tests: Path, score: dict[str, object] | 
     said = out / "tests" / f"{package}.err"
     err = said.read_text(errors="replace") if said.is_file() else ""
     for pattern, reason in (
+        (r"dependencies are too large", "its test dependencies are over the size limit"),
         (r"No module named", "no test ran: a module is missing"),
         (r"pytest itself failed", "no test ran: pytest can't start"),
         (r"unrecognized arguments|unknown config|INTERNALERROR|UsageError|ERROR: ", "no test ran: pytest can't start"),

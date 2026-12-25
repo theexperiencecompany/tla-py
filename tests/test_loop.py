@@ -14,7 +14,7 @@ from tla_py.display import show
 from tla_py.model import load_model
 from tla_py.replay import replay
 from tla_py.tasks import ReplayDivergedError, UnschedulableAwaitError
-from tla_py.verdict import Outcome, Result
+from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
 LOOP = Path(__file__).parent / "models" / "loop"
 TLA_PY = str(Path(sys.executable).parent / "tla-py")
@@ -226,6 +226,19 @@ def test_a_rule_may_ask_a_task_a_module_holds_whether_it_is_done(tmp_path: Path)
     result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
     assert result.outcome is Outcome.INVARIANT
     assert show(result.trace[-1].state["jobs"]) == "{'a': <task _work() pending>}"
+
+
+def test_a_rule_that_cancels_a_task_is_told_that_it_changes_state(tmp_path: Path):
+    path = tmp_path / "job.py"
+    path.write_text(
+        "import asyncio\nimport tla_py as tla\n\njobs: dict[str, asyncio.Task] = {}\n\n\n"
+        "async def _work() -> None:\n    await asyncio.sleep(0)\n\n\n"
+        "@tla.max_calls(1)\nasync def run() -> None:\n    jobs['a'] = asyncio.create_task(_work())\n"
+        "    await asyncio.sleep(0)\n\n\n"
+        "def is_fine() -> bool:\n    return all(job.cancel() or True for job in jobs.values())\n"
+    )
+    with pytest.raises(ModelBehaviorError, match="is_fine changed state"):
+        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
 
 
 def test_an_event_waiter_never_runs_before_it_is_set():

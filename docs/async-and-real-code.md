@@ -416,6 +416,8 @@ Worth a look: tla-py also ran the tests again to make their async calls at once 
     tla-py bank.py --tests tests/test_bank.py::test_pay --replay 'at-once 0 0 own'
 ```
 
+The first line says how often your tests ran again: 20 times here, and often thousands of times for a whole test suite, each cut short part way. With fakes that costs nothing. If your tests call a paid API, or write to a database others use too, add `--tests-once`: tla-py then runs them only once, and doesn't look for races.
+
 - **Which calls:** each async call your test makes, together with itself and with every other method the test called on that object before. When one call waits for the other, as for a lock, tla-py also tries a third that comes just as the first is let go.
 - **Stand-ins pause:** a mock or a fake client answers at once, and the real one doesn't. So an `AsyncMock`, and every `async def` your tests define, is made to pause before and after its work. The report names them.
 - **One user's objects are left out:** a query you build call by call, and a protocol that raises when its calls come out of turn.
@@ -456,9 +458,10 @@ class Gate:
 
 ### Good to know
 
+- **Your tests run many times.** Turn that off with `--tests-once` when they reach something real that costs money or that others share.
 - **Worth a look, not a verdict.** These findings come from no promise of yours, so they never fail the check. Some code is meant for one user at a time: a parser, a request body. Say so in its docstring and move on.
 - **Replay it.** The last line of each finding runs that one situation again. After your fix it says that it no longer happens.
-- **Time.** tla-py takes a minute of processor time to look for async calls in your tests and another to try them, and at most three minutes for each when your tests wait for something real. Then it stops, and says how many pairs of calls and tests it got to. Give it one file and one test file to go deeper.
+- **Time.** tla-py takes a minute of processor time to look for async calls in your tests and another to try them, and at most three minutes for each when your tests wait for something real. Then it stops, and says how many pairs of calls and tests it got to, and how many tests broke off, as they ended the process they ran in. Give it one file and one test file to go deeper.
 - **Left alone:** tests that need a thread, and tests that don't pass on tla-py's own event loop and clock. Only methods are tried so far, not functions outside a class.
 
 ## Threads

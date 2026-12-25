@@ -49,6 +49,8 @@ class Rehearsed:
     runs: int
     # The tests there was no time to look for calls in.
     tests_left: int
+    # Those whose copy of the process came to an end before they did.
+    tests_broken: int
 
 
 def has_async_code(files: Sequence[Path]) -> bool:
@@ -90,10 +92,12 @@ def tell(rehearsed: Rehearsed, *, is_replay: bool) -> None:
     """Print what the rules found, and how to see each finding again."""
     if is_replay:
         print("Replayed." if rehearsed.findings else "Replayed: that no longer happens.")
-    elif rehearsed.pairs or rehearsed.tests_left:
+    elif rehearsed.pairs or rehearsed.tests_left or rehearsed.tests_broken:
         tried = f"{rehearsed.pairs_tried} of {rehearsed.pairs}" if rehearsed.pairs_tried < rehearsed.pairs else "all"
-        left = f"; no time for {rehearsed.tests_left:,} of the tests" if rehearsed.tests_left else ""
-        what = f"ran the tests again to make their async calls at once ({tried} pairs, {rehearsed.runs:,} runs{left})"
+        missed = f"; no time for {rehearsed.tests_left:,} of the tests" if rehearsed.tests_left else ""
+        if rehearsed.tests_broken:
+            missed += f"; {rehearsed.tests_broken:,} of the tests broke off when run again"
+        what = f"ran the tests again to make their async calls at once ({tried} pairs, {rehearsed.runs:,} runs{missed})"
         if rehearsed.findings:
             print(f"Worth a look: tla-py also {what}. These don't fail the check, as no rule says they may not happen.")
         else:

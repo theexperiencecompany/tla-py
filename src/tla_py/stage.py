@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import types
+import warnings
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from unittest import mock
@@ -309,10 +310,23 @@ async def _in_thread(function: functools.partial[object]) -> object:
     return result
 
 
-class _StagePolicy(asyncio.DefaultEventLoopPolicy):  # type: ignore[misc]
-    """Makes every event loop of a test a stage loop, whichever pytest plugin asks for it."""
+@contextlib.contextmanager
+def _using_policies() -> Iterator[None]:
+    """Let the block name asyncio's loop policies: Python 3.14 warns of them, and still asks them for each new loop.
 
-    _loop_factory = StageLoop
+    A project may take every warning for an error.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        yield
+
+
+with _using_policies():
+
+    class _StagePolicy(asyncio.DefaultEventLoopPolicy):  # type: ignore[misc]
+        """Makes every event loop of a test a stage loop, whichever pytest plugin asks for it."""
+
+        _loop_factory = StageLoop
 
 
 def _wait_alone(wait: Callable[..., bool]) -> Callable[..., bool]:
@@ -334,9 +348,10 @@ def on_stage(stage: Stage) -> Iterator[None]:
     global _current
     clock.reset()
     streams.reset()
-    outer = asyncio.get_event_loop_policy()
-    # A policy of its own: one remembers that a loop was made and closed.
-    asyncio.set_event_loop_policy(_StagePolicy())
+    with _using_policies():
+        outer = asyncio.get_event_loop_policy()
+        # A policy of its own: one remembers that a loop was made and closed.
+        asyncio.set_event_loop_policy(_StagePolicy())
     _current = stage
     wait = threading.Condition.wait
     threading.Condition.wait = _wait_alone(wait)  # type: ignore[method-assign]
@@ -347,7 +362,8 @@ def on_stage(stage: Stage) -> Iterator[None]:
         threading.Condition.wait = wait  # type: ignore[method-assign]
         _current = None
         determinism.take_refusal()
-        asyncio.set_event_loop_policy(outer)
+        with _using_policies():
+            asyncio.set_event_loop_policy(outer)
 
 
 @contextlib.contextmanager

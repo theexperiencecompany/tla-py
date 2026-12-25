@@ -63,5 +63,5 @@ def test_looking_for_calls_ends_when_its_time_is_up(tmp_path: Path, limit: str):
 
 
 def test_what_there_was_no_time_for_is_said(capsys):
-    tell(Rehearsed((), pairs=3, pairs_tried=2, runs=1200, tests_left=4), is_replay=False)
+    tell(Rehearsed((), pairs=3, pairs_tried=2, runs=1200, tests_left=4, tests_broken=0), is_replay=False)
     assert "(2 of 3 pairs, 1,200 runs; no time for 4 of the tests): nothing to report." in capsys.readouterr().out

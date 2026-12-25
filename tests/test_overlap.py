@@ -68,6 +68,67 @@ def test_two_payments_at_once_spend_the_same_money(project):
     assert code == 3
 
 
+def test_with_tests_once_the_tests_run_once(project):
+    counted = "\nopen('runs.txt', 'a').write('x')\n"
+    files = {"runs.txt": "", **bank("Wallet")}
+    files["test_bank.py"] = files["test_bank.py"].replace(
+        "    asyncio.run(go())\n", f"    {counted.strip()}\n    asyncio.run(go())\n"
+    )
+    read = "import atexit; atexit.register(lambda: print('runs:', len(open('runs.txt').read())))"
+    code, out = project(files, "bank.py", "--tests", "test_bank.py", "--tests-once", first=read)
+    assert "runs: 1\n" in out
+    assert "at once" not in out
+    assert code == 3
+    _, out = project(files, "bank.py", "--tests", "test_bank.py", first=read)
+    assert "Two calls at once" in out and "runs: 1\n" not in out
+
+
+def test_a_race_is_not_replayed_when_the_tests_may_run_only_once(project):
+    replay = ("--tests", "test_bank.py::test_pay", "--replay", "at-once 0 0 own", "--tests-once")
+    code, out = project(bank("Wallet"), "bank.py", *replay)
+    assert code == 2 and "replaying a race runs its test again several times" in out
+
+
+# Python warns when a process with threads is copied, and from 3.14 on of what decides which event loop a test gets.
+@pytest.mark.parametrize(
+    "first", ["", "import threading\nthreading.Thread(target=threading.Event().wait, daemon=True).start()\n"]
+)
+def test_a_project_that_takes_warnings_for_errors_is_looked_at_too(project, first):
+    files = bank("Wallet")
+    files |= {"pytest.ini": "[pytest]\nfilterwarnings = error\n", "test_bank.py": first + files["test_bank.py"]}
+    _, out = project(files, "bank.py", "--tests", "test_bank.py")
+    assert "Two calls at once end in a way that making them one after the other never does" in out
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="without fork every run shares one process")
+def test_a_test_that_ends_the_copy_it_runs_in_is_told(project):
+    files = bank("Wallet")
+    files["test_bank.py"] += """
+
+IMPORTED_IN = os.getpid()
+
+
+def test_break():
+    if os.getpid() != IMPORTED_IN:
+        os.abort()
+"""
+    files["test_bank.py"] = "import os\n" + files["test_bank.py"]
+    _, out = project(files, "bank.py", "--tests", "test_bank.py")
+    assert "1 of the tests broke off when run again" in out
+    assert "Two calls at once end in a way that making them one after the other never does" in out
+
+
+# macOS ends a copy of a process that asks the system for its proxies in both.
+def test_code_that_asks_the_system_for_its_proxies_is_looked_at_too(project):
+    files = bank("Wallet")
+    asks = "import urllib.request\nurllib.request.getproxies()\n"
+    files["bank.py"] = asks + files["bank.py"].replace(
+        "        left = await", "        urllib.request.getproxies()\n        left = await"
+    )
+    _, out = project(files, "bank.py", "--tests", "test_bank.py")
+    assert "Two calls at once end in a way that making them one after the other never does" in out
+
+
 def test_a_lock_across_the_payment_leaves_nothing_to_report(project):
     _, out = project(bank("LockedWallet"), "bank.py", "--tests", "test_bank.py")
     assert "to make their async calls at once" in out

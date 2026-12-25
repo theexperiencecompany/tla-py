@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> None:
     if options.tests:
         if options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
             parser.error("--tests checks by running the Python directly; options about TLA+ and TLC don't go with it")
+        if options.tests_once and is_scene(options.replay):
+            parser.error("replaying a race runs its test again several times, which --tests-once forbids")
         options.engine = "python"
         try:
             if is_scene(options.replay):
@@ -56,7 +58,7 @@ def main(argv: list[str] | None = None) -> None:
         if len(files) > 1:
             print(f"Checking {file}" if file.endswith(PYTHON_SUFFIX) else _spec_header(file, tlc_options), flush=True)
         codes.append(_check_file(file, options, tlc_options, recorded))
-    if options.tests and options.replay is None:
+    if options.tests and options.replay is None and not options.tests_once:
         try:
             _rehearse(models, options)
         except TestsError as error:
@@ -83,6 +85,11 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         metavar="PATH",
         help="run these pytest tests first, and check the code with what they call it with; repeatable",
+    )
+    parser.add_argument(
+        "--tests-once",
+        action="store_true",
+        help="with --tests, run them only once: don't look for races, which runs them again many times",
     )
     parser.add_argument("--max-tasks", type=int, default=2, help="async calls in flight at once (default 2)")
     parser.add_argument(

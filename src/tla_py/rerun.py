@@ -143,7 +143,7 @@ class Rehearsal:
         self.findings: list[Finding] = []
         # What the findings so far are about, where a rule needs only one of each.
         self.known: set[str] = set()
-        self.pairs = self.pairs_tried = self.runs = self.tests_left = 0
+        self.pairs = self.pairs_tried = self.runs = self.tests_left = self.tests_broken = 0
         self.budget = _Budget()
 
     # ------------------------------------------------------------- the tests
@@ -175,7 +175,10 @@ class Rehearsal:
             has_passed = _run(item, stage)
             return [self._made(call, stage) for call in stage.calls] if has_passed and stage.awaited else []
 
-        if made := apart(run):
+        made = apart(run)
+        if made is None:
+            self.tests_broken += 1
+        elif made:
             self.made.append((item, made))
         return True
 
@@ -363,8 +366,14 @@ def main(task: str, told: str) -> None:
     with loaded_once(files) as modules:
         rehearsal.modules = modules
         pytest.main([*options, *asked["tests"]], plugins=[rehearsal])
-    counts = rehearsal.pairs, rehearsal.pairs_tried, rehearsal.runs, rehearsal.tests_left
-    found = Rehearsed(tuple(rehearsal.findings), *counts)
+    found = Rehearsed(
+        tuple(rehearsal.findings),
+        rehearsal.pairs,
+        rehearsal.pairs_tried,
+        rehearsal.runs,
+        rehearsal.tests_left,
+        rehearsal.tests_broken,
+    )
     Path(told).write_text(json.dumps(dataclasses.asdict(found)))
 
 

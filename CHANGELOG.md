@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0](https://github.com/theexperiencecompany/tla-py/compare/v0.7.0...v0.8.0) (2026-12-25)
+
+
+### Features
+
+* skip orders of async steps with --skip-orders, and look for bugs past --max-states ([#81](https://github.com/theexperiencecompany/tla-py/issues/81)) ([ac53479](https://github.com/theexperiencecompany/tla-py/commit/ac5347965648e8aef6eff575fb5ddc9932220d8b))
+
+
+### Bug Fixes
+
+* count how much of a queue's work is left once code waits for it or says some is done ([#98](https://github.com/theexperiencecompany/tla-py/issues/98)) ([f40e7c2](https://github.com/theexperiencecompany/tla-py/commit/f40e7c2e813d1c0d0f76a77cc0cededf0ee48e5f))
+
+
+### Performance Improvements
+
+* count Redis servers that hold the same keys as one state, whatever order they were made in ([#97](https://github.com/theexperiencecompany/tla-py/issues/97)) ([e52f4f3](https://github.com/theexperiencecompany/tla-py/commit/e52f4f3bc2cf332734bf841a77e5b4a6f9d76edd))
+
 ## [0.7.0](https://github.com/theexperiencecompany/tla-py/compare/v0.6.0...v0.7.0) (2026-12-25)
 
 

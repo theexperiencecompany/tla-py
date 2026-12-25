@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
 from tla_py.evidence import Guess, OneOf, ToldApart, hints_with_evidence
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.fingerprint import PLAIN_TYPES, UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.hints import UnresolvedHint, type_hints
 from tla_py.patterns import examples
@@ -215,14 +215,14 @@ class _Lister:
             told_apart = [form for item in told for value in item.values for form in _forms(value, kinds)]
             told_apart += [made for item in told for size in item.lengths for made in _of_length(size, values, kinds)]
             fitting = [value for value in told_apart if constraints.admits(value)]
-            return _dedupe([*values, *fitting]) if fitting else values
+            return distinct([*values, *fitting]) if fitting else values
         if get_origin(hint) in (Required, NotRequired):
             return self.values(get_args(hint)[0], constraints, expanding)
         if constraints.is_empty():
             return self._plain(hint, expanding)
         if get_origin(hint) is Union or get_origin(hint) is types.UnionType:
             # A constraint on X | None bounds X; None stays allowed, as Pydantic applies it.
-            return _dedupe(
+            return distinct(
                 value
                 for arg in get_args(hint)
                 for value in self.values(arg, Constraints() if arg is type(None) else constraints, expanding)
@@ -237,7 +237,7 @@ class _Lister:
     def _constrained(self, hint: object, constraints: Constraints, expanding: tuple[object, ...]) -> list[object]:
         if hint in (int, float):
             candidates = [*(NUMBERS if hint is int else (*FLOATS, *constraints.between())), *constraints.bounds()]
-            values = _dedupe(hint(value) for value in candidates if constraints.admits(hint(value)))  # type: ignore[operator]
+            values = distinct(hint(value) for value in candidates if constraints.admits(hint(value)))  # type: ignore[operator]
         elif hint in (str, bytes):
             lengths = [length for length in (constraints.min_length, constraints.max_length) if length is not None]
             base = STRINGS if hint is str else tuple(value.decode() for value in BYTES)
@@ -245,7 +245,7 @@ class _Lister:
             if constraints.pattern is not None:
                 candidates += examples(constraints.pattern)
             encoded = [value if hint is str else value.encode() for value in candidates]
-            values = _dedupe(value for value in encoded if constraints.admits(value))
+            values = distinct(value for value in encoded if constraints.admits(value))
         else:
             longest = constraints.max_length if constraints.max_length is not None else MAX_LENGTH
             shortest = constraints.min_length or 0
@@ -287,9 +287,9 @@ class _Lister:
         if (stream := _stream(hint)) is not None:
             return stream
         if origin is Literal:
-            return _dedupe(args)
+            return distinct(args)
         if origin is Union or origin is types.UnionType:
-            return _dedupe(value for arg in args for value in self.values(arg, Constraints(), expanding))
+            return distinct(value for arg in args for value in self.values(arg, Constraints(), expanding))
         if origin in SEQUENCE_ORIGINS:
             origin = list
         elif origin in MAPPING_ORIGINS:
@@ -388,11 +388,11 @@ class _Lister:
                 reasons.append(str(error))
         if not values:
             raise UnlistableTypeError("; ".join(reasons))
-        return _dedupe(values)
+        return distinct(values)
 
     def _type_variable(self, hint: TypeVar, expanding: tuple[object, ...]) -> list[object]:
         if hint.__constraints__:
-            return _dedupe(
+            return distinct(
                 value for arg in hint.__constraints__ for value in self.values(arg, Constraints(), expanding)
             )
         if hint.__bound__ is not None:
@@ -462,7 +462,7 @@ class _Lister:
             raise UnlistableTypeError(
                 f"{_name(hint)}, which rejects every combination tla-py tried: {type(rejected).__name__}: {rejected}"
             )
-        return _dedupe(built) if any(field.has_default for field in fields) else built
+        return distinct(built) if any(field.has_default for field in fields) else built
 
 
 def _scalar(hint: object) -> list[object] | None:
@@ -509,7 +509,7 @@ def _validated_scalars(hint: object) -> list[object]:
             continue
     if not accepted:
         raise UnlistableTypeError(f"{_name(hint)}, which accepts none of tla-py's values")
-    return _dedupe(accepted)
+    return distinct(accepted)
 
 
 def _is_typeddict(hint: object) -> bool:
@@ -779,11 +779,11 @@ def spread(values: Sequence[object], count: int) -> tuple[object, ...]:
     return tuple(values[index * (len(values) - 1) // (count - 1)] for index in range(count))
 
 
-def _dedupe(values: Iterable[object]) -> list[object]:
+def distinct(values: Iterable[object]) -> list[object]:
     """Drop repeats by type and value, so True and 1 both stay; values need not be hashable.
 
-    Keyed by (type, value) when hashable, else by fingerprint, so a union of large record lists stays
-    linear; a value neither keys falls back to comparing with every kept value it can't key.
+    Keyed by fingerprint, as a class's own __eq__ may leave a field out, or else by (type, value); a value neither
+    keys falls back to comparing with every kept value it can't key.
     """
     kept: list[object] = []
     seen: set[object] = set()
@@ -801,17 +801,15 @@ def _dedupe(values: Iterable[object]) -> list[object]:
 
 
 def _key(value: object) -> object:
-    if isinstance(value, float):
-        return fingerprint(value)  # -0.0 and 0.0 both stay
-    try:
-        key = (type(value), value)
-        hash(key)
-    except TypeError:
-        try:
+    kind = type(value)
+    if kind not in PLAIN_TYPES and kind.__eq__ is not object.__eq__:
+        with contextlib.suppress(UnsupportedValueError):
             return ("fingerprint", fingerprint(value))
-        except UnsupportedValueError:
-            return None
-    return key
+    try:
+        hash(value)
+    except TypeError:
+        return None
+    return kind, value
 
 
 def _subsets(values: Sequence[object], lengths: range) -> Iterator[tuple[object, ...]]:

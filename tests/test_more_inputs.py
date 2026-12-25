@@ -142,6 +142,14 @@ def test_one_value_that_can_not_go_back_does_not_stop_the_others():
     assert (calls.n, len(view)) == (1, 2)
 
 
+def test_an_ordered_dict_put_in_another_order_has_changed():
+    ordered = collections.OrderedDict(a=1, b=2)
+    snapshot = Snapshot([ordered])
+    assert snapshot.is_unchanged()
+    ordered.move_to_end("a")
+    assert not snapshot.is_unchanged()
+
+
 def test_what_a_method_or_a_partial_holds_is_put_back():
     one, other = Calls(1), Calls(1)
     held = [one.twice, functools.partial(print, other)]

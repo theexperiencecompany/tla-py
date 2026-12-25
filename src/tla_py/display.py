@@ -1,8 +1,30 @@
 """Print a state's values so a person can read them: an object without a __repr__ by what it holds."""
 
 from tla_py.fingerprint import instance_fields, is_instance
+from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 
 _CONTAINERS = (list, tuple, set, frozenset, dict)
+
+
+# A call with a whole document in it would fill the screen; the replay command names the call exactly.
+SHOWN = 300
+SHOW_SECONDS = 0.05
+
+
+def shortened(text: str) -> str:
+    """The text on one line, its middle left out when it is long."""
+    text = " ".join(text.split())
+    return text if len(text) <= SHOWN else f"{text[: SHOWN * 2 // 3]} ... {text[-SHOWN // 3 :]}"
+
+
+def show_soon(value: object) -> str:
+    """show(value), or only its class when its own __repr__ takes long or fails."""
+    try:
+        with guarded({}) as guard, time_limit(seconds=SHOW_SECONDS):
+            shown = show(value)
+    except (*CALL_ERRORS, RefusedCallError):
+        return f"<{type(value).__qualname__}>"
+    return f"<{type(value).__qualname__}>" if guard.reason else shown
 
 
 def show(value: object) -> str:

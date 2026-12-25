@@ -13,16 +13,22 @@ import decimal
 import enum
 import functools
 import io
+import logging
 import pathlib
 import re
+import sys
 import types
 import typing
 import uuid
 from collections import deque
 from collections.abc import Callable
 
+from tla_py.copying import LOCKS, times_held, viewed
+
 PLAIN_TYPES = (bool, int, str, bytes)
 VALUE_TYPES = (datetime.date, datetime.time, datetime.timedelta, decimal.Decimal, uuid.UUID, pathlib.PurePath)
+# How deep the calls of one walk may go: about 1,500 objects that each hold the next.
+DEEP = 10_000
 PYDANTIC_EXTRAS = ("__pydantic_extra__", "__pydantic_private__")
 
 
@@ -38,7 +44,15 @@ def fingerprint(value: object, hook: Hook | None = None) -> object:
 
     hook, when given, is asked first at every level and keys any value it returns a key for.
     """
-    return _Walk(hook).key(value)
+    limit = sys.getrecursionlimit()
+    # A parsed page or a linked list is a chain of objects, each a few calls deep.
+    sys.setrecursionlimit(max(limit, DEEP))
+    try:
+        return _Walk(hook).key(value)
+    except RecursionError as error:
+        raise UnsupportedValueError(f"a {type(value).__name__} is nested too deep to compare") from error
+    finally:
+        sys.setrecursionlimit(limit)
 
 
 def fingerprint_each(values: list[object], hook: Hook | None = None) -> tuple[object, ...]:
@@ -69,28 +83,43 @@ def is_instance(value: object) -> bool:
     """True for a class instance whose attributes are its state (not a function, class or module)."""
     if isinstance(value, NOT_INSTANCES):
         return False
-    if hasattr(value, "__dict__") or dataclasses.is_dataclass(value):
+    if stored(value, "__dict__") is not NOTHING or dataclasses.is_dataclass(value):
         return True
     # A class statement's class with __slots__ and no __dict__.
     return bool(type(value).__flags__ & HEAP_TYPE) and any(_slots(base) for base in type(value).__mro__)
 
 
+NOTHING = object()
+
+
+def stored(value: object, name: str) -> object:
+    """An attribute an object holds, or NOTHING, past the class's own __getattr__."""
+    try:
+        return object.__getattribute__(value, name)
+    except Exception:
+        return NOTHING
+
+
+def slots_filled(value: object) -> dict[str, object]:
+    """The slots that hold a value, in the order the classes name them."""
+    found = {name: stored(value, name) for name in instance_slots(value)}
+    return {name: item for name, item in found.items() if item is not NOTHING}
+
+
 def instance_fields(value: object) -> dict[str, object]:
     """An object's attributes; a Pydantic model's private and extra attributes too, when it has any."""
-    if hasattr(value, "__dict__"):
-        fields = dict(vars(value))
+    attributes = stored(value, "__dict__")
+    if attributes is not NOTHING:
         # A class with __slots__ under one without them keeps some attributes in each; Pydantic's own come below.
-        fields |= {
-            name: getattr(value, name) for name in instance_slots(value) if name[:2] != "__" and hasattr(value, name)
-        }
+        in_slots = {name: item for name, item in slots_filled(value).items() if name[:2] != "__"}
+        fields = {**attributes, **in_slots}  # type: ignore[dict-item]
     elif dataclasses.is_dataclass(value):
         fields = {item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
     else:
-        # __slots__ alone: the slots that hold a value, in the order the classes name them.
-        fields = {name: getattr(value, name) for name in instance_slots(value) if hasattr(value, name)}
+        fields = slots_filled(value)
     for name in PYDANTIC_EXTRAS:
-        extra = getattr(value, name, None)
-        if extra:
+        extra = stored(value, name)
+        if extra is not NOTHING and extra:
             fields[name] = extra
     return fields
 
@@ -121,12 +150,27 @@ def _added_attributes(value: object) -> dict[str, object]:
     """What an object of a class derived from a built-in value or container holds beside that value."""
     if type(value) in BUILT_IN or isinstance(value, enum.Enum) or not isinstance(value, tuple(BUILT_IN)):
         return {}
-    return instance_fields(value) if hasattr(value, "__dict__") or any(map(_slots, type(value).__mro__)) else {}
+    has_any = stored(value, "__dict__") is not NOTHING or any(map(_slots, type(value).__mro__))
+    return instance_fields(value) if has_any else {}
 
 
 def _slots(cls: type) -> tuple[str, ...]:
     slots = vars(cls).get("__slots__", ())
     return (slots,) if isinstance(slots, str) else tuple(slots)
+
+
+def top_level_key(value: object) -> object:
+    """The key of a value a file holds in a name of its own.
+
+    One with a lock, a module or a logger in it is there to serve the program, as a metric or a client is, and
+    counting each change to it as a new state would leave no search an end.
+    """
+
+    def refuse(part: object) -> None:
+        if isinstance(part, (*LOCKS, types.ModuleType, types.MappingProxyType, logging.Logger)):
+            raise UnsupportedValueError(f"it holds a {type(part).__name__}, so it is no state of the model")
+
+    return fingerprint(value, refuse)
 
 
 class _Walk:
@@ -161,6 +205,14 @@ class _Walk:
             return ("Pattern", value.pattern, value.flags)
         if isinstance(value, type | types.FunctionType | types.BuiltinFunctionType):
             return ("callable", getattr(value, "__module__", ""), getattr(value, "__qualname__", repr(value)))
+        if isinstance(value, types.ModuleType | logging.Logger):
+            return (type(value).__name__, value.__name__ if isinstance(value, types.ModuleType) else value.name)
+        if isinstance(value, types.MappingProxyType):
+            return ("mappingproxy", self.key(viewed(value)))
+        if isinstance(value, LOCKS):
+            if id(value) in self.numbers:
+                return ("ref", self.numbers[id(value)])
+            return (type(value).__name__, self._number(value), times_held(value))
         if isinstance(value, io.BytesIO | io.StringIO | bytearray | functools.partial):
             if id(value) in self.numbers:
                 return ("ref", self.numbers[id(value)])

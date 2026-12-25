@@ -6,8 +6,10 @@ import os
 import queue
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from tla_py.tlc_jar import find_jar
@@ -70,9 +72,9 @@ def java_identity(java: str) -> tuple[str, ...]:
     return tuple(f"{name}={properties.get(name, '')}" for name in JAVA_IDENTITY)
 
 
-def tlc_command(java: str, *arguments: str) -> list[str]:
-    """Run TLC from the pinned jar with these arguments."""
-    return [java, *JVM_OPTIONS, "-cp", str(find_jar()), "tlc2.TLC", *arguments]
+def tlc_command(java: str, *arguments: str, scratch: str | Path) -> list[str]:
+    """Run TLC from the pinned jar with these arguments; it unpacks modules into scratch and never removes them."""
+    return [java, *JVM_OPTIONS, f"-Djava.io.tmpdir={scratch}", "-cp", str(find_jar()), "tlc2.TLC", *arguments]
 
 
 def search_workers() -> int:
@@ -100,18 +102,25 @@ def search(
     first. Both run at once: a pass from the parallel run is the answer, anything else is the
     single worker's. The parallel run starts only once the single one has run RACE_AFTER_SECONDS.
     """
+    with tempfile.TemporaryDirectory(prefix="tla-py-java-", ignore_cleanup_errors=True) as scratch:
+        return _raced(functools.partial(_command, java, directory, Path(scratch)), directory, settings)
+
+
+def _raced(
+    command: Callable[[int], list[str]], directory: Path, settings: ModelTlcSettings
+) -> tuple[str, dict[str, float]]:
     arguments = list(settings.arguments)
     if settings.is_single_run:
         # Only a simulation may spread over workers: a search's verdict must come from one breadth-first worker.
         workers = (settings.workers or 1) if settings.is_simulation else 1
-        return _Run(_command(java, directory, workers) + arguments).wait()
+        return _Run(command(workers) + arguments).wait()
     workers = settings.workers or search_workers()
-    single = _Run(_command(java, directory, 1) + _dump(directory, 1) + arguments)
+    single = _Run(command(1) + _dump(directory, 1) + arguments)
     finished: queue.Queue[_Run] = queue.Queue()
     single.notify(finished)
     if workers == 1 or _exits_within(finished, RACE_AFTER_SECONDS):
         return _answer(single, directory, 1)
-    parallel = _Run(_command(java, directory, workers) + _dump(directory, workers) + arguments)
+    parallel = _Run(command(workers) + _dump(directory, workers) + arguments)
     parallel.notify(finished)
     first = finished.get()
     if first is parallel and PASSED_LINE in parallel.output():
@@ -143,7 +152,7 @@ def _exits_within(finished: "queue.Queue[_Run]", seconds: float) -> bool:
     return True
 
 
-def _command(java: str, directory: Path, workers: int) -> list[str]:
+def _command(java: str, directory: Path, scratch: Path, workers: int) -> list[str]:
     return tlc_command(
         java,
         *SEARCH_OPTIONS,
@@ -152,6 +161,7 @@ def _command(java: str, directory: Path, workers: int) -> list[str]:
         "-metadir",
         str(directory / f"states-{workers}"),
         str(directory / f"{MODULE_NAME}.tla"),
+        scratch=scratch,
     )
 
 

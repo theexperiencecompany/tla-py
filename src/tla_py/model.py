@@ -13,20 +13,25 @@ import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
+from tla_py.display import show_soon
 from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.fingerprint import NOTHING, UnsupportedValueError, stored, top_level_key
 from tla_py.guard import CALL_ERRORS
 from tla_py.hints import type_hints
 from tla_py.outside import Outside
 from tla_py.properties import KIND_ATTRIBUTE, DeclarationError, Declarations, PropertyKind, read_declarations
 from tla_py.realcode import EXPECTED_ATTRIBUTE, MAX_CALLS_ATTRIBUTE, METHOD_ATTRIBUTE, environment_of
-from tla_py.signatures import arguments_of, parameter_domains, rests_on_a_guess
+from tla_py.signatures import arguments_of, calls_seen, parameter_domains, rests_on_a_guess
 from tla_py.toplevel import live_definitions
 from tla_py.trials import settled
 from tla_py.writes import state_writes
+
+if TYPE_CHECKING:
+    from tla_py.recorded import Recorded
 
 State = dict[str, object]
 
@@ -52,6 +57,8 @@ class Action:
     # The def it runs, and whether tla-py worked out what some parameter takes: then an error may be the guess's.
     definition: types.FunctionType | None = None
     is_guessed: bool = False
+    # Each argument list with its label, by its id: a search names the same call in every state.
+    labels: dict[int, tuple[tuple[object, ...], str]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def is_sampled(self) -> bool:
@@ -82,9 +89,11 @@ class Action:
         return self.function(*positional, **keywords)
 
     def label(self, arguments: tuple[object, ...]) -> str:
-        positional, keywords = self._split(arguments)
-        shown = [repr(value) for value in positional] + [f"{name}={value!r}" for name, value in keywords.items()]
-        return f"{self.name}({', '.join(shown)})"
+        if id(arguments) not in self.labels:
+            positional, keywords = self._split(arguments)
+            shown = [*map(show_soon, positional), *(f"{name}={show_soon(value)}" for name, value in keywords.items())]
+            self.labels[id(arguments)] = (arguments, f"{self.name}({', '.join(shown)})")
+        return self.labels[id(arguments)][1]
 
 
 @dataclass(frozen=True)
@@ -121,11 +130,17 @@ class Model:
     is_guessed: bool = False
     # The project's values the search doesn't track, which a check must leave as they were, and its caches.
     untouched: Outside = field(default_factory=Outside)
+    # What the project's tests called the code with, when they were run for it.
+    recorded: "Recorded | None" = None
 
     @property
     def is_async(self) -> bool:
         """True when some action starts an async call, so states hold tasks in flight."""
         return any(action.is_async for action in self.actions)
+
+    @property
+    def has_rules(self) -> bool:
+        return bool(self.properties or self.declarations.temporal or self.declarations.step_rules)
 
     def restore(self, state: State) -> None:
         """Bind the module's globals to a fresh copy of the state."""
@@ -139,13 +154,13 @@ class Model:
         return {name: getattr(self.module, name) for name in self.state_names}
 
 
-def load_model(path: Path) -> Model:
-    """Import the file and classify every top-level name in it."""
+def load_model(path: Path, recorded: "Recorded | None" = None) -> Model:
+    """Import the file and classify every top-level name in it; the file its tests ran on is not imported again."""
     # Tracebacks name the absolute path; telling the model's own raise apart depends on matching it.
     path = path.resolve()
     source = path.read_text()
     tree = ast.parse(source, filename=str(path))
-    module = _import(path)
+    module = (recorded.modules.get(path) if recorded else None) or import_file(path)
 
     statements = live_definitions(tree, module)
     function_nodes = _function_nodes(statements)
@@ -179,7 +194,8 @@ def load_model(path: Path) -> Model:
     methods = {
         name: value
         for name in _assigned_names(statements)
-        if isinstance(value := getattr(module, name, None), types.MethodType) or hasattr(value, METHOD_ATTRIBUTE)
+        if isinstance(value := getattr(module, name, None), types.MethodType)
+        or stored(value, METHOD_ATTRIBUTE) is not NOTHING
     }
     for name, value in methods.items():
         declarations = _with_method_mark(declarations, name, value)
@@ -210,8 +226,16 @@ def load_model(path: Path) -> Model:
             continue
         targets[name] = target
         parameters = inspect.signature(target.call).parameters
-        is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
-        if not is_rule and (reason := _why_not_a_rule(name, target, declarations, writes.get(name, frozenset()))):
+        if recorded is None:
+            is_rule = _is_rule(name, target, declarations, is_method=name in methods, writes=bool(writes.get(name)))
+        else:
+            # A project's own code: is_windows() is an answer and not a promise, so only a mark makes a rule.
+            is_rule = name in declarations.invariants
+        if (
+            recorded is None
+            and not is_rule
+            and (reason := _why_not_a_rule(name, target, declarations, writes.get(name, frozenset())))
+        ):
             unmarked_rules.append((name, reason))
         if is_rule is None:
             continue
@@ -223,7 +247,7 @@ def load_model(path: Path) -> Model:
         found: list[str] = [target.note] if target.note else []
         try:
             domains = parameter_domains(target.definition, parameters, found)
-            argument_lists = arguments_of(domains, found)
+            argument_lists = arguments_of(domains, found, calls_seen(target.definition, parameters))
         except UnlistableTypeError as error:
             skipped.append((name, str(error)))
             continue
@@ -240,6 +264,10 @@ def load_model(path: Path) -> Model:
         if name not in action_names:
             raise ModelError(f"{name} is declared fair, but it is no action tla-py calls")
 
+    if recorded is not None and outside.has_values:
+        constants = outside.add_constants(module, {*written, *unset_values})
+        state_names = tuple(name for name in state_names if name not in constants)
+        base = {name: value for name, value in base.items() if name not in constants}
     starts, is_every = combined(list(unset_values.values()))
     if not is_every:
         notes["starting states"] = (f"{len(starts)}, a sample of what {', '.join(unset_values)} may hold",)
@@ -264,6 +292,7 @@ def load_model(path: Path) -> Model:
             unmarked_rules=tuple(unmarked_rules),
             untouched=outside,
             is_guessed=rests_on_a_guess(unset_notes),
+            recorded=recorded,
         ),
         is_guarded=True,
     )
@@ -343,7 +372,12 @@ def _method_target(name: str, value: object, module: types.ModuleType, state_nam
     return Target(call, inspect.unwrap(method.__func__), "", runs_definition_only=False, kind=CallKind.METHOD)
 
 
-def _import(path: Path) -> types.ModuleType:
+# What the module of a file outside any package is named, before the file's own name.
+OUTSIDE_PACKAGE = "tla_py_model_"
+
+
+def import_file(path: Path) -> types.ModuleType:
+    """Import a file, by its dotted name when it is inside a package."""
     package_root = _package_root(path)
     if package_root != path.parent:
         # Inside a package: import it by its dotted name so relative imports resolve.
@@ -355,7 +389,7 @@ def _import(path: Path) -> types.ModuleType:
     # As python model.py does: the files next to the model can be imported.
     if str(path.parent) not in sys.path:
         sys.path.insert(0, str(path.parent))
-    name = f"tla_py_model_{path.stem}"
+    name = f"{OUTSIDE_PACKAGE}{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ModelError(f"can't import {path}")
@@ -403,7 +437,7 @@ def _is_data(value: object) -> bool:
 def _untrackable(value: object) -> str:
     """Return why tla-py can't copy and compare a value across states, or an empty string."""
     try:
-        fingerprint(copy.deepcopy(value))
+        top_level_key(copy.deepcopy(value))
     except (UnsupportedValueError, TypeError) as error:
         return str(error)
     except CALL_ERRORS as error:

@@ -142,6 +142,37 @@ def test_one_value_that_can_not_go_back_does_not_stop_the_others():
     assert (calls.n, len(view)) == (1, 2)
 
 
+class Figure:
+    __slots__ = ("sides",)
+
+
+class Square(Figure):
+    __slots__ = ("size",)
+
+    def __init__(self) -> None:
+        self.size = 1
+
+    @property
+    def sides(self) -> int:
+        return 4
+
+
+def test_a_slot_a_property_hides_is_left_alone():
+    square = Square()
+    snapshot = Snapshot([[square]])
+    square.size = 2
+    snapshot.restore()
+    assert (square.size, square.sides) == (1, 4)
+
+
+def test_an_ordered_dict_put_in_another_order_has_changed():
+    ordered = collections.OrderedDict(a=1, b=2)
+    snapshot = Snapshot([ordered])
+    assert snapshot.is_unchanged()
+    ordered.move_to_end("a")
+    assert not snapshot.is_unchanged()
+
+
 def test_what_a_method_or_a_partial_holds_is_put_back():
     one, other = Calls(1), Calls(1)
     held = [one.twice, functools.partial(print, other)]

@@ -9,32 +9,37 @@ import ast
 import copy
 import functools
 import inspect
+import itertools
 import types
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tla_py.domains import UnlistableTypeError, distinct, spread
 from tla_py.evidence import MAX_DEEP, Evidence, Guess, evidence_of
 from tla_py.fingerprint import instance_fields, is_instance
-from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent, time_limit
+from tla_py.guard import CALL_ERRORS, TOO_LONG, RefusedCallError, guarded, silent, time_limit
 from tla_py.raising import is_raised_by_statement, place_of
-from tla_py.signatures import arguments_of, calls_seen, parameter_domains
+from tla_py.signatures import SEEN_LISTS, arguments_of, calls_seen, parameter_domains
 from tla_py.usage import Use
 from tla_py.varied import UnusableError, variations
 
 if TYPE_CHECKING:
-    from tla_py.model import Action, Model
+    from tla_py.model import Action, Model, State
 
 ROUNDS = 8
 CALLS = 8
 CALL_SECONDS = 0.25
 # How many of the tests' calls are made again, to find the few that between them do all the others do.
 SEEN_AGAIN = 600
+# On how many of the objects its tests made a call is tried before it counts as one that can't be made.
+RECEIVERS = 12
 # A guess stands when at least this share of its calls end the way a call may.
 ENOUGH = 0.5
 MAX_STEPS = 50
+# The most parts of its arguments looked at, to tell a caller's value from one the code made.
+MOST_PARTS = 2_000
 PACKAGE = str(Path(__file__).resolve().parent)
 
 
@@ -44,6 +49,8 @@ class Ending:
 
     arguments: tuple[object, ...]
     error: BaseException | None
+    # What was passed, before the call could change it.
+    passed: Mapping[int, object] = field(default_factory=dict)
 
 
 class GuessRefusedError(Exception):
@@ -66,7 +73,7 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
             actions.append(action)
             continue
         with model.untouched.watching():
-            found = _settle(model, action) if model.recorded is None or model.has_rules else _as_tested(model, action)
+            found = _as_tested(model, action) if _goes_by_tests(model, action) else _settle(model, action)
         if isinstance(found, str):
             skipped.append((action.name, found))
             notes.pop(action.name, None)
@@ -81,15 +88,30 @@ def settled(model: "Model", *, is_guarded: bool = False) -> "Model":
     return replace(model, actions=tuple(actions), skipped=tuple(skipped), notes=notes)
 
 
+def _goes_by_tests(model: "Model", action: "Action") -> bool:
+    """Whether an action gets only calls like those its tests make.
+
+    With no rule, a crash counts only for a call someone makes. With one, what the tests pass is no guess, as what
+    tla-py works out for a function without type hints is, so there a broken rule is a verdict.
+    """
+    if model.recorded is None or not model.has_rules:
+        return model.recorded is not None
+    return action.is_guessed and bool(calls_seen(action.definition, inspect.signature(action.function).parameters))
+
+
 def _as_tested(model: "Model", action: "Action") -> "tuple[Action, tuple[str, ...]] | str":
-    """The action with calls like those its tests make: with no rule, a crash counts only for a call someone makes."""
+    """The action with calls like those its tests make."""
     seen = calls_seen(action.definition, inspect.signature(action.function).parameters)
     if not seen:
         return "its tests never call it, and it has no type hints" if action.is_guessed else _settle(model, action)
     kept, refused = _with_variations(model, action, seen)
+    said = [note for note in model.notes.get(action.name, ()) if isinstance(note, Guess)]
+    if model.has_rules:
+        # Two calls that run the same lines may leave states a rule tells apart.
+        every = tuple(distinct([*spread(seen, SEEN_LISTS // 4), *kept]))
+        return _without_refused_calls(model, replace(action, argument_lists=every, is_guessed=False), tuple(said))
     if not kept:
         return next(iter(refused), "none of the calls its tests make can be made again")
-    said = [note for note in model.notes.get(action.name, ()) if isinstance(note, Guess)]
     if refused:
         said.append(f"without {len(refused):,} calls like the ones its tests make: {refused[0]}")
     return replace(action, argument_lists=tuple(kept), is_guessed=False), tuple(said)
@@ -109,7 +131,7 @@ def _with_variations(
         if ending.error is None:
             return None
         # A refusal of the argument itself doesn't stand for one of a value the code made from it.
-        is_refusal = refuses_what_was_passed(ending.error, ending.arguments)
+        is_refusal = refuses_what_was_passed(ending.error, ending.passed)
         return type(ending.error), place_of(ending.error), is_refusal
 
     return variations(action.name, spread(seen, SEEN_AGAIN), failure), refused
@@ -118,11 +140,18 @@ def _with_variations(
 def _under_guard(function: Callable[..., object]) -> Callable[..., object]:
     @functools.wraps(function)
     def call(*arguments: object, **keywords: object) -> object:
-        try:
-            with guarded({}), time_limit():
-                return function(*arguments, **keywords)
-        except RefusedCallError as error:
-            raise GuessRefusedError(f"{function.__name__} was stopped: {error}") from error
+        result, failure = None, None
+        with guarded({}) as guard, time_limit():
+            try:
+                result = function(*arguments, **keywords)
+            except (*CALL_ERRORS, RefusedCallError) as error:
+                failure = error
+        # Also when the code swallowed the refusal and went on, or failed for it: no real call would.
+        if guard.reason:
+            raise GuessRefusedError(f"{function.__name__} was stopped: {guard.reason}") from failure
+        if failure is not None:
+            raise failure
+        return result
 
     return call
 
@@ -200,25 +229,45 @@ def _try(model: "Model", action: "Action") -> Iterator[Ending | str]:
 
 
 def _ending(model: "Model", action: "Action", argument_list: tuple[object, ...]) -> Ending | str:
-    """How one call from the first state ends, or why it can't be made."""
-    model.restore(model.initial_states[0])
+    """How one call ends, from the first state that lets it be made, or why none does.
+
+    One of the objects the tests made may write a file where another returns at once.
+    """
+    refusal = ""
+    states = model.initial_states[:RECEIVERS] if model.recorded is not None else model.initial_states[:1]
+    for state in states:
+        ending = _ending_from(state, model, action, argument_list)
+        if not isinstance(ending, str):
+            return ending
+        refusal = refusal or ending
+        if ending.startswith(TOO_LONG):
+            break
+    return refusal
+
+
+def _ending_from(state: "State", model: "Model", action: "Action", argument_list: tuple[object, ...]) -> Ending | str:
+    model.restore(state)
     arguments: tuple[object, ...] | None = None
     try:
-        with silent(), guarded({}), time_limit(seconds=CALL_SECONDS):
+        with silent(), guarded({}) as guard, time_limit(seconds=CALL_SECONDS):
             # Inside the guard too: copying runs the code of the inputs' classes.
             arguments = copy.deepcopy(argument_list)
+            passed = parts_of(arguments)
             result = action.call_with(arguments)
             if inspect.iscoroutine(result):
                 _run(result)
     except RefusedCallError as error:
         return str(error)
     except CALL_ERRORS as error:
+        if guard.reason:
+            return guard.reason
         if arguments is None:
             return f"tla-py can't copy the inputs it worked out for it: {error}"
-        return Ending(arguments, None if is_raised_by_statement(error) else error)
+        return Ending(arguments, None if is_raised_by_statement(error) else error, passed)
     finally:
         model.untouched.restore()
-    return Ending(arguments, None)
+    # Code that swallows a refusal goes on as no real call would.
+    return guard.reason or Ending(arguments, None)
 
 
 def _run(coroutine: types.CoroutineType) -> None:
@@ -290,12 +339,32 @@ def _parts(value: object, use: Use) -> Iterator[tuple[object, Use]]:
                 yield from _parts(item, use.attributes[name])
 
 
-def refuses_what_was_passed(error: BaseException, given: tuple[object, ...]) -> bool:
-    """Whether Python refused a value a caller passed as it was: float("x"), or a key the caller's dict lacks."""
-    if not isinstance(error, ValueError | KeyError):
+def refuses_what_was_passed(error: BaseException, passed: Mapping[int, object]) -> bool:
+    """Whether Python refused a value a caller passed as it was: float("x"), or a key or an index nothing has."""
+    if not isinstance(error, ValueError | LookupError):
         return False
-    passed = {id(part) for value in given for part in _everything_in(value)}
-    return any(id(value) in passed for value in values_at_fault(error))
+    refused = next(_read_at(error, _looked_up), [])
+    if isinstance(error, IndexError):
+        # The first or the last of nothing is about the list, whoever chose the index.
+        refused = [index for index in refused if index not in (0, -1)]
+    else:
+        refused = [*refused, *values_at_fault(error)]
+    return any(is_among(value, passed) for value in refused)
+
+
+def is_among(value: object, passed: Mapping[int, object]) -> bool:
+    """Whether a value was passed, or a number or text equal to it: Python's own code hands on a new one."""
+    if id(value) in passed:
+        return True
+    return type(value) in (int, float, str, bytes) and any(
+        type(part) is type(value) and part == value for part in passed.values()
+    )
+
+
+def parts_of(arguments: tuple[object, ...]) -> dict[int, object]:
+    """What a caller passes, by id, with what is in it: noted before the call, which may put things of its own there."""
+    parts = itertools.chain.from_iterable(map(_everything_in, arguments))
+    return {id(part): part for part in itertools.islice(parts, MOST_PARTS)}
 
 
 def _everything_in(value: object, deep: int = 0) -> Iterator[object]:
@@ -307,6 +376,11 @@ def _everything_in(value: object, deep: int = 0) -> Iterator[object]:
 
 def values_at_fault(error: BaseException | None) -> list[object]:
     """The values the expression that raised works on, in the innermost call where one can be read."""
+    return next(filter(None, _read_at(error, _operands)), [])
+
+
+def _read_at(error: BaseException | None, wanted: Callable[[ast.AST | None], list[ast.expr]]) -> Iterator[list[object]]:
+    """What can be read of the wanted parts of the expression that raised, from the innermost call out."""
     traces = []
     trace = error.__traceback__ if error is not None else None
     while trace is not None:
@@ -318,9 +392,16 @@ def values_at_fault(error: BaseException | None) -> list[object]:
         positions = list(code.co_positions())
         place = positions[trace.tb_lasti // 2] if trace.tb_lasti // 2 < len(positions) else (None,) * 4
         node = _expression_at(code.co_filename, place)
-        found = [value for operand in _operands(node) for value in _read(operand, trace.tb_frame.f_locals)]
-        if found:
-            return found
+        yield [value for part in wanted(node) for value in _read(part, trace.tb_frame.f_locals)]
+
+
+def _looked_up(node: ast.AST | None) -> list[ast.expr]:
+    """The key or index an expression looks up as it was given: items[index] or items.pop(index), not items[n - 1]."""
+    match node:
+        case ast.Subscript(slice=ast.Name() as index):
+            return [index]
+        case ast.Call(args=arguments):
+            return [argument for argument in arguments if isinstance(argument, ast.Name)]
     return []
 
 
@@ -337,7 +418,8 @@ def _operands(node: ast.AST | None) -> list[ast.expr]:
             return [value]
         case ast.Call(func=function, args=arguments, keywords=keywords):
             holder = [function.value] if isinstance(function, ast.Attribute) else []
-            return [function, *holder, *arguments, *(keyword.value for keyword in keywords)]
+            named = [keyword.value if keyword.arg else ast.Starred(keyword.value) for keyword in keywords]
+            return [function, *holder, *arguments, *named]
         case ast.Name() | ast.Attribute():
             return [node]
     return []
@@ -348,7 +430,9 @@ def _read(node: ast.expr, names: dict[str, object]) -> list[object]:
     if isinstance(node, ast.Name):
         return [names[node.id]] if node.id in names else []
     if isinstance(node, ast.Starred):
-        return _read(node.value, names)
+        # A function's own *args and **options are new, but hold what its caller passed.
+        spread = _read(node.value, names)
+        return [*spread, *(item for value in spread for item in _everything_in(value))]
     if isinstance(node, ast.BinOp):
         # What it was computed from answers for it.
         return [*_read(node.left, names), *_read(node.right, names)]

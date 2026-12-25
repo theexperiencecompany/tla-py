@@ -25,14 +25,14 @@ import sysconfig
 import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
 
 from tla_py import determinism
+from tla_py.copying import as_shown
 from tla_py.determinism import CLOCK_EPOCH, clock, streams
 from tla_py.fingerprint import UnsupportedValueError, fingerprint, fingerprint_each
 from tla_py.guard import CALL_ERRORS
 from tla_py.loop import CheckedLoop
-from tla_py.model import Action, Model, State
+from tla_py.model import Action, Model, State, package_root
 from tla_py.realcode import (
     EXPECTED_ATTRIBUTE,
     IO_CODE,
@@ -44,7 +44,7 @@ from tla_py.realcode import (
 )
 from tla_py.realcode import step as io_step
 from tla_py.schedule import Call, Fire, Resume, Settle, Start, Tick, Transition
-from tla_py.task_keys import StateWalk
+from tla_py.task_keys import StateWalk, awaited_by, called_in, is_from_asyncio, suspended_in, wired_to
 from tla_py.verdict import ModelBehaviorError, describe_error, is_user_throw
 
 ASYNCIO_DIRECTORY = os.path.dirname(asyncio.__file__)
@@ -58,6 +58,7 @@ ASYNCIO_PRIMITIVES = (
 )
 LIST_ITERATOR = type(iter([]))
 DICT_ITERATORS = (type(iter({})), type(iter({}.values())), type(iter({}.items())))
+SET_ITERATOR = type(iter(set()))
 ITERATOR_TYPES = tuple(
     type(iterator)
     for iterator in (
@@ -67,6 +68,7 @@ ITERATOR_TYPES = tuple(
         iter({}),
         iter({}.values()),
         iter({}.items()),
+        iter(set()),
     )
 )
 BAD_YIELD = "got bad yield"
@@ -226,7 +228,7 @@ class Run:
     ) -> None:
         self.model = model
         self.every_order = every_order
-        self.own_code = str(_package_root(model.path))
+        self.own_code = str(package_root(model.path))
         self.loop = loop
         self.max_tasks = max_tasks
         self.tasks: list[_Task | None] = [None] * max_tasks
@@ -613,28 +615,26 @@ class Run:
             parts.append(f"waits on {pending.description()}")
         return f": {'; '.join(parts)}" if parts else ""
 
-    def _chain(self, task: _Task) -> tuple[list[object], object]:
-        """The task's frames, outermost first, and what the innermost one awaits."""
+    def _chain(self, task: _Task) -> tuple[list[object], list[object]]:
+        """The task's frames, outermost first, and what else it awaits through or in that is no future or I/O call."""
         frames: list[object] = []
+        others: list[object] = []
         current: object = task.coroutine
-        while True:
-            current = _unwrap_async_step(current)
-            code = _code_of(current)
-            if code is None or _is_leaf_code(code):
-                return frames, current
+        while (code := _code_of(current)) is not None and code is not IO_CODE:
             frames.append(current)
-            current = _awaited_by(current)
+            current, *held = awaited_by(current)
+            others += held
+        if code is None and current is not None and not isinstance(current, asyncio.Future):
+            others.append(current)
+        return frames, others
 
     def _frames(self, task: _Task) -> list[object]:
-        return self._chain(task)[0]
+        """The task's frames that are not asyncio's own, outermost first."""
+        return [frame for frame in self._chain(task)[0] if not _is_asyncio_code(_code_of(frame))]  # type: ignore[arg-type]
 
     def _pending(self, task: _Task) -> Pending | None:
-        """The I/O request a task waits on, if it waits on one."""
-        _frames, leaf = self._chain(task)
-        if _code_of(leaf) is IO_CODE:
-            found = leaf.cr_frame.f_locals.get("pending")  # type: ignore[union-attr]
-            return found if isinstance(found, Pending) else None
-        return None
+        """The I/O request a task waits on, if it waits on one, whatever it awaits it through."""
+        return getattr(task.task._fut_waiter, "__tla_pending__", None)  # type: ignore[attr-defined]
 
     def _is_runnable(self, task: _Task) -> bool:
         if task.task.done():
@@ -710,7 +710,15 @@ class Run:
     def globals(self) -> State:
         """The module state as values, each lock as a LockState; then each stand-in's contents and the time."""
         # One copy of every name, so two names that hold one list hold one list in the copy too.
-        state: State = copy.deepcopy(dict(zip(self.model.state_names, self._module_values(), strict=True)))
+        held = dict(zip(self.model.state_names, self._module_values(), strict=True))
+        try:
+            with as_shown():
+                state: State = copy.deepcopy(held)
+        except TypeError as error:
+            raise UnkeyableValueError(
+                f"module state can't be copied to show it: {error}. Declare it with tla_py.opaque(...) if it never "
+                "changes, or tla_py.environment(...) if it does I/O"
+            ) from error
         if self.environment is not None:
             state.update(self.environment.show())
         if clock.elapsed():
@@ -740,12 +748,11 @@ class Run:
             None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
             for task in self.tasks
         )
-        children = tuple(
-            sorted(
-                ((child.name, self._task_key(child, walk)) for child in self.children if not child.task.done()),
-                key=lambda item: item[0],
-            )
-        )
+        # By name, not in the order they were created, as the walk numbers what it meets.
+        unfinished = sorted((child for child in self.children if not child.task.done()), key=lambda child: child.name)
+        children: tuple[object, ...] = tuple((child.name, self._task_key(child, walk)) for child in unfinished)
+        if later := self._called_later():
+            children = (*children, ("later", self._keyed(later, "a call the loop makes later", walk)))
         module_key, tasks, children = walk.resolve((module, tasks, children))  # type: ignore[misc]
         time_key = (self.clock_steps_left, clock.now()) if self.loop.timers() or self.environment else ()
         drawn = streams.positions()
@@ -759,8 +766,10 @@ class Run:
 
     def state_key(self) -> object:
         """What a rule can read and so must not change: module state, the stand-ins and the calls made."""
+        walk = StateWalk(self._hook, self.task_name, self._frame_contents)
+        module = walk.resolve(tuple(walk.key(value) for value in self._module_values()))
         environment = () if self.environment is None else self.environment.key()
-        return (key_of(self.globals(), self.model, self.environment), environment, tuple(sorted(self.calls.items())))
+        return (module, environment, clock.elapsed(), tuple(sorted(self.calls.items())))
 
     def key(self) -> object:
         """Everything that decides what this configuration does next, as a fingerprint the search stores.
@@ -804,7 +813,7 @@ class Run:
         return _value_hook(item, self.model, self.environment)
 
     def _task_key(self, task: _Task, walk: StateWalk) -> tuple[object, ...]:
-        frames = self._frames(task)
+        frames, others = self._chain(task)
         key: tuple[object, ...] = tuple(
             (
                 _code_of(frame).co_filename,  # type: ignore[union-attr]
@@ -814,6 +823,10 @@ class Run:
             )
             for frame in frames
         )
+        key += tuple(self._keyed(item, f"what {task.label()} awaits", walk) for item in others)
+        if wired := wired_to(task.task):
+            key += (("then", self._keyed(wired, f"what runs once {task.label()} is done", walk)),)
+        key += (walk.key(task.task.get_context()),)
         pending = self._pending(task)
         if pending is not None:
             request = (
@@ -849,19 +862,44 @@ class Run:
                 "holds state, tla_py.opaque(...) if it never changes, or tla_py.environment(...) if it does I/O"
             ) from error
 
-    def _frame_contents(self, frame: object, walk: StateWalk) -> tuple[object, object, object]:
+    def _frame_contents(self, frame: object, walk: StateWalk) -> tuple[object, ...]:
         """Key a frame's locals, its evaluation stack, and the exception its except clause handles."""
         values, stack, handled = _frame_parts(frame)
         code = _code_of(frame)
+        if code is IO_CODE:
+            return (self._call_key(values, walk),)
         where = f"{code.co_qualname} ({code.co_filename.rsplit('/', 1)[-1]}:{_frame_of(frame).f_lineno})"  # type: ignore[union-attr]
+        named = self._named_primitives() if _is_asyncio_code(code) else {}  # type: ignore[arg-type]
         locals_key = tuple(
-            (name, self._keyed(value, f"local {name} in {where}", walk)) for name, value in values.items()
+            (name, named.get(id(value)) or self._keyed(value, f"local {name} in {where}", walk))
+            for name, value in values.items()
         )
         handled_key = None if handled is None else self._keyed(handled, f"the exception {where} handles", walk)
-        return locals_key, tuple(self._stack_key(item, where, walk) for item in stack), handled_key
+        awaited = suspended_in(frame)
+        return locals_key, tuple(self._stack_key(item, awaited, where, walk) for item in stack), handled_key
 
-    def _stack_key(self, item: object, where: str, walk: StateWalk) -> object:
-        if _is_awaiting(item):
+    def _call_key(self, values: dict[str, object], walk: StateWalk) -> object:
+        """Key an I/O call that something other than a task holds: what it asks, and the answer once there is one."""
+        point, pending = values["point"], values.get("pending")
+        asked = (point.name, values["arguments"], values["keywords"])  # type: ignore[attr-defined]
+        answer = () if pending is None else (pending.is_settled, pending.result, pending.error)  # type: ignore[attr-defined]
+        return self._keyed((*asked, *answer), f"a call of {point.name}", walk)  # type: ignore[attr-defined]
+
+    def _called_later(self) -> tuple[object, ...]:
+        """When and with what the loop calls what code gave it; asyncio's own timers are in the frames that wait."""
+        return tuple(
+            (timer.when(), timer._args, *called_in(timer._callback, timer._context))  # type: ignore[attr-defined]
+            for timer in self.loop.timers()
+            if not is_from_asyncio(timer._callback)  # type: ignore[attr-defined]
+        )
+
+    def _named_primitives(self) -> dict[int, object]:
+        """The asyncio primitives that are module variables, whose key says what they hold and who waits, by address."""
+        values = ((name, getattr(self.model.module, name)) for name in self.model.state_names)
+        return {id(value): ("variable", name) for name, value in values if isinstance(value, ASYNCIO_PRIMITIVES)}
+
+    def _stack_key(self, item: object, awaited: object, where: str, walk: StateWalk) -> object:
+        if item is awaited:
             return ("awaiting",)
         if isinstance(item, types.MethodType) and isinstance(item.__self__, asyncio.Lock):
             return ("lock-exit",)
@@ -936,16 +974,8 @@ def _is_own_code(filename: str, own_code: str) -> bool:
     return filename.startswith(own_code) and not filename.startswith(LIBRARY_DIRECTORIES)
 
 
-def _package_root(path: Path) -> Path:
-    """The directory a model's own code lives under: the first above it that is not a package."""
-    root = path.parent
-    while (root / "__init__.py").exists():
-        root = root.parent
-    return root
-
-
-def _is_leaf_code(code: types.CodeType) -> bool:
-    return code is IO_CODE or code.co_filename.startswith(ASYNCIO_DIRECTORY)
+def _is_asyncio_code(code: types.CodeType) -> bool:
+    return code.co_filename.startswith(ASYNCIO_DIRECTORY)
 
 
 def _code_of(value: object) -> types.CodeType | None:
@@ -962,27 +992,6 @@ def _frame_of(value: object) -> types.FrameType | None:
         if frame is not None:
             return frame
     return None
-
-
-def _awaited_by(value: object) -> object:
-    for attribute in ("cr_await", "gi_yieldfrom", "ag_await"):
-        if hasattr(value, attribute):
-            return getattr(value, attribute)
-    return None
-
-
-def _is_async_step(value: object) -> bool:
-    return type(value).__name__ in ("async_generator_asend", "async_generator_athrow")
-
-
-def _unwrap_async_step(value: object) -> object:
-    """An async for awaits a step object of the async generator; the generator itself is what runs."""
-    if _is_async_step(value):
-        return next(
-            (item for item in gc.get_referents(value) if isinstance(item, types.AsyncGeneratorType)),
-            value,
-        )
-    return value
 
 
 def _frame_parts(frame: object) -> tuple[dict[str, object], list[object], object]:
@@ -1006,42 +1015,37 @@ def _frame_parts(frame: object) -> tuple[dict[str, object], list[object], object
     if ctypes.c_void_p.from_address(id(frame) + _exception_slot_offset()).value is not None and stack:
         handled = stack.pop()
     # In the code's own order: Python 3.12 caches f_locals, so its order depends on when it was first read.
-    values = {name: values[name] for name in (*code.co_varnames, *code.co_cellvars) if name in values}
+    names = (*code.co_varnames, *code.co_cellvars, *code.co_freevars)
+    values = {name: values[name] for name in names if name in values}
     return values, stack, handled
 
 
-def key_of(state: State, model: Model, environment: Environment | None = None) -> object:
+def key_of(state: State, model: Model) -> object:
     """Key module state, as Run.globals() or TLC's decoded trace gives it."""
-    return fingerprint_each(
-        [state[name] for name in model.state_names], lambda item: _value_hook(item, model, environment)
-    )
-
-
-def _is_awaiting(item: object) -> bool:
-    """True for what an await leaves on the stack: the coroutine, future or iterator it is suspended in."""
-    if isinstance(item, types.CoroutineType | types.GeneratorType | asyncio.Future) or _is_async_step(item):
-        return True
-    return type(item).__name__ == "FutureIter" or (hasattr(item, "send") and hasattr(item, "throw"))
+    return fingerprint_each([state[name] for name in model.state_names], lambda item: _value_hook(item, model, None))
 
 
 def _iterator_parts(iterator: object) -> tuple[object, ...]:
     """What a loop's iterator remembers, as the TLA+ heap iterator holds it (objects.IterOf).
 
-    Over a list: the list itself and the position, so an append another task makes is seen. Over a dict:
-    the dict, its size when the loop began and the keys to come. Over anything else: the items to come.
+    Over a list: the list itself and the position, so an append another task makes is seen. Over a dict or a
+    set: that, its size when the loop began and what is to come. Over anything else: the items to come.
     """
     if type(iterator) is LIST_ITERATOR:
         reduced = iterator.__reduce__()  # type: ignore[attr-defined]
         return ("list", reduced[1][0], reduced[2]) if len(reduced) > 2 else ("used up",)
-    if type(iterator) in DICT_ITERATORS:
-        walked = [item for item in gc.get_referents(iterator) if isinstance(item, dict)]
+    if type(iterator) is SET_ITERATOR or type(iterator) in DICT_ITERATORS:
+        walked = [item for item in gc.get_referents(iterator) if isinstance(item, dict | set | frozenset)]
         if not walked:
             return ("used up",)
-        # dictiterobject: the object header, di_dict, then di_used, the dict's size when the loop began.
+        # dictiterobject and setiterobject: the object header, what is walked, then its size when the loop began.
         size = ctypes.c_ssize_t.from_address(id(iterator) + object.__basicsize__ + ctypes.sizeof(ctypes.c_void_p))
+        kind = "dict" if isinstance(walked[0], dict) else "set"
         if len(walked[0]) != size.value:
-            # The next step raises RuntimeError, and the keys to come can't be read (reading them raises too).
-            return ("dict", walked[0], size.value, "changed size")
+            # The next step raises RuntimeError, and what is to come can't be read (reading it raises too).
+            return (kind, walked[0], size.value, "changed size")
+        if kind == "set":
+            return (kind, walked[0], size.value, tuple(_remaining(iterator)))
         try:
             return ("dict", walked[0], size.value, tuple(_remaining(iterator)))
         except RuntimeError:

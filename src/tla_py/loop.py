@@ -15,6 +15,7 @@ import threading
 import types
 from collections.abc import Callable, Iterator
 
+from tla_py.copying import never_copied, shown_when_alive
 from tla_py.determinism import clock, streams
 from tla_py.guard import time_limit
 from tla_py.realcode import EnvironmentDeclarationError
@@ -51,6 +52,10 @@ class CheckedLoop(asyncio.BaseEventLoop):
         task.order = self.created
         self.created += 1
         return task
+
+    def create_future(self) -> asyncio.Future:
+        """A future that a set keeps in the same order on every replay."""
+        return CheckedFuture(loop=self)
 
     def _create_task(self, loop: asyncio.AbstractEventLoop, coro: object, **options: object) -> asyncio.Task:
         task = self.task(coro, **options)
@@ -217,6 +222,21 @@ class CheckedTask(asyncio.Task):  # type: ignore[misc]
 
     def __hash__(self) -> int:
         return self.order
+
+
+class CheckedFuture(asyncio.Future):  # type: ignore[misc]
+    """An asyncio future for the sets code hands to asyncio.wait, which would keep them in the order of their addresses.
+
+    All have one hash, so a set keeps them in the order they were put in. By creation order, as for tasks, it would
+    also go by how many futures there were before, which a state doesn't say.
+    """
+
+    def __hash__(self) -> int:
+        return 0
+
+
+shown_when_alive(CheckedTask, CheckedFuture)
+never_copied(CheckedLoop)
 
 
 def close_async_generator(generator: types.AsyncGeneratorType) -> None:

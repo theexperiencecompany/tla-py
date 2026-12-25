@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, Required, TypeVar, Union, get_args, get_origin, is_typeddict
 
 from tla_py.evidence import Guess, OneOf, ToldApart, hints_with_evidence
-from tla_py.fingerprint import UnsupportedValueError, fingerprint
+from tla_py.fingerprint import PLAIN_TYPES, UnsupportedValueError, fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
 from tla_py.hints import UnresolvedHint, type_hints
 from tla_py.patterns import examples
@@ -782,8 +782,8 @@ def spread(values: Sequence[object], count: int) -> tuple[object, ...]:
 def distinct(values: Iterable[object]) -> list[object]:
     """Drop repeats by type and value, so True and 1 both stay; values need not be hashable.
 
-    Keyed by (type, value) when hashable, else by fingerprint, so a union of large record lists stays
-    linear; a value neither keys falls back to comparing with every kept value it can't key.
+    Keyed by fingerprint, as a class's own __eq__ may leave a field out, or else by (type, value); a value neither
+    keys falls back to comparing with every kept value it can't key.
     """
     kept: list[object] = []
     seen: set[object] = set()
@@ -801,17 +801,15 @@ def distinct(values: Iterable[object]) -> list[object]:
 
 
 def _key(value: object) -> object:
-    if isinstance(value, float):
-        return fingerprint(value)  # -0.0 and 0.0 both stay
-    try:
-        key = (type(value), value)
-        hash(key)
-    except TypeError:
-        try:
+    kind = type(value)
+    if kind not in PLAIN_TYPES and kind.__eq__ is not object.__eq__:
+        with contextlib.suppress(UnsupportedValueError):
             return ("fingerprint", fingerprint(value))
-        except UnsupportedValueError:
-            return None
-    return key
+    try:
+        hash(value)
+    except TypeError:
+        return None
+    return kind, value
 
 
 def _subsets(values: Sequence[object], lengths: range) -> Iterator[tuple[object, ...]]:

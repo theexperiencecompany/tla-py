@@ -427,3 +427,22 @@ def test_work_handed_to_a_thread_that_ran_before_is_guarded_too(tmp_path: Path):
             pool.submit(target.write_text, "x").result()
     assert guard.reason == "it writes a file"
     assert not target.exists()
+
+
+def test_a_call_that_swallows_its_time_limit_is_stopped_again():
+    stopped = 0
+
+    def stubborn() -> None:
+        nonlocal stopped
+        for _ in range(3):
+            try:
+                while True:
+                    pass
+            except BaseException:  # noqa: BLE001 - as a bare except: does
+                stopped += 1
+
+    with guarded({}) as guard, time_limit(seconds=0.1):
+        stubborn()
+    assert stopped == 3
+    assert "it didn't return within 0.1 seconds" in guard.reason
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0

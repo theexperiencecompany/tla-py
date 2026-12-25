@@ -12,6 +12,7 @@ import dataclasses
 import decimal
 import enum
 import functools
+import gc
 import logging
 import threading
 import types
@@ -22,6 +23,16 @@ from tla_py.fingerprint import Hook, UnsupportedValueError, _Walk, instance_fiel
 
 THREAD_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
 GENERATOR_TYPES = (types.CoroutineType, types.GeneratorType, types.AsyncGeneratorType)
+# What Python and asyncio put between a coroutine and what it awaits: each passes on to the first thing it holds.
+GO_BETWEENS = frozenset(
+    {
+        ("_asyncio", "FutureIter"),
+        ("builtins", "coroutine_wrapper"),
+        ("builtins", "async_generator_asend"),
+        ("builtins", "async_generator_athrow"),
+        ("builtins", "anext_awaitable"),
+    }
+)
 PIPELINE_ITERATORS = (enumerate, zip, map, filter, reversed)
 SEQUENCE_ITERATORS = tuple(
     type(iterator)
@@ -40,7 +51,7 @@ class StateWalk(_Walk):
     ) -> None:
         super().__init__(hook)
         self.task_name = task_name
-        # Keys a suspended frame's locals and stack: an async generator an async for holds is its frame.
+        # Keys a suspended frame's locals and stack, which is all a generator or a coroutine is.
         self.frame_contents = frame_contents
         self.addresses = False
 
@@ -71,7 +82,7 @@ class StateWalk(_Walk):
             # The object a bound method is bound to is keyed in this walk, so what it shares is seen.
             return ("method", value.__func__.__qualname__, self.key(value.__self__))  # type: ignore[attr-defined]
         if self.hook is not None and (hooked := self.hook(value)) is not None:
-            return hooked
+            return self._error(value, hooked) if isinstance(value, BaseException) else hooked
         return _KEYERS[_kind_of(kind)](self, value)
 
     def _plain(self, value: object) -> object:
@@ -85,19 +96,40 @@ class StateWalk(_Walk):
                 ) from error
             raise
 
+    def _error(self, value: BaseException, described: object) -> object:
+        fields = sorted(instance_fields(value).items())
+        return self._numbered(value, lambda: (described, self.key(value.args), self._attached(fields)))
+
+    def _attached(self, named: list[tuple[str, object]]) -> object:
+        """Key what code attached to an error, a function or a context; of what can't be compared, only its type.
+
+        Libraries attach whole responses, signatures and sessions. Refusing every model that meets one would lose more.
+        """
+        found = []
+        for name, value in named:
+            try:
+                found.append((name, self.key(value)))
+            except (UnsupportedValueError, RecursionError):
+                found.append((name, type(value).__qualname__))
+        return tuple(found)
+
     def _task(self, value: asyncio.Task) -> object:
-        return ("task", self.task_name(value), self._outcome(value))
+        # Someone asked it to stop, which it only learns when it goes on.
+        asked = 0 if value.done() else value.cancelling()
+        return ("task", self.task_name(value), self._outcome(value), asked)
 
     def _future(self, value: asyncio.Future) -> object:
-        return ("future", self._numbered(value, lambda: self._outcome(value)))
+        return ("future", self._numbered(value, lambda: (self._outcome(value), self.key(wired_to(value)))))
 
     def _handle(self, value: asyncio.Handle) -> object:
         callback = value._callback  # type: ignore[attr-defined]
-        return ("handle", getattr(callback, "__qualname__", type(callback).__qualname__), value.cancelled())
+        when = value.when() if isinstance(value, asyncio.TimerHandle) else None
+        return ("handle", getattr(callback, "__qualname__", type(callback).__qualname__), value.cancelled(), when)
 
     def _context(self, value: contextvars.Context) -> object:
-        items = sorted(value.items(), key=lambda item: item[0].name)
-        return ("context", tuple((variable.name, self.key(item)) for variable, item in items))
+        # Numbered, as two tasks may run in one context, where each sees what the other sets.
+        named = [(variable.name, value[variable]) for variable in sorted(value, key=_place_of_variable)]
+        return ("context", self._numbered(value, lambda: self._attached(named)))
 
     def _token(self, value: contextvars.Token) -> object:
         old = value.old_value
@@ -107,6 +139,14 @@ class StateWalk(_Walk):
         if value and all(isinstance(item, asyncio.Task) for item in value):
             # A set of tasks (a TaskGroup's) iterates in hash order, but each task keys by its stable name.
             return (type(value).__name__, frozenset(self.key(item) for item in value))
+        if value and all(isinstance(item, asyncio.Future) for item in value):
+            if len(value) > 1 and any(type(item).__hash__ is asyncio.Future.__hash__ for item in value):
+                raise UnsupportedValueError(
+                    "tla-py can't compare a set of futures from asyncio.gather or asyncio.Future(), as Python keeps it "
+                    "in the order of their addresses (make each a task, or use loop.create_future())"
+                )
+            # Those the loop creates keep the order they were put in, which code that goes through the set sees.
+            return (type(value).__name__, tuple(self.key(item) for item in value))
         return super().key(value)
 
     def _bound_builtin(self, value: object) -> object:
@@ -121,13 +161,20 @@ class StateWalk(_Walk):
             (getattr(value, name) for name in ("cr_frame", "gi_frame", "ag_frame") if getattr(value, name, None)),
             None,
         )
-        if isinstance(value, types.AsyncGeneratorType) and frame is not None and self.frame_contents is not None:
-            # Its frame is shared state: the generator object is numbered, and keyed by what its frame holds.
-            return self._numbered(
-                value,
-                lambda: ("async generator", value.__qualname__, frame.f_lasti, self.frame_contents(value, self)),  # type: ignore[misc]
-            )
-        return ("coroutine", value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
+        kind = type(value).__name__
+        if frame is None or self.frame_contents is None:
+            return (kind, value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
+        # What it does next goes by what its frame holds, and by what it waits for: the generator it yields from, say.
+        return self._numbered(
+            value,
+            lambda: (
+                kind,
+                value.__qualname__,  # type: ignore[attr-defined]
+                frame.f_lasti,
+                self.frame_contents(value, self),  # type: ignore[misc]
+                self.key(awaited_by(value)),
+            ),
+        )
 
     def _iterator(self, value: object) -> object:
         # enumerate, zip, map, a list's iterator: what they will yield is what their reduction names.
@@ -142,10 +189,20 @@ class StateWalk(_Walk):
         return ("traceback", tuple(entries))
 
     def _function(self, value: types.FunctionType) -> object:
-        if not value.__closure__:
+        if "<locals>" not in value.__qualname__:
             return super().key(value)
-        # A closure (a callback a framework keeps) is its code and what it captured.
-        return self._numbered(value, lambda: ("closure", value.__qualname__, tuple(map(self._cell, value.__closure__))))
+        # One made while the code runs (a callback, a lambda) is its code, what it captured and its defaults.
+        return self._numbered(
+            value,
+            lambda: (
+                "closure",
+                value.__qualname__,
+                tuple(map(self._cell, value.__closure__ or ())),
+                self.key(value.__defaults__),
+                self.key(value.__kwdefaults__),
+                self._attached(sorted(vars(value).items())),
+            ),
+        )
 
     def _slotted(self, value: object) -> object:
         return self._object(value, {name: getattr(value, name) for name in _slots(type(value)) if hasattr(value, name)})
@@ -199,6 +256,51 @@ def _cached_properties(cls: type) -> frozenset[str]:
     )
 
 
+def suspended_in(value: object) -> object:
+    """What a suspended coroutine or generator awaits or yields from, as Python holds it."""
+    found = (getattr(value, name, None) for name in ("cr_await", "gi_yieldfrom", "ag_await"))
+    return next((item for item in found if item is not None), None)
+
+
+def awaited_by(value: object) -> tuple[object, ...]:
+    """What a suspended coroutine or generator waits for, then what else the go-betweens on the way there hold."""
+    found, others = suspended_in(value), ()
+    while (type(found).__module__, type(found).__name__) in GO_BETWEENS:
+        found, *more = (item for item in gc.get_referents(found) if not isinstance(item, type))
+        others = (*others, *more)
+    return found, *others
+
+
+def wired_to(future: asyncio.Future) -> tuple[object, ...]:
+    """What a future still to come goes by: the tasks a gather waits for, and what is called once it is done.
+
+    Less the calls that make the tasks awaiting it go on: the key of each says what it waits for.
+    """
+    if future.done():
+        return ()
+    called = [
+        called_in(callback, context)
+        for callback, context in future._callbacks or ()  # type: ignore[attr-defined]
+        if not isinstance(getattr(callback, "__self__", None), asyncio.Task)
+    ]
+    gathered = (future._children, future._cancel_requested) if hasattr(future, "_children") else ()  # type: ignore[attr-defined]
+    return (*gathered, *called)
+
+
+def called_in(callback: object, context: contextvars.Context) -> tuple[object, ...]:
+    """A callback and the context it runs in, which asyncio's own never look at."""
+    return (callback,) if is_from_asyncio(callback) else (callback, context)
+
+
+def is_from_asyncio(callback: object) -> bool:
+    return str(getattr(callback, "__module__", "")).startswith("asyncio.")
+
+
+def _place_of_variable(variable: contextvars.ContextVar) -> tuple[str, int]:
+    """By name, and those of one name in the order they were first met: a context gives them by address."""
+    return variable.name, _MET_VARIABLES.setdefault(variable, len(_MET_VARIABLES))
+
+
 def _slots(cls: type) -> tuple[str, ...]:
     """The slot names a class and its bases declare, for objects that have no __dict__."""
     names: list[str] = []
@@ -207,6 +309,8 @@ def _slots(cls: type) -> tuple[str, ...]:
         names += [declared] if isinstance(declared, str) else [name for name in declared if name != "__weakref__"]
     return tuple(dict.fromkeys(names))
 
+
+_MET_VARIABLES: dict[contextvars.ContextVar, int] = {}
 
 # CPython's objects sit at 16-byte aligned heap addresses far above any count code keeps in practice.
 ADDRESS_FLOOR = 1 << 32

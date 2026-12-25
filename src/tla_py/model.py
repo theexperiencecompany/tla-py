@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tla_py.callables import CallKind, NotAFunctionError, Target, resolve
-from tla_py.display import show
+from tla_py.display import show_soon
 from tla_py.domains import UnlistableTypeError, combined, list_values
 from tla_py.effects import BUILTIN_MUTATORS, find_effects
-from tla_py.fingerprint import UnsupportedValueError, top_level_key
+from tla_py.fingerprint import NOTHING, UnsupportedValueError, stored, top_level_key
 from tla_py.guard import CALL_ERRORS
 from tla_py.hints import type_hints
 from tla_py.outside import Outside
@@ -57,6 +57,8 @@ class Action:
     # The def it runs, and whether tla-py worked out what some parameter takes: then an error may be the guess's.
     definition: types.FunctionType | None = None
     is_guessed: bool = False
+    # Each argument list with its label, by its id: a search names the same call in every state.
+    labels: dict[int, tuple[tuple[object, ...], str]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def is_sampled(self) -> bool:
@@ -87,9 +89,11 @@ class Action:
         return self.function(*positional, **keywords)
 
     def label(self, arguments: tuple[object, ...]) -> str:
-        positional, keywords = self._split(arguments)
-        shown = [show(value) for value in positional] + [f"{name}={show(value)}" for name, value in keywords.items()]
-        return f"{self.name}({', '.join(shown)})"
+        if id(arguments) not in self.labels:
+            positional, keywords = self._split(arguments)
+            shown = [*map(show_soon, positional), *(f"{name}={show_soon(value)}" for name, value in keywords.items())]
+            self.labels[id(arguments)] = (arguments, f"{self.name}({', '.join(shown)})")
+        return self.labels[id(arguments)][1]
 
 
 @dataclass(frozen=True)
@@ -190,7 +194,8 @@ def load_model(path: Path, recorded: "Recorded | None" = None) -> Model:
     methods = {
         name: value
         for name in _assigned_names(statements)
-        if isinstance(value := getattr(module, name, None), types.MethodType) or hasattr(value, METHOD_ATTRIBUTE)
+        if isinstance(value := getattr(module, name, None), types.MethodType)
+        or stored(value, METHOD_ATTRIBUTE) is not NOTHING
     }
     for name, value in methods.items():
         declarations = _with_method_mark(declarations, name, value)
@@ -369,13 +374,13 @@ def _method_target(name: str, value: object, module: types.ModuleType, state_nam
 
 def import_file(path: Path) -> types.ModuleType:
     """Import a file, by its dotted name when it is inside a package."""
-    package_root = _package_root(path)
-    if package_root != path.parent:
+    root = package_root(path)
+    if root != path.parent:
         # Inside a package: import it by its dotted name so relative imports resolve.
-        if str(package_root) not in sys.path:
-            sys.path.insert(0, str(package_root))
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
         place = path.parent if path.name == "__init__.py" else path.with_suffix("")
-        dotted = ".".join(place.relative_to(package_root).parts)
+        dotted = ".".join(place.relative_to(root).parts)
         return importlib.import_module(dotted)
     # As python model.py does: the files next to the model can be imported.
     if str(path.parent) not in sys.path:
@@ -390,7 +395,7 @@ def import_file(path: Path) -> types.ModuleType:
     return module
 
 
-def _package_root(path: Path) -> Path:
+def package_root(path: Path) -> Path:
     """Return the first directory above the file that is not a package."""
     root = path.parent
     while (root / "__init__.py").exists():

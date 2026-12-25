@@ -14,7 +14,7 @@ def fake_tlc(monkeypatch: pytest.MonkeyPatch, single: tuple[float, str], paralle
     """Make the one-worker and parallel TLC runs print a line after a delay."""
     runs = {1: single}
 
-    def command(_java: str, _directory: Path, workers: int, _options: tuple[str, ...] = ()) -> list[str]:
+    def command(_java: str, _directory: Path, _scratch: Path, workers: int) -> list[str]:
         delay, line = runs.get(workers, parallel)
         return ["/bin/sh", "-c", f"echo 'TLC2 Version fake'; sleep {delay}; echo '{line}'"]
 
@@ -47,9 +47,9 @@ def test_a_quick_model_never_starts_the_parallel_run(monkeypatch: pytest.MonkeyP
     started: list[int] = []
     command = tlc_run._command
 
-    def recording(java: str, directory: Path, workers: int, options: tuple[str, ...] = ()) -> list[str]:
+    def recording(java: str, directory: Path, scratch: Path, workers: int) -> list[str]:
         started.append(workers)
-        return command(java, directory, workers, options)
+        return command(java, directory, scratch, workers)
 
     monkeypatch.setattr(tlc_run, "_command", recording)
     output, _phases = tlc_run.search("java", tmp_path)

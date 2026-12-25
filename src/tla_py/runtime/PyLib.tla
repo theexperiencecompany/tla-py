@@ -39,8 +39,10 @@ HookNe(r) == IF IsExc(r) \/ r.t = "notimpl" THEN r ELSE PyBool(~Truthy(r))
 HookText(r, name) ==
   IF IsExc(r) \/ r.t = "str" THEN r ELSE Err("TypeError", name \o " returned non-string (type " \o TypeName(r) \o ")")
 NotBytesLike(x) == Err("TypeError", "a bytes-like object is required, not '" \o TypeName(x) \o "'")
-SearchTypeError(x, sub) ==
-  IF x.t = "str" THEN Err("TypeError", "must be str, not " \o TypeName(sub))
+SearchTypeError(x, sub, name) ==
+  IF x.t = "str"
+    THEN IF PythonMinor < 13 THEN Err("TypeError", "must be str, not " \o TypeName(sub))
+         ELSE Err("TypeError", name \o "() argument 1 must be str, not " \o ArgName(sub))
   ELSE Err("TypeError", "argument should be integer or bytes-like object, not '" \o TypeName(sub) \o "'")
 
 ----------------------------------------------------------------------------
@@ -279,7 +281,7 @@ MIsIdentifier(x) ==
 StrSearch(x, sub, start, end, name) ==
   IF ~IsText(x) THEN [e |-> NoAttribute(x, name), h |-> {}]
   ELSE IF x.t = "bytes" /\ IsNum(sub) THEN [e |-> Gap("bytes." \o name \o " of a byte value"), h |-> {}]
-  ELSE IF sub.t # x.t THEN [e |-> SearchTypeError(x, sub), h |-> {}]
+  ELSE IF sub.t # x.t THEN [e |-> SearchTypeError(x, sub, name), h |-> {}]
   ELSE IF ~BoundsOk(start, end) THEN [e |-> SliceTypeError, h |-> {}]
   ELSE LET l == Len(x.v)
            s == AdjustStart(start, l)
@@ -304,7 +306,7 @@ MCountAny(x, sub, start, end) ==
   IF x.t \in {"list", "tuple"} /\ ~Given(start) /\ ~Given(end) THEN MCount(x, sub)
   ELSE IF ~IsText(x) THEN NoAttribute(x, "count")
   ELSE IF x.t = "bytes" /\ IsNum(sub) THEN Gap("bytes.count of a byte value")
-  ELSE IF sub.t # x.t THEN SearchTypeError(x, sub)
+  ELSE IF sub.t # x.t THEN SearchTypeError(x, sub, "count")
   ELSE IF ~BoundsOk(start, end) THEN SliceTypeError
   ELSE LET l == Len(x.v)
            s == AdjustStart(start, l)
@@ -607,7 +609,7 @@ PyChr(i) ==
 
 PyDivmod(a, b) ==
   IF ~(IsNum(a) /\ IsNum(b)) THEN Err("TypeError", "unsupported operand type(s) for divmod(): '" \o TypeName(a) \o "' and '" \o TypeName(b) \o "'")
-  ELSE IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
+  ELSE IF Num(b) = 0 THEN DivisionByZero("integer division or modulo by zero")
   ELSE PyTuple(<<Div(a, b), Mod(a, b)>>)
 
 RECURSIVE Power(_, _), RealPower(_, _)
@@ -619,7 +621,8 @@ PyPow(a, b) ==
   ELSE IF b.t = "float" THEN Gap("a float exponent")
   ELSE IF IsNum(a) /\ Num(b) >= 0 THEN PyInt(Power(Num(a), Num(b)))
   ELSE IF Num(b) >= 0 THEN RealPower(a, Num(b))
-  ELSE IF Rat(a).n = 0 THEN Err("ZeroDivisionError", "0.0 cannot be raised to a negative power")
+  ELSE IF Rat(a).n = 0 THEN 
+    Err("ZeroDivisionError", IF PythonMinor < 14 THEN "0.0 cannot be raised to a negative power" ELSE "zero to a negative power")
   ELSE TrueDiv(Norm(1, 0), IF IsNum(a) THEN Norm(Power(Num(a), -Num(b)), 0) ELSE RealPower(a, -Num(b)))
 
 PyRound(x) == IF IsNum(x) THEN PyInt(Num(x)) ELSE IF x.t = "float" THEN PyInt(RoundHalfEven(x.n, P2(x.k))) ELSE Err("TypeError", "type " \o TypeName(x) \o " doesn't define __round__ method")
@@ -748,6 +751,17 @@ DictSet(d, k, v) == IF IsExc(d) THEN d ELSE SetItem(d, k, v)
 ----------------------------------------------------------------------------
 (* datetime and timedelta construction, methods and attributes             *)
 
+(* A part of a date or time past what it may be; from 3.14 the message says what it was. *)
+OutOfRange(name, low, high, got) ==
+  Err("ValueError", name \o " must be in " \o ToString(low) \o ".." \o ToString(high)
+                    \o (IF PythonMinor < 14 THEN "" ELSE ", not " \o ToString(got)))
+YearError(y) ==
+  IF PythonMinor < 14 THEN Err("ValueError", "year " \o ToString(y) \o " is out of range") ELSE OutOfRange("year", 1, 9999, y)
+DayError(y, mo, d) ==
+  Err("ValueError",
+      IF PythonMinor < 14 THEN "day is out of range for month"
+      ELSE "day " \o ToString(d) \o " must be in range 1.." \o ToString(MonthDays(y, mo)) \o " for month " \o ToString(mo)
+           \o " in year " \o ToString(y))
 FirstNonInt(args) == CHOOSE i \in 1..Len(args) : ~IsNum(args[i]) /\ \A j \in 1..(i - 1) : IsNum(args[j])
 (* datetime(year, month, day, hour, minute, second, microsecond, tzinfo), checked in CPython's order. *)
 DateTimeNew(y, mo, d, h, mi, sec, us, tz) ==
@@ -756,13 +770,13 @@ DateTimeNew(y, mo, d, h, mi, sec, us, tz) ==
     THEN LET bad == args[FirstNonInt(args)] IN
          IF bad.t = "float" THEN Gap("datetime() of a float") ELSE NotInteger(bad)
   ELSE IF tz.t \notin {"none", "tz"} THEN Err("TypeError", "tzinfo argument must be None or of a tzinfo subclass, not type '" \o TypeName(tz) \o "'")
-  ELSE IF Num(y) < 1 \/ Num(y) > 9999 THEN Err("ValueError", "year " \o ToString(Num(y)) \o " is out of range")
-  ELSE IF Num(mo) < 1 \/ Num(mo) > 12 THEN Err("ValueError", "month must be in 1..12")
-  ELSE IF Num(d) < 1 \/ Num(d) > MonthDays(Num(y), Num(mo)) THEN Err("ValueError", "day is out of range for month")
-  ELSE IF Num(h) < 0 \/ Num(h) > 23 THEN Err("ValueError", "hour must be in 0..23")
-  ELSE IF Num(mi) < 0 \/ Num(mi) > 59 THEN Err("ValueError", "minute must be in 0..59")
-  ELSE IF Num(sec) < 0 \/ Num(sec) > 59 THEN Err("ValueError", "second must be in 0..59")
-  ELSE IF Num(us) < 0 \/ Num(us) > 999999 THEN Err("ValueError", "microsecond must be in 0..999999")
+  ELSE IF Num(y) < 1 \/ Num(y) > 9999 THEN YearError(Num(y))
+  ELSE IF Num(mo) < 1 \/ Num(mo) > 12 THEN OutOfRange("month", 1, 12, Num(mo))
+  ELSE IF Num(d) < 1 \/ Num(d) > MonthDays(Num(y), Num(mo)) THEN DayError(Num(y), Num(mo), Num(d))
+  ELSE IF Num(h) < 0 \/ Num(h) > 23 THEN OutOfRange("hour", 0, 23, Num(h))
+  ELSE IF Num(mi) < 0 \/ Num(mi) > 59 THEN OutOfRange("minute", 0, 59, Num(mi))
+  ELSE IF Num(sec) < 0 \/ Num(sec) > 59 THEN OutOfRange("second", 0, 59, Num(sec))
+  ELSE IF Num(us) < 0 \/ Num(us) > 999999 THEN OutOfRange("microsecond", 0, 999999, Num(us))
   ELSE [t |-> "datetime", o |-> Ordinal(Num(y), Num(mo), Num(d)), s |-> Num(h) * 3600 + Num(mi) * 60 + Num(sec),
         us |-> Num(us), tz |-> IF tz.t = "tz" THEN "utc" ELSE "none"]
 

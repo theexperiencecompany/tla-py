@@ -54,7 +54,8 @@ def parse_module(source: str, *, search_path: Sequence[Path] = ()) -> Module:
         module = Path(scratch) / f"{name}.tla"
         module.write_text(source)
         includes = [argument for folder in search_path for argument in ("-I", str(folder))]
-        command = [find_java(), "-cp", str(find_jar()), "tla2sany.xml.XMLExporter", "-o", "-u", *includes, module.name]
+        java = [find_java(), f"-Djava.io.tmpdir={scratch}", "-cp", str(find_jar())]
+        command = [*java, "tla2sany.xml.XMLExporter", "-o", "-u", *includes, module.name]
         completed = subprocess.run(command, cwd=scratch, capture_output=True, text=True, check=False)
     start = completed.stdout.find("<?xml")
     if completed.returncode != 0 or start < 0:

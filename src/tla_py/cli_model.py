@@ -184,7 +184,7 @@ def _check_class(model: Model, options: argparse.Namespace) -> int | None:
         if model.recorded is None:
             checked = check_class(certain, run, UNCHECKABLE)
         else:
-            checked = ClassResult(*check_rules(certain, lambda whole: check_class(whole, run, UNCHECKABLE).result))
+            checked = ClassResult(*check_rules(certain, lambda whole: check_class(whole, run, UNCHECKABLE).parts()))
         for method, reason in checked.left_out:
             print(f"tla-py calls no {method}: {reason}")
         rules = len(model.properties)
@@ -381,7 +381,7 @@ def _check_certain(
             result = _check_directly(model, {**settings, **real_code})
         else:
             checked, result, left_out = check_rules(
-                model, lambda rest: _check_directly(rest, {**settings, **real_code})
+                model, lambda rest: (rest, _check_directly(rest, {**settings, **real_code}), ())
             )
             for name, reason in left_out:
                 print(f"tla-py calls no {name}: {reason}")

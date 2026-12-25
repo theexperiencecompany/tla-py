@@ -8,6 +8,8 @@ Each copy is made as the call starts, before the call can change its arguments.
 import contextlib
 import copy
 import importlib
+import importlib.abc
+import importlib.machinery
 import importlib.util
 import inspect
 import io
@@ -16,16 +18,17 @@ import threading
 import time
 import types
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 from tla_py.callables import NotAFunctionError, resolve
 from tla_py.classes import methods_of, own_bases, own_classes, put_back
 from tla_py.evidence import evidence_of
 from tla_py.fingerprint import fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
-from tla_py.model import ModelError, import_file
+from tla_py.model import ModelError, import_file, package_root
 from tla_py.outside import Outside
 from tla_py.snapshot import Snapshot
 
@@ -61,6 +64,15 @@ class Recorded:
     test_files: set[str] = field(default_factory=set)
 
 
+@dataclass(frozen=True)
+class _Seen:
+    """A call's arguments by name, or an object, and the test that showed it."""
+
+    value: object
+    test: str
+    size: int = 0
+
+
 @dataclass
 class _Watched:
     """One function's calls so far."""
@@ -69,8 +81,8 @@ class _Watched:
     is_method: bool
     # A constructor: what it leaves is wanted, not what it was given.
     is_making: bool = False
-    calls: list[dict[str, object]] = field(default_factory=list)
-    keys: set[object] = field(default_factory=set)
+    calls: list[_Seen] = field(default_factory=list)
+    keys: dict[object, str] = field(default_factory=dict)
     copies: int = 0
     seconds: float = 0.0
     in_test: Counter[str] = field(default_factory=Counter)
@@ -84,13 +96,15 @@ def record(files: Sequence[Path], tests: Sequence[str]) -> Recorded:
     if importlib.util.find_spec("pytest") is None:
         raise TestsError("--tests runs them with pytest, which isn't installed beside tla-py")
     recorder = _Recorder()
-    for file in files:
-        path = file.resolve()
-        # One that can't be imported says so when it is checked.
-        with contextlib.suppress(ModelError, *CALL_ERRORS):
-            recorder.found.modules[path] = import_file(path)
-    with _left_as_they_were(list(recorder.found.modules.values())), _by_their_own_names(recorder.found.modules):
-        recorder.run(tests)
+    paths = [file.resolve() for file in files]
+    with _one_copy_of(paths) as copies:
+        for path in paths:
+            # One that can't be imported says so when it is checked.
+            with contextlib.suppress(ModelError, *CALL_ERRORS):
+                # Another of the files may have imported it already.
+                recorder.found.modules[path] = copies.loaded(path) or import_file(path)
+        with _left_as_they_were(list(recorder.found.modules.values())):
+            recorder.run(tests)
     return recorder.found
 
 
@@ -103,9 +117,10 @@ class _Recorder:
         self.classes: set[type] = set()
         # The arguments of each call that has not ended, by its frame.
         self.open: dict[int, dict[str, object]] = {}
-        self.object_keys: dict[type, set[object]] = {}
-        # Each kept object's size, by its id.
-        self.sizes: dict[int, int] = {}
+        self.objects: dict[type, list[_Seen]] = {}
+        self.object_keys: dict[type, dict[object, str]] = {}
+        # What a test that fails has shown may be what it fails for.
+        self.failed_tests: set[str] = set()
         self.test = ""
         # Copying runs the code of the values' classes, which may be watched too.
         self.is_copying = False
@@ -132,10 +147,15 @@ class _Recorder:
             raise TestsError(f"no test ran. pytest said:\n{last}")
         for item in self.watched.values():
             if not item.is_making:
-                evidence_of(item.function).seen[:] = item.calls
-        for made in self.found.objects.values():
+                evidence_of(item.function).seen[:] = [seen.value for seen in self._from_passing(item.calls)]
+        for cls, made in self.objects.items():
             # From the emptiest to the fullest: a few taken evenly then hold both, where most bugs are.
-            made.sort(key=lambda one: self.sizes[id(one)])
+            in_order = sorted(self._from_passing(made), key=lambda seen: seen.size)
+            if in_order:
+                self.found.objects[cls] = [seen.value for seen in in_order]
+
+    def _from_passing(self, seen: list[_Seen]) -> list[_Seen]:
+        return [one for one in seen if one.test not in self.failed_tests]
 
     def pytest_runtest_setup(self, item: object) -> None:
         self.test = item.nodeid  # type: ignore[attr-defined]
@@ -146,7 +166,9 @@ class _Recorder:
 
     def pytest_runtest_logreport(self, report: object) -> None:
         self.found.ran += report.when == "call"  # type: ignore[attr-defined]
-        self.found.failed += report.failed  # type: ignore[attr-defined]
+        if report.failed:  # type: ignore[attr-defined]
+            self.found.failed += 1
+            self.failed_tests.add(report.nodeid)  # type: ignore[attr-defined]
 
     # --------------------------------------------------------------- watching
 
@@ -223,8 +245,8 @@ class _Recorder:
             if type(made) in self.classes and not _is_inside_a_call_on(made, frame.f_back):
                 self._keep_object(item, made)
             return
-        if self._is_new(item, tuple(arguments.values()), item.keys) is not False:
-            item.calls.append(arguments)
+        if self._size_if_new(item, tuple(arguments.values()), item.keys) != 0:
+            item.calls.append(_Seen(arguments, self.test))
 
     def _raises(self, code: types.CodeType, _offset: int, _error: BaseException) -> None:
         if id(code) in self.watched:
@@ -232,31 +254,30 @@ class _Recorder:
 
     # ---------------------------------------------------------------- copying
 
-    def _copied[Value](self, item: _Watched, value: Value) -> Value | None:
-        """A copy, or None when it can't be copied."""
+    def _copied[Value](
+        self, item: _Watched, value: Value, shared: Mapping[int, object] = MappingProxyType({})
+    ) -> Value | None:
+        """A copy that holds the shared objects themselves; None when it can't be copied."""
         item.copies += 1
         with self._timed(item):
             try:
-                # As if copied already: the copy then holds these very objects.
-                shared = {id(it): it for held in self.found.held.values() for it in held.values() if it is not value}
                 with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
-                    return copy.deepcopy(value, shared)
+                    return copy.deepcopy(value, dict(shared))
             except (*CALL_ERRORS, RefusedCallError):
                 return None
 
-    def _is_new(self, item: _Watched, value: object, keys: set[object]) -> bool | None:
-        """Whether no value like this one was kept yet; None when it can't be compared."""
+    def _size_if_new(self, item: _Watched, value: object, keys: dict[object, str]) -> int | None:
+        """How much a value holds, 0 when one like it was kept already, and None when it can't be compared."""
         with self._timed(item):
             try:
                 with guarded({}, only_this_thread=True), time_limit(seconds=ONE_COPY_SECONDS):
                     key = fingerprint(value)
             except (*CALL_ERRORS, RefusedCallError):
                 return None
-        if key in keys:
-            return False
-        keys.add(key)
-        self.sizes[id(value)] = len(repr(key))
-        return True
+        if key in keys and keys[key] not in self.failed_tests:
+            return 0
+        keys[key] = self.test
+        return len(repr(key))
 
     @contextlib.contextmanager
     def _timed(self, item: _Watched) -> Iterator[None]:
@@ -270,10 +291,13 @@ class _Recorder:
             item.seconds += time.process_time() - started
 
     def _keep_object(self, item: _Watched, receiver: object) -> None:
-        made = self._copied(item, receiver)
+        # The module's own objects, which it may share: the check puts it beside the module as it was at the start.
+        shared = {id(it): it for held in self.found.held.values() for it in held.values() if it is not receiver}
+        made = self._copied(item, receiver, shared)
+        cls = type(receiver)
         # One that can't be compared is no state.
-        if made is not None and self._is_new(item, made, self.object_keys.setdefault(type(receiver), set())):
-            self.found.objects.setdefault(type(receiver), []).append(made)
+        if made is not None and (size := self._size_if_new(item, made, self.object_keys.setdefault(cls, {}))):
+            self.objects.setdefault(cls, []).append(_Seen(made, self.test, size))
 
 
 def _is_inside_a_call_on(value: object, frame: types.FrameType | None) -> bool:
@@ -291,20 +315,56 @@ def _parameter_count(code: types.CodeType) -> int:
     return code.co_argcount + code.co_kwonlyargcount + variadic
 
 
+class _OneCopy(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Gives a file that is loaded already under every other name it is imported by.
+
+    tla-py names a module by where its packages start, or after itself when the file is in none. The tests may know it
+    by another name: the file's own, or one that begins with a folder without an __init__.py, as google.auth does.
+    """
+
+    def __init__(self, files: Sequence[Path]) -> None:
+        self.folders = {package_root(file) for file in files}
+        # The other names given out, to take back at the end.
+        self.names: list[str] = []
+
+    def loaded(self, path: Path) -> types.ModuleType | None:
+        for module in list(sys.modules.values()):
+            file = getattr(module, "__file__", None) if isinstance(module, types.ModuleType) else None
+            if file and Path(file).name == path.name and Path(file).resolve() == path:
+                return module
+        return None
+
+    def find_spec(
+        self, name: str, path: Sequence[str] | None, target: types.ModuleType | None = None
+    ) -> importlib.machinery.ModuleSpec | None:
+        found = importlib.machinery.PathFinder.find_spec(name, path, target)
+        if found is None or not found.origin:
+            return None
+        file = Path(found.origin).resolve()
+        if self.folders.isdisjoint(file.parents) or self.loaded(file) is None:
+            return None
+        spec = importlib.machinery.ModuleSpec(name, self, origin=str(file))
+        spec.submodule_search_locations = found.submodule_search_locations
+        return spec
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType | None:
+        self.names.append(spec.name)
+        return self.loaded(Path(spec.origin))  # type: ignore[arg-type]
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        """It ran when it was loaded."""
+
+
 @contextlib.contextmanager
-def _by_their_own_names(modules: dict[Path, types.ModuleType]) -> Iterator[None]:
-    """Let the tests import a file outside any package by its own name and get the copy under check."""
-    added = [
-        path.stem for path, module in modules.items() if module.__name__ != path.stem and "." not in module.__name__
-    ]
-    added = [name for name in added if name not in sys.modules]
-    for path, module in modules.items():
-        if path.stem in added:
-            sys.modules[path.stem] = module
+def _one_copy_of(files: Sequence[Path]) -> Iterator[_OneCopy]:
+    """While tests run, let them, and the files themselves, get the copy under check by whatever name they import."""
+    finder = _OneCopy(files)
+    sys.meta_path.insert(0, finder)
     try:
-        yield
+        yield finder
     finally:
-        for name in added:
+        sys.meta_path.remove(finder)
+        for name in finder.names:
             sys.modules.pop(name, None)
 
 

@@ -7,18 +7,19 @@ which alone gives the verdict, then with the guessed ones too. What only the sec
 import contextlib
 import functools
 import inspect
+import itertools
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 
 from tla_py.evidence import Guess
-from tla_py.fingerprint import BUILT_IN
+from tla_py.fingerprint import BUILT_IN, instance_fields
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.model import Action, Model, ModelError
 from tla_py.outside import is_project_file
 from tla_py.raising import NotAStepError, is_raised_by_statement, place_of
-from tla_py.trials import GuessRefusedError, refuses_what_was_passed, values_at_fault
+from tla_py.trials import GuessRefusedError, is_among, parts_of, refuses_what_was_passed, values_at_fault
 from tla_py.verdict import Outcome, Result
 
 # How many findings are shown for one file or class.
@@ -102,18 +103,11 @@ def _happens_again(model: Model, result: Result) -> bool:
     calls = []
     for step in steps:
         named = [action for action in model.actions if step.label.startswith(f"{action.name}(")]
-        call = next(
-            (
-                (action, given)
-                for action in named
-                for given in action.argument_lists
-                if action.label(given) == step.label
-            ),
-            None,
-        )
-        if call is None or call[0].is_async:
+        alike = [(action, given) for action in named for given in action.argument_lists]
+        alike = [(action, given) for action, given in alike if action.label(given) == step.label]
+        if len(alike) != 1 or alike[0][0].is_async:
             return True
-        calls.append(call)
+        calls += alike
     model.untouched.restore()
     model.restore(first.state)
     ended = None
@@ -172,6 +166,12 @@ class _Search:
         # The way to a place noted within the time is found again within it, give or take.
         self.wanted, self.ends = wanted, time.process_time() + self.seconds * (1 if wanted is None else 2)
 
+    def go_on(self) -> None:
+        """Stop the search once its time is up."""
+        if time.process_time() > self.ends:
+            self.is_cut_short = True
+            raise _TimeUpError
+
     def saw(self, error: BaseException) -> None:
         """Stop the search with this error, or note it and make the call no step."""
         kind = _kind(error)
@@ -184,25 +184,45 @@ class _Search:
 
 def _watched(search: _Search, model: Model, action: Action) -> Action:
     """The action with its errors handed to the search, except those that say nothing of the code."""
-    if action.is_async or not (action.is_guessed or _is_all_doubtful(model)):
+    if action.is_async:
+        # Its errors come out of the task it runs in, where the search reports the first; only the time is watched.
+        return replace(action, function=_in_time(search, action.function))
+    if not (action.is_guessed or _is_all_doubtful(model)):
         return action
     guesses = _guesses(model, action)
+    defaults = {name: each.default for name, each in inspect.signature(action.function).parameters.items()}
 
     @functools.wraps(action.function)
     def call(*arguments: object, **keywords: object) -> object:
-        if time.process_time() > search.ends:
-            search.is_cut_short = True
-            raise _TimeUpError
+        search.go_on()
+        passed = parts_of(_not_defaults(defaults, arguments, keywords)) if model.recorded is not None else {}
         try:
             return action.function(*arguments, **keywords)
         except CALL_ERRORS as error:
-            given = (*arguments, *keywords.values())
-            is_expected = model.recorded is not None and _is_to_be_expected(error, model, action, given)
+            is_expected = model.recorded is not None and _is_to_be_expected(error, model, action, passed)
             if is_expected or _is_wrong_guess(error, guesses, is_tested=model.recorded is not None):
                 raise NotAStepError from error
             search.saw(error)
 
     return replace(action, function=call)
+
+
+def _in_time(search: _Search, function: Callable[..., object]) -> Callable[..., object]:
+    @functools.wraps(function)
+    def call(*arguments: object, **keywords: object) -> object:
+        search.go_on()
+        return function(*arguments, **keywords)
+
+    return call
+
+
+def _not_defaults(
+    defaults: Mapping[str, object], arguments: tuple[object, ...], keywords: Mapping[str, object]
+) -> tuple[object, ...]:
+    """What a caller chose: all it passes but what the function takes when nobody says otherwise."""
+    given = itertools.zip_longest(arguments, itertools.islice(defaults.values(), len(arguments)))
+    named = ((value, defaults.get(name)) for name, value in keywords.items())
+    return tuple(value for value, default in (*given, *named) if value is not default)
 
 
 def _kind(error: BaseException) -> object:
@@ -218,23 +238,32 @@ def _is_all_doubtful(model: Model) -> bool:
     return model.is_guessed or model.recorded is not None
 
 
-def check_rules(model: Model, run: Callable[[Model], Result]) -> tuple[Model, Result, tuple[tuple[str, str], ...]]:
+LeftOut = tuple[tuple[str, str], ...]
+
+
+def check_rules(model: Model, run: Callable[[Model], tuple[Model, Result, LeftOut]]) -> tuple[Model, Result, LeftOut]:
     """Check the rules of a model with its tests' inputs, where a call that fails or would reach outside is no step.
 
     Such a call breaks no rule; a crash is looked for apart. An async action can't be passed over a call at a time, so
-    one that fails is left out by name, which comes back with why.
+    one that fails is left out by name, which comes back with why, beside what run left out itself.
     """
     stopped: dict[str, str] = {}
     model = replace(model, actions=tuple(_passing_over(stopped, action) for action in model.actions))
     left_out: list[tuple[str, str]] = []
+    last: list[tuple[Model, LeftOut]] = []
+
+    def run_and_keep(whole: Model) -> Result:
+        checked, result, omitted = run(whole)
+        last[:] = [(checked, omitted)]
+        return result
+
     while True:
-        result, name, reason = _run_guarded(model, run)
-        if result is not None and result.outcome is not Outcome.EXCEPTION:
-            return (
-                model,
-                result,
-                (*left_out, *((name, f"{why}, in some of its calls") for name, why in stopped.items())),
-            )
+        result, name, reason = _run_guarded(model, run_and_keep)
+        # Only an action's error comes with the result; a rule that raises is broken, and that is a verdict.
+        if result is not None and (result.outcome is not Outcome.EXCEPTION or result.error is None):
+            [(checked, omitted)] = last
+            in_part = [(name, f"{why}, in some of its calls") for name, why in stopped.items()]
+            return checked, result, (*left_out, *omitted, *in_part)
         if result is not None:
             name, reason = result.trace[-1].label.partition("(")[0], result.message
         remaining = tuple(action for action in model.actions if action.name != name)
@@ -272,28 +301,39 @@ def _run_guarded(model: Model, run: Callable[[Model], Result]) -> tuple[Result |
     return (None, guard.method, guard.reason) if guard.reason else (result, "", "")
 
 
-def _is_to_be_expected(error: BaseException, model: Model, action: Action, given: tuple[object, ...]) -> bool:
+def _is_to_be_expected(error: BaseException, model: Model, action: Action, passed: Mapping[int, object]) -> bool:
     """Whether every caller knows a call may end so: a file that isn't there, or nothing left to pop.
 
     An error class that isn't Python's own was made to be raised, by whatever library it is. A SyntaxError while the
     program runs is what Python answers to text that was to be code. A plain LookupError is
-    what Python answers to the name of an encoding it doesn't have. A ValueError or KeyError about the very value a
-    caller passed, float("x") say, is what it answers to a bad value.
+    what Python answers to the name of an encoding it doesn't have. A ValueError or LookupError about the very value a
+    caller passed, float("x") or items[index] say, is what it answers to a bad value.
     """
     is_answer = isinstance(error, OSError | SyntaxError) or type(error) is LookupError
     if is_answer or type(error).__module__ != "builtins":
         return True
-    if refuses_what_was_passed(error, given) or place_of(error)[0] in model.recorded.test_files:  # type: ignore[union-attr]
+    if refuses_what_was_passed(error, passed) or place_of(error)[0] in model.recorded.test_files:  # type: ignore[union-attr]
         return True
-    if isinstance(error, TypeError) and given and _is_called_on_an_object(model, action):
-        # The arguments came from a call on another object, which may hold things of other types.
-        return True
+    if isinstance(error, TypeError) and passed and _is_called_on_an_object(model, action):
+        # The arguments may come from a call on another object, which holds things of other types: only a None, or what
+        # this one holds itself, says something of the code.
+        return not _is_about_its_own(error, model, passed)
     if not isinstance(error, LookupError | ValueError | TypeError):
         return False
     name = action.name.rpartition(".")[2]
     checked = getattr(model.module, model.checked_class) if model.checked_class else object
     is_built_in = any(kind in BUILT_IN and hasattr(kind, name) for kind in checked.__mro__)
     return is_built_in or (name in CONTAINER_METHODS and not isinstance(error, TypeError))
+
+
+def _is_about_its_own(error: BaseException, model: Model, passed: Mapping[int, object]) -> bool:
+    """Whether an error is about a None, or what the object a method is called on holds, and nothing passed to it."""
+    made = getattr(model.module, model.shown_names[0])
+    own = parts_of(tuple(instance_fields(made).values()))
+    # What is called has the types it wants: the fault is in what it was given.
+    at_fault = [value for value in values_at_fault(error) if not callable(value)]
+    is_mixed = any(is_among(value, passed) for value in at_fault)
+    return not is_mixed and any(value is None or id(value) in own for value in at_fault)
 
 
 def _is_called_on_an_object(model: Model, action: Action) -> bool:

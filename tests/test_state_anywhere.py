@@ -448,3 +448,9 @@ def test_a_change_a_later_call_undoes_is_still_seen(project):
     )
     result, tracked = checked(project(settings="x = 0\n", model=model))
     assert (result.outcome, tracked) == (Outcome.INVARIANT, ("settings.x",))
+
+
+def test_an_iterator_of_another_file_that_moves_on_is_seen(project):
+    model = "import box\n\ndef take() -> None:\n    next(box.held['it'], None)\n"
+    _, tracked = track(load_model(project(box="held = {'it': iter([1, 2])}\n", model=model)))
+    assert tracked == ("box.held",)

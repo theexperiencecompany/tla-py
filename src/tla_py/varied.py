@@ -4,6 +4,7 @@ A test passes "rgb(1, 2, 3)"; "rgb()" is one deletion away from it, and no list 
 change is kept when it runs a line no call has run or ends in an error of its own, and the next is made from it.
 """
 
+import bisect
 import contextlib
 import random
 import re
@@ -116,29 +117,31 @@ def _changed(arguments: Arguments, pool: Sequence[Arguments], choose: random.Ran
 
 
 def _can_vary(values: Sequence[object]) -> bool:
-    return any(isinstance(value, _CHANGES) and (value or not isinstance(value, _HOLDERS)) for value in values)
+    # By exact type: a class built on one may run code of its own when it is read.
+    return any(type(value) in _SCALARS or (type(value) in _HOLDERS and len(value)) for value in values)  # type: ignore[arg-type]
 
 
 def _vary(value: object, choose: random.Random) -> object:
     """A value of the same type, one small change away."""
-    match value:
-        case bool():
-            return not value
-        case int():
-            return choose.choice((*INTEGERS, value + 1, value - 1, -value))
-        case float():
-            return choose.choice((*FLOATS, -value, value * 1000, float(int(value)) if abs(value) < 2**53 else 0.0))
-        case str() if type(value) is str:
-            return _vary_text(value, choose)
-        case bytes():
-            return _vary_text(value.decode("latin-1"), choose).encode("latin-1", "replace")
-        case list() | tuple() if type(value) in (list, tuple):
-            return type(value)(_vary_items(list(value), choose))
-        case dict() if type(value) is dict:
-            return dict(_vary_items(list(value.items()), choose, _vary_pair))
-        case set() | frozenset() if type(value) in (set, frozenset):
-            members = sorted(value, key=repr)
-            return type(value)(members[: choose.randrange(len(members))]) if members else value
+    kind = type(value)
+    if kind is bool:
+        return not value
+    if kind is int:
+        return choose.choice((*INTEGERS, value + 1, value - 1, -value))  # type: ignore[operator]
+    if kind is float:
+        whole = float(int(value)) if abs(value) < 2**53 else 0.0  # type: ignore[arg-type, call-overload]
+        return choose.choice((*FLOATS, -value, value * 1000, whole))  # type: ignore[operator]
+    if kind is str:
+        return _vary_text(value, choose)  # type: ignore[arg-type]
+    if kind is bytes:
+        return _vary_text(value.decode("latin-1"), choose).encode("latin-1", "replace")  # type: ignore[attr-defined]
+    if kind in (list, tuple):
+        return kind(_vary_items(list(value), choose))  # type: ignore[call-overload, call-arg]
+    if kind is dict:
+        return dict(_vary_items(list(value.items()), choose, _vary_pair))  # type: ignore[attr-defined, call-overload]
+    if kind in (set, frozenset) and all(type(member) in _SCALARS for member in value):  # type: ignore[attr-defined]
+        members = sorted(value, key=repr)  # type: ignore[call-overload]
+        return kind(members[: choose.randrange(len(members))]) if members else value  # type: ignore[call-arg]
     return value
 
 
@@ -175,11 +178,16 @@ def _vary_text(text: str, choose: random.Random) -> str:
 
 def _pairs(words: list[str]) -> list[tuple[int, int]]:
     """Where each bracket or quote that holds something opens and closes."""
+    closings: dict[str, list[int]] = {closing: [] for closing in PAIRS.values()}
+    for position, word in enumerate(words):
+        if word in closings:
+            closings[word].append(position)
     found = []
     for opened, word in enumerate(words):
-        closing = PAIRS.get(word)
-        if closing in words[opened + 2 :]:
-            found.append((opened, words.index(closing, opened + 2)))
+        later = closings[PAIRS[word]] if word in PAIRS else []
+        closed = bisect.bisect_left(later, opened + 2)
+        if closed < len(later):
+            found.append((opened, later[closed]))
     return found
 
 
@@ -200,6 +208,6 @@ def _vary_items(
             return [*items[:position], vary(items[position], choose), *items[position + 1 :]]
 
 
-_HOLDERS = (list, tuple, dict, set, frozenset)
-EMPTY = frozenset({str, bytes, int, float, *_HOLDERS})
-_CHANGES = (bool, int, float, str, bytes, *_HOLDERS)
+_HOLDERS = frozenset({list, tuple, dict, set, frozenset})
+_SCALARS = frozenset({bool, int, float, str, bytes})
+EMPTY = _HOLDERS | _SCALARS - {bool}

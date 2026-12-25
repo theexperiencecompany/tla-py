@@ -17,6 +17,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 CALL_SECONDS = 2.0
+STOP_AGAIN_SECONDS = 0.1
 # What a call under check may end with. sys.exit() is the program's own way to stop, and must not stop tla-py.
 CALL_ERRORS = (Exception, SystemExit)
 _WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -151,6 +152,9 @@ def guarded(names: Mapping[types.CodeType, str], *, only_this_thread: bool = Fal
             _in_thread.guard = previous
         else:
             _active = previous
+        if previous is not None:
+            # What ran last ran under the outer guard as well, which may have to say who is to blame.
+            previous.last = guard.last or previous.last
         _reopen(streams)
         sys.dont_write_bytecode = writes_bytecode
 
@@ -184,17 +188,23 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
         yield
         return
 
+    is_over = False
+
     def stop(*_: object) -> None:
-        guard.refuse(f"it didn't return within {seconds:g} seconds")
+        if not is_over:
+            guard.refuse(f"{TOO_LONG} {seconds:g} seconds")
 
     previous = signal.signal(signal.SIGALRM, stop)
     started = time.monotonic()
-    left, interval = signal.setitimer(signal.ITIMER_REAL, seconds)
+    # Again and again until the call ends: a bare except: in it, as in Python's own traceback, swallows a refusal.
+    left, interval = signal.setitimer(signal.ITIMER_REAL, seconds, STOP_AGAIN_SECONDS)
     if left and left < seconds:
-        signal.setitimer(signal.ITIMER_REAL, left)
+        signal.setitimer(signal.ITIMER_REAL, left, STOP_AGAIN_SECONDS)
     try:
         yield
     finally:
+        # First of all, before anything a late alarm could interrupt.
+        is_over = True
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         if left:
@@ -202,10 +212,21 @@ def time_limit(name: str = "", seconds: float = CALL_SECONDS) -> Iterator[None]:
             signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - started), 1e-6), interval)
 
 
+# How the reason starts when a call was stopped for the time it took.
+TOO_LONG = "it didn't return within"
+
+
+class _Nowhere(io.StringIO):
+    """A text file that keeps nothing: a search calls code that prints thousands of times."""
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+
 @contextlib.contextmanager
 def silent() -> Iterator[None]:
     """Drop what the code under check prints or warns of: it would land in the middle of the report."""
-    said = io.StringIO()
+    said = _Nowhere()
     with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         yield

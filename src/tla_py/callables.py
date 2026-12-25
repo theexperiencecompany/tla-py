@@ -22,6 +22,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from tla_py.fingerprint import NOTHING, stored
+
 HOLDER_ATTRIBUTES = ("func", "coroutine", "fn", "function", "callback", "__func__")
 
 
@@ -129,8 +131,8 @@ def _innermost(value: object, depth: int = 0) -> types.FunctionType | None:
         return None
     if isinstance(value, staticmethod | classmethod):
         value = value.__func__
-    if hasattr(value, "__wrapped__"):
-        return _innermost(value.__wrapped__, depth + 1)  # type: ignore[attr-defined]
+    if (wrapped := stored(value, "__wrapped__")) is not NOTHING:
+        return _innermost(wrapped, depth + 1)
     if isinstance(value, types.FunctionType):
         return value
     if isinstance(value, functools.partial):
@@ -142,8 +144,8 @@ def _innermost(value: object, depth: int = 0) -> types.FunctionType | None:
 def _held(value: object) -> tuple[str, object] | None:
     """The holder attribute and the function an object holds, or None when it holds none."""
     for attribute in HOLDER_ATTRIBUTES:
-        inner = getattr(value, attribute, None)
-        if inner is not None and callable(inner):
+        inner = stored(value, attribute)
+        if inner is not NOTHING and callable(inner):
             return attribute, inner
     return None
 

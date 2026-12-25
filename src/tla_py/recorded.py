@@ -12,8 +12,8 @@ import importlib.abc
 import importlib.machinery
 import importlib.util
 import inspect
-import io
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -96,13 +96,8 @@ def record(files: Sequence[Path], tests: Sequence[str]) -> Recorded:
     if importlib.util.find_spec("pytest") is None:
         raise TestsError("--tests runs them with pytest, which isn't installed beside tla-py")
     recorder = _Recorder()
-    paths = [file.resolve() for file in files]
-    with _one_copy_of(paths) as copies:
-        for path in paths:
-            # One that can't be imported says so when it is checked.
-            with contextlib.suppress(ModelError, *CALL_ERRORS):
-                # Another of the files may have imported it already.
-                recorder.found.modules[path] = copies.loaded(path) or import_file(path)
+    with loaded_once(files) as modules:
+        recorder.found.modules.update(modules)
         with _left_as_they_were(list(recorder.found.modules.values())):
             recorder.run(tests)
     return recorder.found
@@ -126,24 +121,20 @@ class _Recorder:
         self.is_copying = False
 
     def run(self, tests: Sequence[str]) -> None:
-        pytest = importlib.import_module("pytest")
+        project_pytest = importlib.import_module("tla_py.project_pytest")
         for module in self.found.modules.values():
             self._watch(module)
             self.found.held[module] = {name: held for name, held in vars(module).items() if Snapshot([held]).nodes}
-        options = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
-        # The files under check are imported already; a project that is a pytest plugin itself is warned of that.
-        options += ["-W", "ignore::pytest.PytestAssertRewriteWarning"]
-        if importlib.util.find_spec("xdist") is not None:
-            # Its workers are other processes, where nothing could be recorded.
-            options.append("-n0")
-        said = io.StringIO()
-        with self._listening(), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-            try:
-                pytest.main([*options, *tests], plugins=[self])
-            except Exception as error:
-                raise TestsError(f"pytest itself failed: {type(error).__name__}: {error}") from error
+        # A real file: a plugin may ask for the number of the one it writes to.
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as said:
+            with self._listening(), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                try:
+                    project_pytest.run_tests(tests, self)
+                except Exception as error:
+                    raise TestsError(f"pytest itself failed: {type(error).__name__}: {error}") from error
+            said.seek(0)
+            last = "\n".join(f"  {line}" for line in said.read().splitlines()[-SHOWN_LINES:])
         if not self.found.ran:
-            last = "\n".join(f"  {line}" for line in said.getvalue().splitlines()[-SHOWN_LINES:])
             raise TestsError(f"no test ran. pytest said:\n{last}")
         for item in self.watched.values():
             if not item.is_making:
@@ -353,6 +344,20 @@ class _OneCopy(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
     def exec_module(self, module: types.ModuleType) -> None:
         """It ran when it was loaded."""
+
+
+@contextlib.contextmanager
+def loaded_once(files: Sequence[Path]) -> Iterator[dict[Path, types.ModuleType]]:
+    """Import the files under check, and let the tests get these very modules by whatever name they import them."""
+    paths = [file.resolve() for file in files]
+    modules: dict[Path, types.ModuleType] = {}
+    with _one_copy_of(paths) as copies:
+        for path in paths:
+            # One that can't be imported says so when it is checked.
+            with contextlib.suppress(ModelError, *CALL_ERRORS):
+                # Another of the files may have imported it already.
+                modules[path] = copies.loaded(path) or import_file(path)
+        yield modules
 
 
 @contextlib.contextmanager

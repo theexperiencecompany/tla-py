@@ -1,9 +1,7 @@
 """Inputs come from the project's own tests: what they called the code with, and the objects they made."""
 
-import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
 
@@ -36,22 +34,6 @@ def test_too_small():
     with pytest.raises(ValueError):
         Shelf(["a", "b"], 1)
 """
-
-
-@pytest.fixture
-def project(tmp_path: Path):
-    """Write files, run tla-py on them in a process of its own, as pytest can't run inside pytest."""
-
-    def run(files: dict[str, str], *arguments: str, first: str = "") -> tuple[int, str]:
-        for name, text in files.items():
-            path = tmp_path / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        command = [sys.executable, "-c", f"{first}\nfrom tla_py.cli import main; main()", *arguments]
-        ended = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=60)  # noqa: S603
-        return ended.returncode, ended.stdout + ended.stderr
-
-    return run
 
 
 def test_a_class_no_hint_describes_is_checked_from_the_objects_its_tests_made(project):
@@ -167,6 +149,43 @@ def test_a_project_that_is_a_pytest_plugin_itself_is_recorded_too(project):
         "twice.py": "def double(x: int):\n    return x * 2\n",
         "conftest.py": 'pytest_plugins = ["twice"]\n',
         "pytest.ini": "[pytest]\nfilterwarnings = error\n",
+        "test_twice.py": "from twice import double\ndef test_double():\n    assert double(2) == 4\n",
+    }
+    _, out = project(files, "twice.py", "--tests", "test_twice.py")
+    assert "Ran 1 tests to see" in out
+
+
+def test_a_project_whose_pytest_options_name_the_cache_is_recorded_too(project):
+    files = {
+        "twice.py": "def double(x: int):\n    return x * 2\n",
+        "pytest.ini": "[pytest]\naddopts = --cache-clear\n",
+        "test_twice.py": "from twice import double\ndef test_double():\n    assert double(2) == 4\n",
+    }
+    _, out = project(files, "twice.py", "--tests", "test_twice.py")
+    assert "Ran 1 tests to see" in out
+
+
+@pytest.mark.parametrize("disabled", ["", "-p no:cov -p no:xdist", "-p no:cacheprovider", "every plugin"])
+def test_plugins_that_measure_or_spread_the_tests_are_turned_off_if_they_are_on(project, tmp_path, disabled):
+    asked = "--cov=twice --cov-report=xml -n2" if disabled in ("", "-p no:cacheprovider") else ""
+    files = {
+        "twice.py": "class Twice:\n    async def double(self, x: int):\n        return x * 2\n",
+        "pytest.ini": f"[pytest]\naddopts = {asked} {disabled.replace('every plugin', '')}\n",
+        "test_twice.py": "import asyncio\nfrom twice import Twice\n"
+        "def test_double():\n    assert asyncio.run(Twice().double(2)) == 4\n",
+    }
+    first = "import os; os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD'] = '1'" if disabled == "every plugin" else ""
+    _, out = project(files, "twice.py", "--tests", "test_twice.py", first=first)
+    assert "Ran 1 tests to see" in out
+    assert "to make their async calls at once (all pairs" in out
+    assert not list(tmp_path.glob("*cov*"))
+
+
+def test_a_plugin_that_looks_at_the_file_it_writes_to_can_be_loaded(project):
+    files = {
+        "twice.py": "def double(x: int):\n    return x * 2\n",
+        "loud.py": "import sys\n\nIS_TERMINAL = sys.stderr.fileno() > 0 and sys.stdout.fileno() > 0\n",
+        "pytest.ini": "[pytest]\naddopts = -p loud\n",
         "test_twice.py": "from twice import double\ndef test_double():\n    assert double(2) == 4\n",
     }
     _, out = project(files, "twice.py", "--tests", "test_twice.py")

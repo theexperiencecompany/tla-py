@@ -375,6 +375,96 @@ or on the command line: `tla-py model.py --crashes --expect ValueError --expect 
 
 Failures tla-py injected at a stand-in, and errors your code raised while handling one, are never crashes: the stand-in failing is the point.
 
+## Races found from your tests, with no rule written
+
+Some rules hold for almost any async code, so tla-py can check them without you writing anything. Give it a file and the tests that use it:
+
+```shell
+tla-py bank.py --tests tests/test_bank.py
+```
+
+tla-py runs your tests, and wherever one calls an async method, it runs that test again up to the call and does something else there. Your test has already made the real objects, fake clients and arguments, so nothing needs a type hint or a copy.
+
+### Two calls at once are like one after the other
+
+Say your test pays once from a wallet that holds 3:
+
+```python
+class Wallet:
+    def __init__(self, bank):
+        self.bank = bank
+
+    async def pay(self, amount):
+        left = await self.bank.balance()
+        if left < amount:
+            return False
+        await self.bank.set_balance(left - amount)
+        return True
+```
+
+tla-py makes the call twice at once, in every order the answers from outside allow. It also makes both calls one after the other, in each order. If the two calls at once end in a way that no order one after the other gives, they got in each other's way:
+
+```text
+Worth a look: tla-py also ran the tests again to make their async calls at once (all pairs, 20 runs). These don't fail the check, as no rule says they may not happen.
+  Two calls at once end in a way that making them one after the other never does
+    the first call, Wallet.pay(2), gives True
+    the second call, Wallet.pay(2), gives True
+    one after the other: the first gives True, and the second gives False
+    after the first call starts, then the second call starts, then the first call reaches balance, then the second call reaches balance, …
+    where the test's own stand-ins (balance, set_balance) were made to pause, as the real calls do
+    in tests/test_bank.py::test_pay
+    tla-py bank.py --tests tests/test_bank.py::test_pay --replay 'at-once 0 0 own'
+```
+
+The first line says how often your tests ran again: 20 times here, and often thousands of times for a whole test suite, each cut short part way. With fakes that costs nothing. If your tests call a paid API, or write to a database others use too, add `--tests-once`: tla-py then runs them only once, and doesn't look for races.
+
+- **Which calls:** each async call your test makes, together with itself and with every other method the test called on that object before. When one call waits for the other, as for a lock, tla-py also tries a third that comes just as the first is let go.
+- **Stand-ins pause:** a mock or a fake client answers at once, and the real one doesn't. So an `AsyncMock`, and every `async def` your tests define, is made to pause before and after its work. The report names them.
+- **One user's objects are left out:** a query you build call by call, and a protocol that raises when its calls come out of turn.
+- **What counts:** only what the calls give back. An answer a call never gives on its own, like "already running", is how code says it is busy, and is not reported.
+
+### A call stopped part way leaves nothing behind
+
+A caller can give up on any call: a timeout runs out, or the user closes the page. And what the call asks for can fail. If the code took a lock or noted "in progress" before that point, it must let go of it.
+
+So tla-py has another user make the call first, stops it at one of its waits, by cancelling it or by making the stand-in it waits for raise `ConnectionError`, and then lets your test go on. The test's calls must work as if the stopped call had never been made, or as if it had finished:
+
+```python
+class Gate:
+    def __init__(self, work):
+        self.work, self.lock = work, asyncio.Lock()
+
+    async def run(self, name):
+        await self.lock.acquire()
+        result = await self.work(name)
+        self.lock.release()
+        return result
+```
+
+```text
+  A call that is stopped part way leaves something behind: the next call never ends
+    the stopped call, Gate.run('a'), is cancelled while it waits for a mock
+    the next call, Gate.run('a'), never ends
+    if the stopped call is never made, it gives None
+    where the test's own stand-ins (a mock) were made to pause, as the real calls do
+    in tests/test_gate.py::test_run
+    tla-py gate.py --tests tests/test_gate.py::test_run --replay 'stopped 0 0 own cancelled 0'
+```
+
+- **Which calls count:** only a later call that gives the same whether the stopped one was never made or was made whole. One that may be made only once, such as a job that runs one time, has its own reasons to end otherwise. So a claim that is kept for good after a failure is not found here: write [a rule](#real-code-that-talks-to-redis-or-a-database) for that.
+- **Not reported:** code that answers a failure on purpose, by raising it again or by refusing for a while as a circuit breaker does, and a connection that closes itself and says so.
+- **A lock that is never let go is always reported:** a later call that waits for it forever counts even if a finished call would have kept the lock too, as only a call that finished has someone to let it go.
+- **Real connections:** if your tests talk to a server on this machine, the call is stopped while it waits for the reply. That finds a connection given back with someone else's reply still on its way.
+
+### Good to know
+
+- **Your tests run many times.** Turn that off with `--tests-once` when they reach something real that costs money or that others share.
+- **Worth a look, not a verdict.** These findings come from no promise of yours, so they never fail the check. Some code is meant for one user at a time: a parser, a request body. Say so in its docstring and move on.
+- **Replay it.** The last line of each finding runs that one situation again. After your fix it says that it no longer happens.
+- **Time.** tla-py takes a minute of processor time to look for async calls in your tests and another to try them, and at most three minutes for each when your tests wait for something real. Then it stops, or is stopped after eight minutes in any case, and says how many pairs of calls and tests it got to, and how many tests broke off, as they ended the process they ran in. Give it one file and one test file to go deeper.
+- **Slower for some projects, mostly on macOS.** Each run is made in a copy of the process, which takes a few hundredths of a second. Some libraries break in a copy. On macOS that happens to a project that asks for the system's proxies as it is imported, as `httpx.Client()` at the top of a module does. tla-py notices, and starts a new process for each run instead. A small project then takes about half a second a run, and one that is slow to import takes longer, so tla-py gets to fewer pairs in the same time.
+- **Left alone:** tests that need a thread, and tests that don't pass on tla-py's own event loop and clock. Only methods are tried so far, not functions outside a class.
+
 ## Threads
 
 tla-py doesn't try different orders of threads yet. When code under check starts a thread inside a step (`run_in_executor`, `asyncio.to_thread`, a `ThreadPoolExecutor`), the check stops and names the line:

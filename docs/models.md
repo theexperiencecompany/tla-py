@@ -165,6 +165,8 @@ Worth a look: tla-py also called 4 of Cart with what the tests pass, varied. The
 - **Safety:** a call that would write a file, use the network or start a process is left out, even when a test made it. The tests themselves run as they always do.
 - **Limits:** the code is checked by running the Python, not with TLC. An object that can't be copied, one holding an open socket say, is left out, and so is a function that no test calls and no type hint describes. The search for crashes in a file or class stops after 15 seconds, and says so. pytest must be installed beside tla-py. `--tests` can be given more than once, and takes anything pytest does: a folder, a file or one test.
 
+If the file has async methods, tla-py then runs the tests again to see [what two of those calls do at once](async-and-real-code.md#races-found-from-your-tests-with-no-rule-written).
+
 ## Checking a class
 
 tla-py checks a class as it is. It makes every object the constructor accepts, leaves out (and counts) any it can't copy and compare, then calls the public methods in every order:

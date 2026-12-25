@@ -32,7 +32,8 @@ After a successful cross-check, tla-py also names actions that never changed sta
 | `--check-deadlock` | Fail on a state where no action changes state |
 | `--max-states N` | Stop after N distinct states (default 1,000,000; exit 2: the search is incomplete) |
 | `--class NAME` | Check only this class of the file (see [Checking a class](models.md#checking-a-class)) |
-| `--tests PATH` | Run these pytest tests first, and check the code with what they call it with (see [Inputs from your tests](models.md#inputs-from-your-tests)); repeat it for more |
+| `--tests PATH` | Run these pytest tests first, and check the code with what they call it with (see [Inputs from your tests](models.md#inputs-from-your-tests)); for async code, also look for [races no rule was written for](async-and-real-code.md#races-found-from-your-tests-with-no-rule-written); repeat it for more |
+| `--tests-once` | With `--tests`, run them only once: don't look for races, which runs them again many times (see [when to use it](async-and-real-code.md#good-to-know)) |
 | `--max-tasks N` | Async calls in flight at once (default 2) |
 | `--max-faults N` | Injected I/O failures per behaviour (default 1; 0 turns faults off) |
 | `--max-clock-steps N` | Times logical time may jump forward, to a key's expiry or a timeout (default 1) |

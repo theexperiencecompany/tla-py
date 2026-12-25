@@ -10,6 +10,7 @@ import pytest
 
 from tla_py.checker import check
 from tla_py.determinism import CLOCK_EPOCH, ThreadStartError
+from tla_py.display import show
 from tla_py.model import load_model
 from tla_py.replay import replay
 from tla_py.tasks import ReplayDivergedError, UnschedulableAwaitError
@@ -175,6 +176,56 @@ def test_a_loop_over_a_set_raises_once_another_task_grows_it(tmp_path: Path):
     result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
     assert result.outcome is Outcome.EXCEPTION
     assert "Set changed size during iteration" in result.message
+
+
+BACKGROUND = """import asyncio
+import tla_py as tla
+
+background: set[asyncio.Task] = set()
+saved = 0
+
+
+async def _save(n: int) -> None:
+    global saved
+    await asyncio.sleep(0)
+    saved += n
+
+
+@tla.max_calls(1)
+async def request() -> None:
+    for n in (1, 2):
+        task = asyncio.create_task(_save(n))
+        background.add(task)
+        task.add_done_callback(background.discard)
+    await asyncio.sleep(0)
+
+
+def saved_in_order() -> bool:
+    return saved != 2
+"""
+
+
+def test_tasks_a_module_holds_are_shown_as_what_they_are(tmp_path: Path):
+    path = tmp_path / "background.py"
+    path.write_text(BACKGROUND)
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
+    assert result.outcome is Outcome.INVARIANT
+    assert show(result.trace[1].state["background"]) == "{<task _save() pending>, <task _save() pending>}"
+    assert show(result.trace[-1].state["background"]) == "{<task _save() pending>}"
+
+
+def test_a_rule_may_ask_a_task_a_module_holds_whether_it_is_done(tmp_path: Path):
+    path = tmp_path / "job.py"
+    path.write_text(
+        "import asyncio\nimport tla_py as tla\n\njobs: dict[str, asyncio.Task] = {}\nis_over = False\n\n\n"
+        "async def _work() -> None:\n    await asyncio.sleep(0)\n\n\n"
+        "@tla.max_calls(1)\nasync def run() -> None:\n    global is_over\n"
+        "    jobs['a'] = asyncio.create_task(_work())\n    await asyncio.sleep(0)\n    is_over = True\n\n\n"
+        "def done_when_over() -> bool:\n    return not is_over or jobs['a'].done()\n"
+    )
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
+    assert result.outcome is Outcome.INVARIANT
+    assert show(result.trace[-1].state["jobs"]) == "{'a': <task _work() pending>}"
 
 
 def test_an_event_waiter_never_runs_before_it_is_set():

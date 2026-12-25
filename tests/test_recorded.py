@@ -514,6 +514,23 @@ def test_a_method_that_gives_a_library_the_wrong_type_is_a_finding(project):
     assert "TypeError: argument should be a str or an os.PathLike" in out
 
 
+def test_a_queue_with_a_call_waiting_on_it_can_be_shown(project):
+    code = (
+        "import asyncio\n\nclass Slot:\n    def __init__(self):\n        self.queue = asyncio.Queue(maxsize=1)\n\n"
+        "    async def put(self, value):\n        await self.queue.put(value)\n\n"
+        "    async def get(self):\n        return await self.queue.get()\n"
+    )
+    tests = (
+        "import asyncio\nfrom jobs import Slot\n\nasync def go():\n    slot = Slot()\n"
+        "    await slot.put('a')\n    assert await slot.get() == 'a'\n\n"
+        "def test_run():\n    asyncio.run(go())\n"
+    )
+    ended, out = project({"jobs.py": code, "test_jobs.py": tests}, "jobs.py", "--tests", "test_jobs.py")
+    assert "Traceback" not in out
+    assert "tla-py also called 2 of Slot" in out
+    assert ended == 3
+
+
 def test_an_index_or_a_date_part_a_caller_chose_is_no_finding(project):
     code = (
         "import datetime\n\nclass Day(datetime.date):\n    def __new__(cls, year, month, day):\n"

@@ -6,7 +6,7 @@ set -euo pipefail
 venv=$(realpath "$1") main=$(realpath "$2") work=$(realpath "$3") name=$4
 shift 4
 root=$(realpath "$(dirname "$0")/../..")
-mkdir -p "$work"/{tests,depswork/deps,depswork/cache} "$work/$name"
+mkdir -p "$work"/{tests,depswork} "$work/$name"
 # A second run with the same name would delete the first one's scores.
 exec 8>"$work/$name/run.lock"
 flock -n 8 || { echo "$name is already being scored" >&2; exit 2; }
@@ -27,23 +27,27 @@ networked=(--rm --cap-drop ALL --read-only --tmpfs /tmp:exec --memory 2g --cpus 
 gated "${networked[@]}" --name "tlascore-fetch-$name" -v "$work/tests:$work/tests" python:3.12-slim \
   "$venv/bin/python" -m tests.reach.fetch "$work/tests" "$@" >>"$work/$name/fetch.log" 2>&1
 
-need() {
-  [ -d "$work/tests/$1/tree" ] && [ ! -f "$work/depswork/deps/$1.done" ] || return 0
-  gated --rm --cap-drop ALL --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 --pids-limit 256 \
-    --user "$who" -e HOME=/tmp -e "PYTHONPATH=$root/src:$root" -w /tmp \
-    -e "UV_CACHE_DIR=$work/depswork/cache" -e UV_LINK_MODE=hardlink -v "$venv:$venv:ro" -v "$python:$python:ro" \
-    -v "$root:$root:ro" -v "$uv:/uv:ro" -v "$work/depswork:$work/depswork" -v "$work/tests/$1:$work/tests/$1:ro" \
-    python:3.12-slim timeout 900 "$venv/bin/python" -m tests.reach.deps /uv "$work/tests/$1/tree" \
-    "$work/depswork/deps/$1" "$1" >"$work/depswork/deps/$1.log" 2>&1 || echo "$1: dependencies cut short"
-  touch "$work/depswork/deps/$1.done"
+# One package at a time: its test dependencies are installed, used and deleted, as a set's together are many GB.
+with_tests() {
+  local mine=$work/depswork/$1
+  if [ -d "$work/tests/$1/tree" ]; then
+    mkdir -p "$mine"
+    gated --rm --cap-drop ALL --name "tlascore-deps-$1" --read-only --tmpfs /tmp:exec,size=2g --memory 3g --cpus 1 \
+      --pids-limit 256 --user "$who" -e HOME=/tmp -e "PYTHONPATH=$root/src:$root" -w /tmp \
+      -e "UV_CACHE_DIR=$mine/cache" -e UV_LINK_MODE=hardlink -v "$venv:$venv:ro" -v "$python:$python:ro" \
+      -v "$root:$root:ro" -v "$uv:/uv:ro" -v "$mine:$mine" -v "$work/tests/$1:$work/tests/$1:ro" \
+      python:3.12-slim timeout 900 "$venv/bin/python" -m tests.reach.deps /uv "$work/tests/$1/tree" "$mine/deps/$1" \
+      "$1" >"$work/$name/deps/$1.log" 2>&1 || echo "$1: dependencies cut short"
+  fi
+  REACH_TESTS=$work/tests REACH_DEPS=$mine/deps "$root/tests/reach/run.sh" "$venv" "$work/$name/tests" "$1"
+  rm -rf "${mine:?}"
 }
-export -f need
-export work venv python root uv
-printf '%s\n' "$@" | xargs -P "$REACH_JOBS" -I{} bash -c 'need "$1"' _ {}
-
-rm -rf "${work:?}/$name"/{main,branch,tests}
+export -f with_tests
+export work venv python root uv name
+rm -rf "${work:?}/$name"/{main,branch,tests,deps}
+mkdir -p "$work/$name"/{tests,deps}
 REACH_ROOT=$main "$root/tests/reach/run.sh" "$venv" "$work/$name/main" "$@"
 "$root/tests/reach/run.sh" "$venv" "$work/$name/branch" "$@"
-REACH_TESTS=$work/tests REACH_DEPS=$work/depswork/deps "$root/tests/reach/run.sh" "$venv" "$work/$name/tests" "$@"
+printf '%s\n' "$@" | xargs -P "$REACH_JOBS" -I{} bash -c 'with_tests "$1"' _ {}
 PYTHONPATH=$root/src:$root "$venv/bin/python" -m tests.reach.compare "$work/$name" "$work/tests" \
   ${REACH_NAMES:+--names} "$@" | tee "$work/$name/summary.txt"

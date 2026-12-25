@@ -138,12 +138,17 @@ def stream_state(value: io.BytesIO | io.StringIO) -> tuple[object, ...] | None:
 
 def instance_slots(value: object) -> list[str]:
     """The slots the value's classes name, whether or not each holds a value; a private one by its real name."""
-    return [
+    names = (
         f"_{base.__name__.lstrip('_')}{name}" if name.startswith("__") and not name.endswith("__") else name
         for base in type(value).__mro__
         for name in _slots(base)
-        if name not in ("__dict__", "__weakref__")
-    ]
+    )
+    # A class may hide a slot of its base behind a property, as pathlib does in Python 3.13: then nothing is in it.
+    return [name for name in names if isinstance(_in_class(type(value), name), types.MemberDescriptorType)]
+
+
+def _in_class(cls: type, name: str) -> object:
+    return next((vars(base)[name] for base in cls.__mro__ if name in vars(base)), None)
 
 
 def _added_attributes(value: object) -> dict[str, object]:

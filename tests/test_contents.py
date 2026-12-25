@@ -104,3 +104,43 @@ def test_a_change_to_a_lock_or_queue_of_the_module_is_part_of_the_state(
     path = tmp_path / "model.py"
     path.write_text(source_of(KINDS[name], seen=seen, is_module_state=True))
     _breaks_the_rule(path, skip_orders=skip_orders)
+
+
+WHICH_LOCK = """
+left, right = asyncio.Lock(), asyncio.Lock()
+writer = "idle"
+
+
+@tla.max_calls(1)
+async def write() -> None:
+    global writer
+    writer = "writing"
+    await r.set("k", "1")
+    writer = "done"
+
+
+@tla.max_calls(1)
+async def hold() -> None:
+    if writer != "writing":
+        return
+    async with left if await r.get("k") is None else right:
+        async with right if left.locked() else left:
+            await r.get("x")
+            while await r.get("k") is None or writer != "done":
+                pass
+        if left.locked() is {seen}:
+            await r.set("bad", "1")
+
+
+def nothing_bad() -> bool:
+    return tla.peek(r.get("bad")) is None
+"""
+
+
+@pytest.mark.parametrize("skip_orders", [False, True], ids=["every order", "orders skipped"])
+@pytest.mark.parametrize("seen", [True, False])
+def test_which_lock_a_request_releases_first_is_part_of_the_state(seen: bool, skip_orders: bool, tmp_path: Path):
+    """Regression: two locks were held either way, and only async with knew which one it would release."""
+    path = tmp_path / "model.py"
+    path.write_text(IMPORTS + WHICH_LOCK.format(seen=seen))
+    _breaks_the_rule(path, skip_orders=skip_orders)

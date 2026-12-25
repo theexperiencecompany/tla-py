@@ -999,9 +999,13 @@ class Run:
     def _stack_key(self, item: object, awaited: object, where: str, walk: StateWalk) -> object:
         if item is awaited:
             return ("awaiting",)
-        if isinstance(item, types.MethodType) and isinstance(item.__self__, asyncio.Lock):
-            walk.hold(item.__self__)
-            return ("lock-exit",)
+        lock = item.__self__ if isinstance(item, types.MethodType) else item
+        if isinstance(lock, asyncio.Lock):
+            # What async with will release: a method of the lock, or since Python 3.14 the lock beside a function.
+            name = self._named_primitives().get(id(lock))
+            if name is not None or lock is not item:
+                walk.hold(lock)
+                return ("lock-exit", name)
         if isinstance(item, ITERATOR_TYPES):
             return ("iterator", self._keyed(_iterator_parts(item), f"a loop's iterator in {where}", walk))
         return self._keyed(item, f"a value on the stack of {where}", walk)

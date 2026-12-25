@@ -24,6 +24,7 @@ import sys
 import threading
 import types
 import weakref
+from asyncio.mixins import _LoopBoundMixin
 from collections.abc import Callable
 
 from tla_py.copying import times_held
@@ -364,6 +365,9 @@ class StateWalk(_Walk):
 
     def _instance(self, value: object) -> object:
         fields = instance_fields(value) if self.shows_all else _state_fields(value)
+        if isinstance(value, _LoopBoundMixin):
+            # The first wait for a lock, event or queue notes its loop and makes a queue of waiters: nothing changed.
+            fields = {name: item for name, item in fields.items() if name != "_loop" and (name != "_waiters" or item)}
 
         def contents() -> object:
             keyed = (type(value).__qualname__, tuple((name, self.key(fields[name])) for name in sorted(fields)))

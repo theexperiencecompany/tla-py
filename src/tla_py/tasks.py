@@ -673,6 +673,8 @@ class Run:
             for task in [*self.tasks, *self.children]:
                 if task is not None:
                     task.task._log_destroy_pending = False  # type: ignore[attr-defined]
+                    # Or asyncio.all_tasks() would still name it in the next replay, on the same loop.
+                    asyncio.tasks._unregister_task(task.task)  # type: ignore[attr-defined]
                     if task.task.done():
                         task.task._log_traceback = False  # type: ignore[attr-defined]
             determinism.take_refusal()

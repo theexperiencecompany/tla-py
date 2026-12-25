@@ -1,14 +1,18 @@
 """TLC on the TLA+ translation must reach the same verdict as running the Python."""
 
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
 import pytest
 
+from tla_py import tlc_run
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.model import load_model
+from tla_py.spec import CheckStatus
+from tla_py.spec import check as check_spec
 from tla_py.tlc import run_tlc
 from tla_py.tlc_cache import CACHE_ENVIRONMENT_VARIABLE
 from tla_py.translate import translate
@@ -98,6 +102,20 @@ def test_tlc_runs_from_the_callers_directory(tmp_path: Path, monkeypatch: pytest
     settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
     run_tlc(model, translate(model, **settings), is_strict_throws=False, workdir=tmp_path)
     assert "cwd" not in calls[0]
+
+
+def test_a_check_leaves_no_folder_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Every check left the translation and the modules TLC unpacks in the system's temporary folder."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv(CACHE_ENVIRONMENT_VARIABLE, "0")
+    # What a JVM not told otherwise would write to.
+    monkeypatch.setattr(tlc_run, "JVM_OPTIONS", (*tlc_run.JVM_OPTIONS, f"-Djava.io.tmpdir={tmp_path}"))
+    model = load_model(ROOT.parent / "examples" / "counter.py")
+    settings = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 10_000}
+    spec = translate(model, **settings)
+    assert run_tlc(model, spec, is_strict_throws=False).result.outcome is Outcome.INVARIANT
+    assert check_spec(spec).status is CheckStatus.INVARIANT_VIOLATION
+    assert list(tmp_path.iterdir()) == []
 
 
 def _deep_call_graph(depth: int) -> str:

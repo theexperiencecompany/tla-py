@@ -156,7 +156,7 @@ def _run_chunk(cases: list[str], workdir: Path) -> list[Outcome]:
 def _tlc(workdir: Path, module: str) -> str:
     (workdir / "Probes.tla").write_text(module, encoding="utf-8")
     return subprocess.run(  # noqa: S603 - a fixed command line
-        tlc_command(find_java(), "-nowarning", "Probes.tla"),
+        tlc_command(find_java(), "-nowarning", "Probes.tla", scratch=workdir),
         cwd=workdir,
         capture_output=True,
         text=True,

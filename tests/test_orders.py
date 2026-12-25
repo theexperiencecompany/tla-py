@@ -80,7 +80,7 @@ def test_two_requests_that_share_nothing_are_taken_in_few_orders(tmp_path: Path)
     every = run(tmp_path, UNRELATED, skip_orders=False)
     fewer = run(tmp_path, UNRELATED)
     assert every.outcome is fewer.outcome is Outcome.PASSED
-    assert every.distinct > 1_900
+    assert every.distinct == 180
     assert fewer.distinct < 60
     assert fewer.skipped_steps > 0
 

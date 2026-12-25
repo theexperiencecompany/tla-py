@@ -12,7 +12,8 @@ place; heap-async does the same in async actions that await while they hold a sh
 With orders, async models that talk to Redis are searched twice by the Python engine, taking every order of steps and
 skipping the orders that shouldn't matter: the verdict and the trace must be the same. Then every two steps it takes to
 share nothing are looked up in both orders (diamonds.py). With a limit on the states that stops the search of every
-order, the search that then skips orders must report no bug that isn't there, and never a pass. At the end it prints
+order, the search that then skips orders must report no bug that isn't there, and never a pass. A search that also tells
+apart two Redis servers whose keys were made in another order must say the same too. At the end it prints
 how many models used each kind of state, how many of those had orders skipped, and how many had a bug that some orders
 miss, which skipping could lose.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
@@ -48,6 +49,7 @@ from tla_py.verdict import ModelBehaviorError, Outcome, Result
 MAX_PAIRED_STATES = 400
 # How many states a model must have to be searched once more with a limit that stops the search.
 MIN_STATES = 30
+ASSUMPTIONS = async_check.Assumptions
 REFUSALS = (UnschedulableAwaitError, UnsupportedValueError, ModelBehaviorError)
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
@@ -127,11 +129,16 @@ def _compare_orders(source: Path, settings: dict[str, object]) -> tuple[str, str
     is_bound = every.outcome is Outcome.BOUND
     if not is_bound and _said(every) != _said(fewer):
         return "DISAGREE", f"every order {_said(every)}, fewer {_said(fewer)}"
+    with forgetting_imports(), mock.patch.object(async_check, "Assumptions", _telling_key_order_apart):
+        apart = check(load_model(source), **settings)
+    if apart.outcome is not Outcome.BOUND and _said(apart) != _said(every):
+        return "DISAGREE", f"with the order keys were made in {_said(apart)}, without {_said(every)}"
     with forgetting_imports():
         pairs, wrong = misjudged_pairs(load_model(source), {**settings, "max_states": MAX_PAIRED_STATES})
     if wrong:
         return "MISJUDGED", f"{len(wrong)} of {pairs} pairs of steps: {wrong[0]}"
-    states = f"{every.distinct} states, {fewer.distinct} with {fewer.skipped_steps or 0} steps skipped"
+    states = f"{every.distinct} states ({apart.distinct} by the order of keys), "
+    states += f"{fewer.distinct} with {fewer.skipped_steps or 0} steps skipped"
     if not is_bound and every.distinct > MIN_STATES:
         with forgetting_imports():
             limits = {**settings, "max_states": every.distinct // 3}
@@ -161,6 +168,10 @@ def _tally(results: Path) -> None:
         skipped = sum(how.startswith("skipping alone") for _, how in models)
         both = sum(bug == SOME and how.startswith("skipping alone") for bug, how in models)
         print(f"TALLY\t{kind}\t{len(models)}\t{skipped}\t{missed}\t{both}")
+
+
+def _telling_key_order_apart(*, is_skipping: bool, **_: bool) -> async_check.Assumptions:
+    return ASSUMPTIONS(is_skipping, key_order_matters=True)
 
 
 def _said(found: Result | Exception) -> str:

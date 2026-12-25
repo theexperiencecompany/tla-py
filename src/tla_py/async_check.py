@@ -2,7 +2,7 @@
 
 import contextlib
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from tla_py.determinism import ThreadStartError
 from tla_py.fingerprint import UnsupportedValueError
@@ -81,10 +81,7 @@ class Assumptions:
     is_skipping: bool
     names_matter: bool = False
     draws_matter: bool = False
-    key_order_matters: bool = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.key_order_matters = not self.is_skipping
+    key_order_matters: bool = False
 
     def correct(self, error: WalkAgainError) -> None:
         match error:
@@ -131,7 +128,9 @@ class _Searches:
         self._leave_as_found()
 
     def every_order(self) -> Result:
-        return self._until_sure(Assumptions(is_skipping=False))
+        # A rule about a step is given the state before it, where nothing notices that it looks at every key.
+        sees_key_order = bool(self.model.declarations.step_rules)
+        return self._until_sure(Assumptions(is_skipping=False, key_order_matters=sees_key_order))
 
     def skipping_first(self) -> Result:
         """Skip orders; when that passes no verdict, or can't be done, search every order as well."""
@@ -214,7 +213,8 @@ class _Searches:
             )
 
         if self.environment is not None:
-            self.environment.tell_keys_apart(assumed.is_skipping, ignores_order=not assumed.key_order_matters)
+            is_watched = assumed.is_skipping or not assumed.key_order_matters
+            self.environment.tell_keys_apart(is_watched, ignores_order=not assumed.key_order_matters)
         tracker = Tracker(self.model)
         walker = Walker(
             self.model,

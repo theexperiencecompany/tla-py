@@ -1,11 +1,13 @@
 """Score one installed package: how much of its public code tla-py runs with nothing written for it.
 
-Usage: python -m tests.reach.measure PACKAGE > PACKAGE.json   (tests/reach/run.sh runs many, sandboxed)
+Usage: python -m tests.reach.measure PACKAGE [TESTS] > PACKAGE.json   (tests/reach/run.sh runs many, sandboxed)
+TESTS is a folder tests/reach/fetch.py made: its tests run once first, as with tla-py --tests.
 Each line of the output is the score so far; the last one counts.
 
 A line counts when a call tla-py makes runs it and that call ends well: it returns, or a raise statement
 ends it. A call ended by an error Python itself raised (a TypeError in the first line, say) counts nothing and
 is reported as noise, so inputs no caller would pass lower the score instead of raising it.
+Only tla-py's own calls are watched: a line the tests ran counts nothing.
 """
 
 import ast
@@ -15,14 +17,15 @@ import contextlib
 import copy
 import fcntl
 import hashlib
+import importlib
 import importlib.metadata
 import inspect
 import io
 import json
 import os
 import re
-import signal
 import sys
+import threading
 import time
 import types
 import warnings
@@ -30,6 +33,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tests.reach.limits import WAITING, deadline, processor_limit
 from tla_py.classes import class_models
 from tla_py.fingerprint import fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
@@ -43,6 +47,8 @@ STATES = 4
 REACHED = 16
 LOAD_SECONDS = 40.0
 CALL_SECONDS = 0.5
+# The exit code of a run whose tests could not be used.
+NO_TESTS = 3
 SOURCES = ("how the code uses it", "the checks and hints of the code it reaches", "its default", "its documentation")
 CUT_SHORT = "the file crashed or hung the run"
 TOOL = sys.monitoring.COVERAGE_ID
@@ -59,6 +65,8 @@ class Score:
     counts: collections.Counter[str] = field(default_factory=collections.Counter)
     # Lines that never ran, by why tla-py made no call that ran them.
     lost: collections.Counter[str] = field(default_factory=collections.Counter)
+    # What recording the package's tests saw, when it was asked for.
+    tests: dict[str, int] = field(default_factory=dict)
 
 
 class Lines:
@@ -67,10 +75,15 @@ class Lines:
     def __init__(self) -> None:
         self.running: set[tuple[str, int]] = set()
         self.ran: set[tuple[str, int]] = set()
+        # Threads the tests left running: what they run is not run by a call of tla-py.
+        self.others: set[int | None] = set()
         sys.monitoring.use_tool_id(TOOL, "tla-py reach")
         sys.monitoring.register_callback(TOOL, sys.monitoring.events.LINE, self._line)
 
     def _line(self, code: types.CodeType, line: int) -> object:
+        if self.others and threading.get_ident() in self.others:
+            # Not disabled: a call of tla-py may still run this line.
+            return None
         self.running.add((code.co_filename, line))
         return sys.monitoring.DISABLE
 
@@ -179,7 +192,13 @@ def _call(
 ) -> str:
     try:
         model.restore(state)
-        with guarded({}), time_limit(seconds=CALL_SECONDS), lines.watched():
+        too_long = f"it used more than {CALL_SECONDS:g} seconds of processor time"
+        with (
+            guarded({}) as guard,
+            time_limit(seconds=CALL_SECONDS * WAITING),
+            processor_limit(CALL_SECONDS, lambda: guard.refuse(too_long)),
+            lines.watched(),
+        ):
             result = action.call(arguments)
             if inspect.iscoroutine(result):
                 asyncio.run(result)
@@ -199,12 +218,14 @@ def why_shape(reason: str) -> str:
     return re.sub(r"[\d,]{2,}", "N", reason)[:110]
 
 
-def measure(name: str, report: Callable[[Score], None], seconds: float) -> None:
+def measure(
+    name: str, report: Callable[[Score], None], seconds: float, tests: Path | None = None, deps: str = ""
+) -> str | None:
     """Score a package's files in a fixed random order until the time is up: a big package is judged by a fair sample.
 
-    A file counts from before it runs, so one that crashes or hangs the run is lost, not left out.
+    A file counts from before it runs, so one that crashes or hangs the run is lost, not left out. The time is the
+    processor time of the thread that makes the calls. Returns why the tests could not be used, when they could not.
     """
-    ends = time.monotonic() + seconds
     files = [file for file in importlib.metadata.files(name) or [] if str(file).endswith(".py")]
     public: dict[Path, dict[str, set[int]]] = {}
     for file in [file for file in files if not NOT_PUBLIC.search(str(file)) and ".." not in str(file)]:
@@ -212,17 +233,28 @@ def measure(name: str, report: Callable[[Score], None], seconds: float) -> None:
         with contextlib.suppress(OSError, SyntaxError, ValueError):
             if code := public_code(path.read_text(), str(path)):
                 public[path] = code
-    score, lines = Score(), Lines()
+    recorded: object = None
+    used: dict[str, int] = {}
+    if tests and public:
+        recording = importlib.import_module("tests.reach.recording")
+        try:
+            recorded, used = recording.record_tests(list(public), tests, deps, LOAD_SECONDS)
+        except recording.TestsError as error:
+            return str(error)
+    # The time for calls starts after the tests, so both ways of scoring get the same.
+    ends = time.thread_time() + seconds
+    score, lines = Score(tests=used), Lines()
+    lines.others = {thread.ident for thread in threading.enumerate() if thread is not threading.current_thread()}
     order = sorted(public.items(), key=lambda item: hashlib.sha256(item[0].name.encode()).digest())
     for path, code in order:
-        if time.monotonic() > ends:
-            return
+        if time.thread_time() > ends:
+            return None
         size = sum(map(len, code.values()))
         score.counts["functions"] += len(code)
         score.counts["lines"] += size
         score.lost[CUT_SHORT] += size
         report(score)
-        reasons = _run_file(path, lines, score)
+        reasons = _run_file(path, lines, score, recorded)
         score.lost[CUT_SHORT] -= size
         for function, own in code.items():
             ran = {line for line in own if (str(path), line) in lines.ran}
@@ -232,13 +264,15 @@ def measure(name: str, report: Callable[[Score], None], seconds: float) -> None:
                 why = reasons.get(function) or reasons.get(function.split(".")[0]) or reasons.get("")
                 score.lost[why_shape(why) if why else "called, but no call that ended well got there"] += missed
         report(score)
+    return None
 
 
-def _run_file(path: Path, lines: Lines, score: Score) -> dict[str, str]:
+def _run_file(path: Path, lines: Lines, score: Score, recorded: object) -> dict[str, str]:
     """Call everything tla-py can in one file; return why it left each other function, class or the file out."""
     try:
-        with _deadline(LOAD_SECONDS):
-            model = load_model(path)
+        with deadline(LOAD_SECONDS):
+            # A tla-py without --tests takes no recording.
+            model = load_model(path, recorded) if recorded else load_model(path)
             classes = class_models(model)
     except BaseException as error:  # noqa: BLE001 - as above
         return {"": f"the file doesn't load: {type(error).__name__}"}
@@ -249,19 +283,6 @@ def _run_file(path: Path, lines: Lines, score: Score) -> dict[str, str]:
     return reasons | {name: why for item in classes.models for name, why in item.skipped}
 
 
-@contextlib.contextmanager
-def _deadline(seconds: float) -> Iterator[None]:
-    def stop(*_: object) -> None:
-        raise TimeoutError
-
-    signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-
-
 def main() -> None:
     warnings.simplefilter("ignore")
     # Under a high number, where no guess tried on some package's os.close() finds it.
@@ -269,12 +290,21 @@ def main() -> None:
     # Some packages write to the descriptor itself, past sys.stdout.
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 
+    err = os.fdopen(fcntl.fcntl(2, fcntl.F_DUPFD, 201), "w")
+    name, tests = sys.argv[1], Path(sys.argv[2]) if len(sys.argv) > 2 else None
+
     def report(score: Score) -> None:
-        out.write(json.dumps({"package": sys.argv[1], "counts": score.counts, "lost": score.lost}) + "\n")
+        line = {"package": name, "counts": score.counts, "lost": score.lost, "tests": score.tests}
+        out.write(json.dumps(line) + "\n")
         out.flush()
 
+    seconds, deps = float(os.environ.get("REACH_SECONDS", "120")), os.environ.get("REACH_DEPS", "")
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        measure(sys.argv[1], report, float(os.environ.get("REACH_SECONDS", "120")))
+        unusable = measure(name, report, seconds, tests, deps)
+    if unusable:
+        err.write(f"tests unusable: {unusable}\n")
+        err.flush()
+        os._exit(NO_TESTS)
     # A stranger's threads and exit handlers must not hold the score up.
     os._exit(0)
 

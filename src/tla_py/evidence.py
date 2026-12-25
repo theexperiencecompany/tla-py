@@ -10,8 +10,8 @@ import functools
 import sys
 import types
 import typing
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import get_args, get_origin
 
 from tla_py.docstrings import documented_types
@@ -52,12 +52,20 @@ MAX_SIZE = 5_000
 class Guess(str):
     """A note saying what tla-py took an input to be, so that whatever used it is known to rest on a guess."""
 
-    kinds: frozenset[type]
+    kinds: frozenset[type] = frozenset()
+    is_from_tests = False
 
     @classmethod
     def about(cls, what: str, taken: "OneOf") -> "Guess":
         note = cls(f"{what} {taken!r}, going by {taken.source}")
         note.kinds = frozenset(_kinds(taken))
+        return note
+
+    @classmethod
+    def seen(cls, name: str, values: Iterable[object]) -> "Guess":
+        note = cls(f"{name} takes what the tests give it, and here with other arguments or after other calls")
+        note.kinds = frozenset(map(type, values))
+        note.is_from_tests = True
         return note
 
 
@@ -123,6 +131,8 @@ class Evidence:
     defaults: dict[str, object]
     uses: dict[str, Use]
     guessed: frozenset[str]
+    # The arguments, by name, of the calls the project's tests made that returned (recorded.py).
+    seen: list[dict[str, object]] = field(default_factory=list)
 
     def hints(self) -> dict[str, object]:
         """Each parameter's hint with the values the code tells apart; without one, what the code points to."""

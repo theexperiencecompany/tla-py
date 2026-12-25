@@ -333,11 +333,9 @@ def test_a_package_s_own_file_is_the_package(tmp_path: Path):
 
 
 MADE_AGAIN = """
-import threading
-
 class Pool:
     def __init__(self, size: bool) -> None:
-        self.lock = threading.Lock()
+        self.steps = (step for step in ())
         self.size = size
         self.taken = 0
 
@@ -349,7 +347,7 @@ most = 0
 
 def take(pool: Pool) -> None:
     global most
-    with pool.lock:
+    if list(pool.steps) == []:
         pool.taken += 1
         most = max(most, pool.taken)
 

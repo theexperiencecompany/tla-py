@@ -2,6 +2,7 @@
 
 import shlex
 import signal
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -399,8 +400,8 @@ def test_a_time_limit_keeps_the_timer_it_interrupts():
 
 def test_an_object_that_can_not_be_copied_costs_only_itself(run):
     code, out = run(
-        "import threading\n\nclass Pool:\n    def __init__(self, locked: bool) -> None:\n"
-        "        self.lock = threading.Lock() if locked else None\n        self.n = 0\n\n"
+        "class Pool:\n    def __init__(self, busy: bool) -> None:\n"
+        "        self.steps = (step for step in ()) if busy else None\n        self.n = 0\n\n"
         "    def take(self) -> None:\n        self.n = min(self.n + 1, 2)\n"
     )
     assert code == 0
@@ -416,3 +417,32 @@ def test_a_constructor_that_closes_its_file_costs_only_those_objects(run):
     )
     assert code == 0
     assert "class Reads: 1 starting objects" in out
+
+
+def test_work_handed_to_a_thread_that_ran_before_is_guarded_too(tmp_path: Path):
+    target = tmp_path / "out"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(int).result()
+        with guarded({}) as guard, pytest.raises(BaseException, match="it writes a file"):
+            pool.submit(target.write_text, "x").result()
+    assert guard.reason == "it writes a file"
+    assert not target.exists()
+
+
+def test_a_call_that_swallows_its_time_limit_is_stopped_again():
+    stopped = 0
+
+    def stubborn() -> None:
+        nonlocal stopped
+        for _ in range(3):
+            try:
+                while True:
+                    pass
+            except BaseException:  # noqa: BLE001 - as a bare except: does
+                stopped += 1
+
+    with guarded({}) as guard, time_limit(seconds=0.1):
+        stubborn()
+    assert stopped == 3
+    assert "it didn't return within 0.1 seconds" in guard.reason
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0

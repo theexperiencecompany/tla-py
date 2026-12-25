@@ -33,6 +33,8 @@ MethodResult(c, r) == [t |-> "mres", c |-> c, r |-> r]
 
 Exc(cls, msg, user) == [t |-> "exc", cls |-> cls, msg |-> msg, user |-> user]
 Err(cls, msg) == Exc(cls, msg, FALSE)
+(* Up to Python 3.13 each kind of division had words of its own for this.  *)
+DivisionByZero(before) == Err("ZeroDivisionError", IF PythonMinor < 14 THEN before ELSE "division by zero")
 (* A construct tla-py can't model. It is never caught by except.           *)
 Gap(msg) == Exc("TlaPyGap", msg, FALSE)
 IsExc(x) == x.t = "exc"
@@ -408,7 +410,7 @@ Mul(a, b) ==
 
 (* td // n for n > 0, by long division over days, seconds and microseconds. *)
 DeltaFloorDiv(td, n) ==
-  IF n = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
+  IF n = 0 THEN DivisionByZero("integer division or modulo by zero")
   ELSE IF n < 0 \/ n > 2000 THEN Gap("a timedelta divided by this int")
   ELSE LET seconds == (td.d % n) * 86400 + td.s
            micros == (seconds % n) * 1000000 + td.us
@@ -418,10 +420,10 @@ Div(a, b) ==
   IF a.t = "timedelta" /\ IsNum(b) THEN DeltaFloorDiv(a, Num(b))
   ELSE IF a.t = "timedelta" /\ b.t = "timedelta" THEN Gap("a timedelta divided by a timedelta")
   ELSE IF IsNum(a) /\ IsNum(b)
-    THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer division or modulo by zero")
+    THEN IF Num(b) = 0 THEN DivisionByZero("integer division or modulo by zero")
          ELSE PyInt(FloorDiv(Num(a), Num(b)))
   ELSE IF IsReal(a) /\ IsReal(b)
-    THEN IF Rat(b).n = 0 THEN Err("ZeroDivisionError", "float floor division by zero")
+    THEN IF Rat(b).n = 0 THEN DivisionByZero("float floor division by zero")
          ELSE LET c == Common(a, b) IN
               IF FloorDiv(c.a, c.b) = 0 /\ (c.a < 0 \/ c.b < 0) /\ ~(c.a < 0 /\ c.b < 0) THEN NegZero
               ELSE Norm(FloorDiv(c.a, c.b), 0)
@@ -437,7 +439,7 @@ Log2(n) == IF n = 1 THEN 0 ELSE IF n % 2 = 1 THEN -1 ELSE LET l == Log2(n \div 2
 TrueDiv(a, b) ==
   IF a.t = "timedelta" THEN Gap("a timedelta divided with /")
   ELSE IF ~(IsReal(a) /\ IsReal(b)) THEN BinTypeError("/", a, b)
-  ELSE IF Rat(b).n = 0 THEN Err("ZeroDivisionError", IF IsNum(a) /\ IsNum(b) THEN "division by zero" ELSE "float division by zero")
+  ELSE IF Rat(b).n = 0 THEN DivisionByZero(IF IsNum(a) /\ IsNum(b) THEN "division by zero" ELSE "float division by zero")
   ELSE LET c == Common(a, b)
            p == IF c.b < 0 THEN -c.a ELSE c.a
            q == IF c.b < 0 THEN -c.b ELSE c.b
@@ -449,10 +451,10 @@ TrueDiv(a, b) ==
 
 Mod(a, b) ==
   IF IsNum(a) /\ IsNum(b)
-    THEN IF Num(b) = 0 THEN Err("ZeroDivisionError", "integer modulo by zero")
+    THEN IF Num(b) = 0 THEN DivisionByZero("integer modulo by zero")
          ELSE PyInt(Num(a) - Num(b) * FloorDiv(Num(a), Num(b)))
   ELSE IF IsReal(a) /\ IsReal(b)
-    THEN IF Rat(b).n = 0 THEN Err("ZeroDivisionError", "float modulo")
+    THEN IF Rat(b).n = 0 THEN DivisionByZero(IF PythonMinor < 13 THEN "float modulo" ELSE "float modulo by zero")
          ELSE LET c == Common(a, b) r == c.a - c.b * FloorDiv(c.a, c.b) IN
               IF r = 0 /\ c.b < 0 THEN NegZero ELSE Norm(r, c.k)
   ELSE IF a.t = "str" THEN Gap("% string formatting")
@@ -801,7 +803,7 @@ NtReplace(x, names, values) ==
   IF ~(x.t = "tuple" /\ "f" \in DOMAIN x) THEN NoAttribute(x, "_replace")
   ELSE LET unknown == SelectSeq(names, LAMBDA m : ~\E i \in 1..Len(x.f) : x.f[i] = m) IN
        IF unknown # <<>>
-       THEN Err("ValueError", "Got unexpected field names: [" \o Join([j \in 1..Len(unknown) |-> "'" \o unknown[j] \o "'"]) \o "]")
+       THEN Err(IF PythonMinor < 13 THEN "ValueError" ELSE "TypeError", "Got unexpected field names: [" \o Join([j \in 1..Len(unknown) |-> "'" \o unknown[j] \o "'"]) \o "]")
        ELSE [x EXCEPT !.v = [i \in 1..Len(x.v) |->
               IF \E j \in 1..Len(names) : names[j] = x.f[i] THEN values[CHOOSE j \in 1..Len(names) : names[j] = x.f[i]]
               ELSE x.v[i]]]

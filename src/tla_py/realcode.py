@@ -395,6 +395,10 @@ def run_atomically(awaitable: Awaitable[object], *, on_loop: bool = True) -> obj
     """
     global _inside_stand_in
     outer = asyncio.events._get_running_loop()
+    task = None if outer is None else asyncio.current_task(outer)
+    if task is not None:
+        # Python 3.14 has one current task for a thread, not one for each loop, and runs no other until it is left.
+        asyncio.tasks._leave_task(outer, task)  # type: ignore[attr-defined]
     asyncio.events._set_running_loop(None)
     _inside_stand_in = True
     try:
@@ -405,6 +409,8 @@ def run_atomically(awaitable: Awaitable[object], *, on_loop: bool = True) -> obj
     finally:
         _inside_stand_in = False
         asyncio.events._set_running_loop(outer)
+        if task is not None:
+            asyncio.tasks._enter_task(outer, task)  # type: ignore[attr-defined]
 
 
 def _drive(awaitable: Awaitable[object]) -> object:

@@ -117,7 +117,9 @@ def config_shown(spec: Path, options: Sequence[TlcOption]) -> str:
 def run_spec(spec: Path, options: Sequence[TlcOption]) -> int:
     """Check a spec as TLC would, printing TLC's own output; return TLC's exit code."""
     arguments = [argument for option in options for argument in option.arguments()]
-    return subprocess.run(tlc_command(find_java(), *arguments, str(spec)), check=False).returncode
+    with tempfile.TemporaryDirectory(prefix="tla-py-java-", ignore_cleanup_errors=True) as scratch:
+        command = tlc_command(find_java(), *arguments, str(spec), scratch=scratch)
+        return subprocess.run(command, check=False).returncode
 
 
 def check(
@@ -160,7 +162,7 @@ def check(
         elif isinstance(source, str):
             raise ValueError("check needs a configuration for a module given as text")
         arguments += ["-metadir", str(directory / "states"), str(module)]
-        output, exit_code = _run(tlc_command(find_java(), *arguments), module.parent, on_print)
+        output, exit_code = _run(tlc_command(find_java(), *arguments, scratch=scratch), module.parent, on_print)
     if exit_code in (PARSE_FAILED, CONFIG_FAILED):
         what = "spec" if exit_code == PARSE_FAILED else "configuration"
         raise SpecError(f"TLC could not read the {what}:\n{output}", output)

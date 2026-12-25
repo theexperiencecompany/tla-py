@@ -21,6 +21,22 @@ jobs:
       - run: uv run --with ruff ruff check src tests
       - run: uv run --group dev pytest -q
 
+  newer-python:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    name: test (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --python ${{ matrix.python }} --group dev pytest -q
+
   fuzz:
     # Random models checked by TLC and by running the Python: any disagreement fails. One job per kind, side by side.
     # The skipped orders jobs search each model twice by running the Python: with every order of its steps, and

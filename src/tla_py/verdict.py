@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tla_py.guard import CALL_ERRORS
 from tla_py.model import Model, State
-from tla_py.raising import is_raised_by_statement
+from tla_py.raising import NotAStepError, is_raised_by_statement
 from tla_py.realcode import ENVIRONMENT_ATTRIBUTE
 
 INITIAL_LABEL = "<Initial predicate>"
@@ -118,6 +118,8 @@ def is_user_throw(error: BaseException, model: Model) -> bool:
     """
     if getattr(error, "__tla_injected__", False) is True:
         return hasattr(model.module, ENVIRONMENT_ATTRIBUTE)
+    if isinstance(error, NotAStepError):
+        return True
     if not is_raised_by_statement(error):
         return False
     is_own = isinstance(error, SystemExit) or _innermost_frame(error).filename == str(model.path)

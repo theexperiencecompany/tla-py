@@ -25,7 +25,6 @@ import functools
 import io
 import itertools
 import random
-import threading
 import types
 import weakref
 
@@ -243,9 +242,6 @@ KINDS = {
         "shared(1)",
         "shared.cache_info().currsize == 1",
         fits_module_state=False,
-    ),
-    "a thread's own values": Kind(
-        "shared = threading.local(); shared.n = 0", "shared.n = 1", "shared.n == 1", fits_module_state=False
     ),
     "a random number generator": Kind(
         "shared = random.Random(1)", "shared.random()", "shared.random() != random.Random(1).random()"

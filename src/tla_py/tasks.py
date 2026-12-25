@@ -26,14 +26,13 @@ import sysconfig
 import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
 
 from tla_py import determinism
 from tla_py.determinism import CLOCK_EPOCH, clock, streams
 from tla_py.fingerprint import UnsupportedValueError, fingerprint, fingerprint_each
 from tla_py.guard import CALL_ERRORS
 from tla_py.loop import CheckedLoop
-from tla_py.model import Action, Model, State
+from tla_py.model import Action, Model, State, package_root
 from tla_py.realcode import (
     EXPECTED_ATTRIBUTE,
     IO_CODE,
@@ -45,7 +44,7 @@ from tla_py.realcode import (
 )
 from tla_py.realcode import step as io_step
 from tla_py.schedule import Call, Fire, Resume, Settle, Start, Tick, Transition
-from tla_py.task_keys import StateWalk, awaited_by, suspended_in, wired_to
+from tla_py.task_keys import StateWalk, awaited_by, called_in, is_from_asyncio, suspended_in, wired_to
 from tla_py.verdict import ModelBehaviorError, describe_error, is_user_throw
 
 ASYNCIO_DIRECTORY = os.path.dirname(asyncio.__file__)
@@ -241,12 +240,13 @@ class Run:
         # Whether keys also hold what they otherwise leave out: then a step shows all it changed (footprints.py).
         self.shows_all = shows_all
         self.every_order = every_order
-        self.own_code = str(_package_root(model.path))
+        self.own_code = str(package_root(model.path))
         self.loop = loop
         self.max_tasks = max_tasks
         self.tasks: list[_Task | None] = [None] * max_tasks
         self.children: list[_Task] = []
         self.environment: Environment | None = environment_of(model.module)
+        # What every task inherits: code reaches it by name, as it does a module variable.
         self.outer_context = contextvars.copy_context()
         self.keyed_stand_ins = frozenset() if self.environment is None else self.environment.keyed()
         self.faults_left = max_faults
@@ -770,27 +770,23 @@ class Run:
     def core_key(self) -> tuple[object, ...]:
         """Everything that decides what this configuration does next, except how many calls each action has left.
 
-        In parts: each module variable, each task slot, the tasks the code created, each stand-in, the rest.
+        In parts: each module variable, each task slot, the tasks the code created, each stand-in and last what every
+        task inherits, the rest.
         """
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
-        walk = StateWalk(self._hook, self.task_name, self._frame_contents, shows_all=self.shows_all)
+        walk = StateWalk(self._hook, self.task_name, self._frame_contents, self.outer_context, shows_all=self.shows_all)
+        inherited = walk.key(self.outer_context)
         primitives = [getattr(self.model.module, name) for name in self.model.state_names] if self.shows_all else []
         primitives = [value for value in primitives if isinstance(value, ASYNCIO_PRIMITIVES)]
         for value in primitives:
             walk.hold(value)
         module = tuple(walk.key(value) for value in self._module_values())
         tasks = tuple(self._slot_key(slot, task, walk) for slot, task in enumerate(self.tasks, start=1))
-        children = tuple(
-            sorted(
-                (
-                    (child.name, self._slot_key(child.name, child, walk))
-                    for child in self.children
-                    if not child.task.done()
-                ),
-                key=lambda item: item[0],
-            )
-        )
+        # By name, not in the order they were created, as the walk numbers what it meets.
+        unfinished = sorted((child for child in self.children if not child.task.done()), key=lambda child: child.name)
+        children = tuple((child.name, self._slot_key(child.name, child, walk)) for child in unfinished)
         stand_ins = () if self.environment is None else self._stand_in_keys(self.environment, walk)
+        stand_ins += (inherited,)
         walk.begin("later")
         later = self._keyed(self._called_later(), "a call the loop makes later", walk)
         module, tasks, children, later = walk.resolve((module, tasks, children, later))  # type: ignore[misc]
@@ -803,8 +799,8 @@ class Run:
         names = tuple(task.name for task in self.live()) if self.keys_names else ()
         more: tuple[object, ...] = ()
         if self.shows_all:
-            unfinished = tuple(getattr(value, "_unfinished_tasks", 0) for value in primitives)
-            more = (frozenset(self.holdings.items()), self.unkeyed(with_names=False), unfinished)
+            not_done = tuple(getattr(value, "_unfinished_tasks", 0) for value in primitives)
+            more = (frozenset(self.holdings.items()), self.unkeyed(with_names=False), not_done)
         return (module, tasks, children, stand_ins, (self.faults_left, moment, draws, names, later, more))
 
     def _stand_in_keys(self, environment: Environment, walk: StateWalk) -> tuple[object, ...]:
@@ -815,7 +811,8 @@ class Run:
             if contents is None:
                 keys.append(stand_in.key())
                 continue
-            inner, held = StateWalk(self._hook, self.task_name, self._frame_contents, shows_all=True), contents()
+            inner = StateWalk(self._hook, self.task_name, self._frame_contents, self.outer_context, shows_all=True)
+            held = contents()
             keys.append(inner.key(held))
             # Less the stand-in itself, which is always the same, or a list made just now of what is in it.
             places = {address: place for address, place in inner.places().items() if address != id(held)}
@@ -874,16 +871,7 @@ class Run:
 
     def _slot_key(self, owner: Owner, task: _Task | None, walk: StateWalk) -> object:
         walk.begin(owner)
-        if task is None:
-            return None
-        key = (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
-        return (*key, self._context_key(task, walk)) if self.shows_all else key
-
-    def _context_key(self, task: _Task, walk: StateWalk) -> tuple[object, ...]:
-        """What code set in the task's context variables; tasks created from there on hold the same objects."""
-        held = task.task.get_context()
-        changed = [variable for variable in held if self.outer_context.get(variable, self) is not held[variable]]
-        return tuple((variable.name, walk.key(held[variable])) for variable in sorted(changed, key=lambda v: v.name))
+        return None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
 
     def _task_key(self, task: _Task, walk: StateWalk) -> tuple[object, ...]:
         frames, others = self._chain(task)
@@ -897,8 +885,10 @@ class Run:
             for frame in frames
         )
         key += tuple(self._keyed(item, f"what {task.label()} awaits", walk) for item in others)
-        if wired := wired_to(task.task):
-            key += (("then", self._keyed(wired, f"what runs once {task.label()} is done", walk)),)
+        # Less asyncio's own, which tell whoever waits for the task: its key names the task, and says how it ended.
+        if called := tuple(call for call in wired_to(task.task) if not is_from_asyncio(call[0])):  # type: ignore[index]
+            key += (("then", self._keyed(called, f"what runs once {task.label()} is done", walk)),)
+        key += (walk.key(task.task.get_context()),)
         pending = self._pending(task)
         if pending is not None:
             request = (
@@ -960,9 +950,9 @@ class Run:
     def _called_later(self) -> tuple[object, ...]:
         """When and with what the loop calls what code gave it; asyncio's own timers are in the frames that wait."""
         return tuple(
-            (timer.when(), timer._callback, timer._args)  # type: ignore[attr-defined]
+            (timer.when(), timer._args, *called_in(timer._callback, timer._context))  # type: ignore[attr-defined]
             for timer in self.loop.timers()
-            if not str(getattr(timer._callback, "__module__", "")).startswith("asyncio.")  # type: ignore[attr-defined]
+            if not is_from_asyncio(timer._callback)  # type: ignore[attr-defined]
         )
 
     def _named_primitives(self) -> dict[int, object]:
@@ -1047,14 +1037,6 @@ TIME_NAME = "time"
 
 def _is_own_code(filename: str, own_code: str) -> bool:
     return filename.startswith(own_code) and not filename.startswith(LIBRARY_DIRECTORIES)
-
-
-def _package_root(path: Path) -> Path:
-    """The directory a model's own code lives under: the first above it that is not a package."""
-    root = path.parent
-    while (root / "__init__.py").exists():
-        root = root.parent
-    return root
 
 
 def _is_asyncio_code(code: types.CodeType) -> bool:

@@ -66,6 +66,7 @@ class StateWalk(_Walk):
         hook: Hook | None,
         task_name: Callable[[asyncio.Task], str],
         frame_contents: Callable[[object, "StateWalk"], object] | None = None,
+        outer_context: contextvars.Context | None = None,
         *,
         shows_all: bool = False,
     ) -> None:
@@ -74,6 +75,8 @@ class StateWalk(_Walk):
         # object whose key doesn't say which one it is. Without it, states that differ only in that are one state.
         self.shows_all = shows_all
         self.task_name = task_name
+        # The context every task's was copied from.
+        self.outer_context = outer_context or contextvars.Context()
         # Keys a suspended frame's locals and stack, which is all a generator or a coroutine is.
         self.frame_contents = frame_contents
         self.addresses = False
@@ -191,26 +194,27 @@ class StateWalk(_Walk):
         except TypeError:
             self.unseen = f"a {type(value).__qualname__}"
             return None
-        return self._attached(value, {"state": reduced[1:3]}) if isinstance(reduced, tuple) else reduced
+        return self._attached([("state", reduced[1:3])]) if isinstance(reduced, tuple) else reduced
 
     def _error(self, value: BaseException, described: object) -> object:
         fields = instance_fields(value)
         if self.shows_all:
             fields |= {name: getattr(value, name, None) for name in _built_in_members(type(value))}
-        return self._numbered(value, lambda: (described, self.key(value.args), self._attached(value, fields)))
+        named = sorted(fields.items())
+        return self._numbered(value, lambda: (described, self.key(value.args), self._attached(named)))
 
-    def _attached(self, value: object, fields: dict[str, object]) -> object:
-        """Key what code attached to an error or a function; of what can't be compared, only its type.
+    def _attached(self, named: list[tuple[str, object]]) -> object:
+        """Key what code attached to an error, a function or a context; of what can't be compared, only its type.
 
-        Libraries attach whole responses and signatures. Refusing every model that meets one would lose more.
+        Libraries attach whole responses, signatures and sessions. Refusing every model that meets one would lose more.
         """
         found = []
-        for name in sorted(fields):
+        for name, value in named:
             try:
-                found.append((name, self.key(fields[name])))
+                found.append((name, self.key(value)))
             except (UnsupportedValueError, RecursionError):
                 self.unseen = f"a {type(value).__qualname__}"
-                found.append((name, type(fields[name]).__qualname__))
+                found.append((name, type(value).__qualname__))
         return tuple(found)
 
     def _task(self, value: asyncio.Task) -> object:
@@ -218,10 +222,10 @@ class StateWalk(_Walk):
         if not self.shows_all:
             return keyed
         name = value.get_name()
-        attributes = {name: item for name, item in _attributes(value).items() if name != "order"}
+        attributes = [(name, item) for name, item in sorted(_attributes(value).items()) if name != "order"]
         # asyncio's own names count up over the whole process.
         given = None if name.startswith("Task-") else name
-        return (*keyed, value.cancelling(), given, self._attached(value, attributes))
+        return (*keyed, value.cancelling(), given, self._attached(attributes))
 
     def _future(self, value: asyncio.Future) -> object:
         return ("future", self._numbered(value, lambda: (self._outcome(value), self.key(wired_to(value)))))
@@ -232,8 +236,14 @@ class StateWalk(_Walk):
         return ("handle", getattr(callback, "__qualname__", type(callback).__qualname__), value.cancelled(), when)
 
     def _context(self, value: contextvars.Context) -> object:
-        items = sorted(value.items(), key=lambda item: item[0].name)
-        return ("context", tuple((variable.name, self.key(item)) for variable, item in items))
+        # Numbered, as two tasks may run in one context, where each sees what the other sets.
+        named = [
+            (f"{variable.name}, inherited", None)
+            if value is not self.outer_context and self.outer_context.get(variable, value) is value[variable]
+            else (variable.name, value[variable])
+            for variable in sorted(value, key=_place_of_variable)
+        ]
+        return ("context", self._numbered(value, lambda: self._attached(named)))
 
     def _token(self, value: contextvars.Token) -> object:
         old = value.old_value
@@ -243,6 +253,14 @@ class StateWalk(_Walk):
         if value and all(isinstance(item, asyncio.Task) for item in value):
             # A set of tasks (a TaskGroup's) iterates in hash order, but each task keys by its stable name.
             return (type(value).__name__, frozenset(self.key(item) for item in value))
+        if value and all(isinstance(item, asyncio.Future) for item in value):
+            if len(value) > 1 and any(type(item).__hash__ is asyncio.Future.__hash__ for item in value):
+                raise UnsupportedValueError(
+                    "tla-py can't compare a set of futures from asyncio.gather or asyncio.Future(), as Python keeps it "
+                    "in the order of their addresses (make each a task, or use loop.create_future())"
+                )
+            # Those the loop creates keep the order they were put in, which code that goes through the set sees.
+            return (type(value).__name__, tuple(self.key(item) for item in value))
         return super().key(value)
 
     def _bound_builtin(self, value: object) -> object:
@@ -297,7 +315,7 @@ class StateWalk(_Walk):
                 tuple(map(self._cell, value.__closure__ or ())),
                 self.key(value.__defaults__),
                 self.key(value.__kwdefaults__),
-                self._attached(value, vars(value)),
+                self._attached(sorted(vars(value).items())),
             ),
         )
 
@@ -415,10 +433,27 @@ def wired_to(future: asyncio.Future) -> tuple[object, ...]:
     """
     if future.done():
         return ()
-    callbacks = (callback for callback, _context in future._callbacks or ())  # type: ignore[attr-defined]
-    called = [item for item in callbacks if not isinstance(getattr(item, "__self__", None), asyncio.Task)]
+    called = [
+        called_in(callback, context)
+        for callback, context in future._callbacks or ()  # type: ignore[attr-defined]
+        if not isinstance(getattr(callback, "__self__", None), asyncio.Task)
+    ]
     gathered = (future._children, future._cancel_requested) if hasattr(future, "_children") else ()  # type: ignore[attr-defined]
     return (*gathered, *called)
+
+
+def called_in(callback: object, context: contextvars.Context) -> tuple[object, ...]:
+    """A callback and the context it runs in, which asyncio's own never look at."""
+    return (callback,) if is_from_asyncio(callback) else (callback, context)
+
+
+def is_from_asyncio(callback: object) -> bool:
+    return str(getattr(callback, "__module__", "")).startswith("asyncio.")
+
+
+def _place_of_variable(variable: contextvars.ContextVar) -> tuple[str, int]:
+    """By name, and those of one name in the order they were first met: a context gives them by address."""
+    return variable.name, _MET_VARIABLES.setdefault(variable, len(_MET_VARIABLES))
 
 
 def _slots(cls: type) -> tuple[str, ...]:
@@ -429,6 +464,8 @@ def _slots(cls: type) -> tuple[str, ...]:
         names += [declared] if isinstance(declared, str) else [name for name in declared if name != "__weakref__"]
     return tuple(dict.fromkeys(names))
 
+
+_MET_VARIABLES: dict[contextvars.ContextVar, int] = {}
 
 # CPython's objects sit at 16-byte aligned heap addresses far above any count code keeps in practice.
 ADDRESS_FLOOR = 1 << 32

@@ -21,6 +21,9 @@ def track(model: Model) -> tuple[Model, tuple[str, ...]]:
     if environment_of(model.module) is not None:
         return model, ()
     outside = model.untouched
+    called = {item.name for item in (*model.actions, *model.properties)}
+    if called <= outside.harmless:
+        return model, ()
     probed = _without_aliases(model, outside.bindings, is_tracked=False)
     changed: set[str] = set()
 
@@ -54,6 +57,7 @@ def track(model: Model) -> tuple[Model, tuple[str, ...]]:
         saw_change()
     probed.restore(probed.initial_states[0])
     if not changed:
+        outside.harmless |= called
         return model, ()
     tracked, untouched = outside.split(changed)
     model = _without_aliases(model, tracked, is_tracked=True)

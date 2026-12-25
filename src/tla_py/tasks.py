@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from tla_py import determinism
+from tla_py.copying import as_shown
 from tla_py.determinism import CLOCK_EPOCH, clock, streams
 from tla_py.fingerprint import UnsupportedValueError, fingerprint, fingerprint_each
 from tla_py.guard import CALL_ERRORS
@@ -709,7 +710,15 @@ class Run:
     def globals(self) -> State:
         """The module state as values, each lock as a LockState; then each stand-in's contents and the time."""
         # One copy of every name, so two names that hold one list hold one list in the copy too.
-        state: State = copy.deepcopy(dict(zip(self.model.state_names, self._module_values(), strict=True)))
+        held = dict(zip(self.model.state_names, self._module_values(), strict=True))
+        try:
+            with as_shown():
+                state: State = copy.deepcopy(held)
+        except TypeError as error:
+            raise UnkeyableValueError(
+                f"module state can't be copied to show it: {error}. Declare it with tla_py.opaque(...) if it never "
+                "changes, or tla_py.environment(...) if it does I/O"
+            ) from error
         if self.environment is not None:
             state.update(self.environment.show())
         if clock.elapsed():
@@ -757,8 +766,10 @@ class Run:
 
     def state_key(self) -> object:
         """What a rule can read and so must not change: module state, the stand-ins and the calls made."""
+        walk = StateWalk(self._hook, self.task_name, self._frame_contents)
+        module = walk.resolve(tuple(walk.key(value) for value in self._module_values()))
         environment = () if self.environment is None else self.environment.key()
-        return (key_of(self.globals(), self.model, self.environment), environment, tuple(sorted(self.calls.items())))
+        return (module, environment, clock.elapsed(), tuple(sorted(self.calls.items())))
 
     def key(self) -> object:
         """Everything that decides what this configuration does next, as a fingerprint the search stores.
@@ -1009,11 +1020,9 @@ def _frame_parts(frame: object) -> tuple[dict[str, object], list[object], object
     return values, stack, handled
 
 
-def key_of(state: State, model: Model, environment: Environment | None = None) -> object:
+def key_of(state: State, model: Model) -> object:
     """Key module state, as Run.globals() or TLC's decoded trace gives it."""
-    return fingerprint_each(
-        [state[name] for name in model.state_names], lambda item: _value_hook(item, model, environment)
-    )
+    return fingerprint_each([state[name] for name in model.state_names], lambda item: _value_hook(item, model, None))
 
 
 def _iterator_parts(iterator: object) -> tuple[object, ...]:

@@ -1,6 +1,7 @@
 """Objects that hold a lock, a module or a read-only view are state like any other."""
 
 import copy
+import subprocess
 import sys
 import threading
 import types
@@ -10,6 +11,8 @@ import pytest
 
 from tla_py.fingerprint import fingerprint
 from tla_py.model import load_model
+
+TLA_PY = str(Path(sys.executable).parent / "tla-py")
 
 
 @pytest.mark.parametrize("make", [threading.Lock, threading.RLock])
@@ -63,3 +66,17 @@ def test_a_copied_view_still_shows_the_dict_copied_with_it():
 
 def test_the_two_kinds_of_lock_are_told_apart():
     assert fingerprint(threading.Lock()) != fingerprint(threading.RLock())
+
+
+def test_a_pipeline_in_a_module_variable_leaves_no_half_made_loop(tmp_path: Path):
+    """Regression: copying it copied tla-py's own loop too, which Python then complained about on the screen."""
+    path = tmp_path / "piped.py"
+    path.write_text(
+        "import fakeredis\n\nimport tla_py as tla\n\n"
+        "r = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)\ntla.environment(r)\n"
+        "held: dict[str, object] = {}\n\n\n@tla.max_calls(1)\nasync def act() -> None:\n"
+        "    held['pipe'] = r.pipeline()\n    await r.get('x')\n    held.clear()\n\n\n"
+        "def holds() -> bool:\n    return True\n"
+    )
+    ran = subprocess.run([TLA_PY, str(path)], capture_output=True, text=True, timeout=120, check=False)  # noqa: S603
+    assert "Exception ignored" not in ran.stderr + ran.stdout

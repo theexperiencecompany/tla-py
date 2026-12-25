@@ -257,6 +257,20 @@ def test_an_iterator_held_while_waiting_is_compared_or_named(made: str, tmp_path
         assert result.outcome is Outcome.PASSED
 
 
+def test_all_tasks_are_those_of_this_replay(tmp_path: Path):
+    """Regression: asyncio kept the tasks of earlier replays, so their number grew and a replay came out different."""
+    path = tmp_path / "counted.py"
+    path.write_text(
+        "import asyncio\n\nimport fakeredis\n\nimport tla_py as tla\n\n"
+        "r = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)\ntla.environment(r)\n"
+        "most = 0\n\n\nasync def _child() -> None:\n    await r.get('y')\n\n\n@tla.max_calls(1)\n"
+        "async def act() -> None:\n    global most\n    child = asyncio.create_task(_child())\n    await r.get('x')\n"
+        "    most = len(asyncio.all_tasks())\n    await child\n\n\ndef at_most_two() -> bool:\n    return most <= 2\n"
+    )
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=500)
+    assert result.outcome is Outcome.PASSED
+
+
 def test_an_event_waiter_never_runs_before_it_is_set():
     assert run("event_ready").outcome is Outcome.PASSED
 

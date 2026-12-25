@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Protocol, TypeVar, runtime_checkable
 
 from tla_py import determinism
+from tla_py.copying import never_copied
 from tla_py.determinism import clock
 from tla_py.fingerprint import UnsupportedValueError, fingerprint
 
@@ -378,6 +379,9 @@ class _InstantLoop(asyncio.SelectorEventLoop):
 
     def time(self) -> float:
         return super().time() + self.skipped
+
+
+never_copied(_InstantLoop)
 
 
 def _loop() -> asyncio.AbstractEventLoop:

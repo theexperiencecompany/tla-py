@@ -45,7 +45,15 @@ from tla_py.realcode import (
 )
 from tla_py.realcode import step as io_step
 from tla_py.schedule import Call, Fire, Resume, Settle, Start, Tick, Transition
-from tla_py.task_keys import StateWalk, awaited_by, called_in, is_from_asyncio, suspended_in, wired_to
+from tla_py.task_keys import (
+    SHOWN_OF_PRIMITIVES,
+    StateWalk,
+    awaited_by,
+    called_in,
+    is_from_asyncio,
+    suspended_in,
+    wired_to,
+)
 from tla_py.verdict import ModelBehaviorError, describe_error, is_user_throw
 
 ASYNCIO_DIRECTORY = os.path.dirname(asyncio.__file__)
@@ -795,11 +803,7 @@ class Run:
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
         walk = StateWalk(self._hook, self.task_name, self._frame_contents, self.outer_context, shows_all=self.shows_all)
         inherited = walk.key(self.outer_context)
-        primitives = [getattr(self.model.module, name) for name in self.model.state_names] if self.shows_all else []
-        primitives = [value for value in primitives if isinstance(value, ASYNCIO_PRIMITIVES)]
-        for value in primitives:
-            walk.hold(value)
-        module = tuple(walk.key(value) for value in self._module_values())
+        module = self._module_keys(walk)
         tasks = tuple(self._slot_key(slot, task, walk) for slot, task in enumerate(self.tasks, start=1))
         # By name, not in the order they were created, as the walk numbers what it meets.
         unfinished = sorted((child for child in self.children if not child.task.done()), key=lambda child: child.name)
@@ -818,9 +822,19 @@ class Run:
         names = tuple(task.name for task in self.live()) if self.keys_names else ()
         more: tuple[object, ...] = ()
         if self.shows_all:
-            not_done = tuple(getattr(value, "_unfinished_tasks", 0) for value in primitives)
-            more = (frozenset(self.holdings.items()), self.unkeyed(with_names=False), not_done)
+            more = (frozenset(self.holdings.items()), self.unkeyed(with_names=False))
         return (module, tasks, children, stand_ins, (self.faults_left, moment, draws, names, later, more))
+
+    def _module_keys(self, walk: StateWalk) -> tuple[object, ...]:
+        """Each module variable's contents, with what the state shown for a lock or a queue leaves out."""
+        held = [getattr(self.model.module, name) for name in self.model.state_names]
+        primitives = {index: value for index, value in enumerate(held) if isinstance(value, ASYNCIO_PRIMITIVES)}
+        for value in primitives.values() if self.shows_all else ():
+            walk.hold(value)
+        keys = [walk.key(value) for value in self._module_values()]
+        for index, value in primitives.items():
+            keys[index] = (keys[index], walk.beside_its_state(value))
+        return tuple(keys)
 
     def _stand_in_keys(self, environment: Environment, walk: StateWalk) -> tuple[object, ...]:
         """Each stand-in's contents; with shows_all, those of a plain object as the state's own objects are keyed."""
@@ -1161,7 +1175,7 @@ def _value_hook(item: object, model: Model, environment: Environment | None) -> 
     if isinstance(item, BaseException):
         user = is_user_throw(item, model) if item.__traceback__ else True
         return ("exception", type(item).__name__, str(item), user, is_injected(item))
-    if isinstance(item, asyncio.Lock) and not item._waiters:
+    if isinstance(item, asyncio.Lock) and not item._waiters and vars(item).keys() <= SHOWN_OF_PRIMITIVES:
         return ("lock", item._locked, (), False)
     if isinstance(item, LockState):
         return ("lock", item.locked, item.waiters, item.woken)

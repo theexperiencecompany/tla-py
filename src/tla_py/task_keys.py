@@ -58,6 +58,15 @@ CONSTANT_TYPES = (
 )
 
 
+# What asyncio's locks and queues hold that their state shows, or that never changes.
+SHOWN_OF_PRIMITIVES = frozenset(
+    {
+        *("_locked", "_value", "_queue", "_waiters", "_getters", "_putters", "_finished", "_loop"),
+        *("_lock", "acquire", "locked", "release"),
+    }
+)
+
+
 class StateWalk(_Walk):
     """fingerprint's walk, knowing asyncio's objects; task_name names a task the same on every replay."""
 
@@ -229,6 +238,15 @@ class StateWalk(_Walk):
         self.tasks.add(id(task))
         name = task.get_name()
         return (None if name.startswith("Task-") else name, self._attached(_attributes_of(task)))
+
+    def beside_its_state(self, primitive: object) -> object:
+        """Key what an asyncio lock or queue keeps that LockState or PrimitiveState leaves out: its owner, say.
+
+        How much of a queue is still to be done counts up in code that never says it is, so states would never repeat.
+        """
+        left_out = SHOWN_OF_PRIMITIVES if self.shows_all else SHOWN_OF_PRIMITIVES | {"_unfinished_tasks"}
+        fields = instance_fields(primitive)
+        return self._attached([(name, fields[name]) for name in sorted(fields.keys() - left_out)])
 
     def _future(self, value: asyncio.Future) -> object:
         def contents() -> object:

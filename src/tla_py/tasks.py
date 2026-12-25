@@ -13,6 +13,7 @@ before an await), so two schedules that reach the same configuration are searche
 
 import asyncio
 import contextlib
+import contextvars
 import copy
 import ctypes
 import enum
@@ -43,7 +44,7 @@ from tla_py.realcode import (
 )
 from tla_py.realcode import step as io_step
 from tla_py.schedule import Call, Fire, Resume, Settle, Start, Tick, Transition
-from tla_py.task_keys import StateWalk, awaited_by, suspended_in, wired_to
+from tla_py.task_keys import StateWalk, awaited_by, called_in, is_from_asyncio, suspended_in, wired_to
 from tla_py.verdict import ModelBehaviorError, describe_error, is_user_throw
 
 ASYNCIO_DIRECTORY = os.path.dirname(asyncio.__file__)
@@ -231,6 +232,7 @@ class Run:
         self.tasks: list[_Task | None] = [None] * max_tasks
         self.children: list[_Task] = []
         self.environment: Environment | None = environment_of(model.module)
+        self.outer_context = contextvars.copy_context()
         self.faults_left = max_faults
         self.clock_steps_left = max_clock_steps
         self.crashes = crashes
@@ -731,7 +733,7 @@ class Run:
     def core_key(self) -> object:
         """Everything that decides what this configuration does next, except how many calls each action has left."""
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
-        walk = StateWalk(self._hook, self.task_name, self._frame_contents)
+        walk = StateWalk(self._hook, self.task_name, self._frame_contents, self.outer_context)
         module = tuple(walk.key(value) for value in self._module_values())
         tasks = tuple(
             None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
@@ -813,6 +815,7 @@ class Run:
         key += tuple(self._keyed(item, f"what {task.label()} awaits", walk) for item in others)
         if wired := wired_to(task.task):
             key += (("then", self._keyed(wired, f"what runs once {task.label()} is done", walk)),)
+        key += (walk.key(task.task.get_context()),)
         pending = self._pending(task)
         if pending is not None:
             request = (
@@ -874,9 +877,9 @@ class Run:
     def _called_later(self) -> tuple[object, ...]:
         """When and with what the loop calls what code gave it; asyncio's own timers are in the frames that wait."""
         return tuple(
-            (timer.when(), timer._callback, timer._args)  # type: ignore[attr-defined]
+            (timer.when(), timer._args, *called_in(timer._callback, timer._context))  # type: ignore[attr-defined]
             for timer in self.loop.timers()
-            if not str(getattr(timer._callback, "__module__", "")).startswith("asyncio.")  # type: ignore[attr-defined]
+            if not is_from_asyncio(timer._callback)  # type: ignore[attr-defined]
         )
 
     def _named_primitives(self) -> dict[int, object]:

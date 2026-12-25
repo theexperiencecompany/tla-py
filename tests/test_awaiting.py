@@ -1,7 +1,7 @@
 """Whatever asyncio puts between a task and the code it waits for, the state holds what that code did so far.
 
 In each model one task reads a key before or after another writes it, and what it read is then held only by the thing
-under test, until the key is written either way. So the two states look alike unless the key follows that thing, and
+under test, until the writer is done either way. So the two states look alike unless the key follows that thing, and
 the search would go on from one of them alone: each model is checked with a rule that breaks in the one, and with a
 rule that breaks in the other.
 """
@@ -16,6 +16,7 @@ from tla_py.tasks import UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
 HEADER = """import asyncio
+import contextvars
 import functools
 
 import fakeredis
@@ -24,6 +25,8 @@ import tla_py as tla
 
 r = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
 tla.environment(r)
+seen = contextvars.ContextVar("seen", default=None)
+writer = "idle"
 
 
 async def _read() -> str | None:
@@ -31,8 +34,10 @@ async def _read() -> str | None:
 
 
 async def _written() -> None:
-    while await r.get("k") is None:
-        pass
+    # At least one more read, the last of which is answered once the writer is done.
+    while True:
+        if await r.get("k") is not None and writer == "done":
+            return
 
 
 async def _read_early() -> str | None:
@@ -98,13 +103,28 @@ class Driver:
         return self.coroutine.send(None)
 
 
-def _result_of(tasks: set[asyncio.Task]) -> str | None:
-    return max((task.result() or "" for task in tasks), default="") or None
+def _result_of(done: set[asyncio.Future]) -> str | None:
+    return max((future.result() or "" for future in done), default="") or None
+
+
+async def _answer(future: asyncio.Future) -> None:
+    await _written()
+    future.set_result(None)
+
+
+def _two_futures(got: str | None) -> set[asyncio.Future]:
+    first, second = (asyncio.get_running_loop().create_future() for _ in range(2))
+    first.set_result(got)
+    asyncio.create_task(_answer(second))
+    return {first, second}
 
 
 @tla.max_calls(1)
 async def write() -> None:
+    global writer
+    writer = "writing"
     await r.set("k", "1")
+    writer = "done"
 
 
 def nothing_bad() -> bool:
@@ -113,6 +133,8 @@ def nothing_bad() -> bool:
 
 @tla.max_calls(1)
 async def act() -> None:
+    if writer != "writing":
+        return
 """
 # How act comes by what was read, in got.
 WAYS = {
@@ -135,6 +157,7 @@ WAYS = {
     "    done, _ = await asyncio.wait(tasks, timeout=5)\n    got = _result_of(done)",
     "wait in wait_for": "tasks = [asyncio.create_task(_read()), asyncio.create_task(_written())]\n"
     "    done, _ = await asyncio.wait_for(asyncio.wait(tasks), 5)\n    got = _result_of(done)",
+    "wait on a set of futures": "done, _ = await asyncio.wait(_two_futures(await _read()))\n    got = _result_of(done)",
     "as_completed": "got = None\n    for one in asyncio.as_completed([_read(), _written()]):\n"
     "        got = await one or got",
     "a TaskGroup": "async with asyncio.TaskGroup() as group:\n        child = group.create_task(_read())\n"
@@ -161,16 +184,28 @@ WAYS = {
     "    await waiting\n    await r.get('x')\n    got = found[0]",
     "a timer": "found = []\n    asyncio.get_running_loop().call_later(5, found.append, await _read())\n"
     "    await _written()\n    await asyncio.sleep(9)\n    got = found[0]",
+    "a context variable": "seen.set(await _read())\n    await _written()\n    got = seen.get()",
+    "a context variable a callback reads": "found = []\n    waiting = asyncio.create_task(_written())\n"
+    "    seen.set(await _read())\n    waiting.add_done_callback(lambda _: found.append(seen.get()))\n"
+    "    seen.set(None)\n    await waiting\n    await r.get('x')\n    got = found[0]",
+    "a context variable a timer reads": "found = []\n    seen.set(await _read())\n"
+    "    asyncio.get_running_loop().call_later(5, lambda: found.append(seen.get()))\n    seen.set(None)\n"
+    "    await _written()\n    await asyncio.sleep(9)\n    got = found[0]",
     "the result of a sleep": "got = await asyncio.sleep(5, await _read())\n    await _written()",
 }
 
-# These add no task and no step to awaiting the coroutine itself, so there are as many states.
-ADD_NOTHING = {
+# These add no task and no step to awaiting the coroutine itself.
+ADD_NOTHING = (
     *("wait_for", "wait_for in wait_for", "a timeout", "an async generator"),
     *("one step of an async generator", "one step of an async generator, or else", "or else what was read"),
     *("an awaitable object", "an awaitable object in wait_for", "an awaitable generator", "an iterator of its own"),
     *("a nested function whose maker has returned", "a queue only the task holds"),
-    "an argument of a call in the making",
+    *("an argument of a call in the making", "a context variable"),
+)
+# There are as many states in one way as in the other.
+AS_MANY_STATES = dict.fromkeys(ADD_NOTHING, "a coroutine") | {
+    "a context variable a callback reads": "a callback",
+    "a context variable a timer reads": "a timer",
 }
 
 
@@ -187,12 +222,22 @@ def run(tmp_path: Path, way: str, seen: str) -> Result:
 def test_what_the_awaited_code_read_is_part_of_the_state(way: str, seen: str, tmp_path: Path):
     result = run(tmp_path, WAYS[way], seen)
     assert result.outcome is Outcome.INVARIANT
-    if way in ADD_NOTHING:
-        assert result.distinct == run(tmp_path, WAYS["a coroutine"], seen).distinct
+    if other := AS_MANY_STATES.get(way):
+        assert result.distinct == run(tmp_path, WAYS[other], seen).distinct
 
 
-def test_an_awaited_iterator_tla_py_cannot_compare_stops_the_check(tmp_path: Path):
-    """What it holds decides how the task goes on, so passing over it could merge two different states."""
-    held = "driver = Driver()\n    driver.view = memoryview(bytearray(1))\n    got = await driver"
-    with pytest.raises(UnkeyableValueError, match="memoryview"):
-        run(tmp_path, held, "None")
+@pytest.mark.parametrize(
+    ("way", "why"),
+    [
+        ("driver = Driver()\n    driver.view = memoryview(bytearray(1))\n    got = await driver", "memoryview"),
+        (
+            "await asyncio.wait({asyncio.gather(_read()), asyncio.gather(_read())})\n    got = None",
+            "in the order of their addresses",
+        ),
+    ],
+    ids=["an iterator that holds something", "a set of gathers, in the order of their addresses"],
+)
+def test_what_tla_py_cannot_compare_stops_the_check(way: str, why: str, tmp_path: Path):
+    """What a task awaits decides how it goes on, so passing over it could merge two different states."""
+    with pytest.raises(UnkeyableValueError, match=why):
+        run(tmp_path, way, "None")

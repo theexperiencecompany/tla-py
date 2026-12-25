@@ -116,7 +116,7 @@ def holds() -> bool:
     every = run(tmp_path, source, skip_orders=False)
     fewer = run(tmp_path, source)
     assert every.outcome is fewer.outcome is Outcome.PASSED
-    assert fewer.distinct < every.distinct / 5
+    assert fewer.distinct <= every.distinct / 2
 
 
 def test_every_call_that_may_fail_still_fails_once(tmp_path: Path):

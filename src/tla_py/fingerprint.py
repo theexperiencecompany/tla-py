@@ -20,7 +20,7 @@ import sys
 import types
 import typing
 import uuid
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable
 
 from tla_py.copying import LOCKS, times_held, viewed
@@ -271,7 +271,8 @@ class _Walk:
     def _contents(self, value: object) -> object:
         if isinstance(value, dict):
             # Dict order is observable in Python, so it is part of the state.
-            return tuple((self.key(key), self.key(item)) for key, item in value.items())
+            items = tuple((self.key(key), self.key(item)) for key, item in value.items())
+            return (items, self.key(value.default_factory)) if isinstance(value, defaultdict) else items
         if isinstance(value, set | frozenset):
             if any(is_instance(item) for item in value):
                 raise UnsupportedValueError("tla-py can't compare a set of objects, whose order is hash order")

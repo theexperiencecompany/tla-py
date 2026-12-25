@@ -18,7 +18,14 @@ from tla_py.schedule import Transition
 from tla_py.search import Search
 from tla_py.tasks import ReplayDivergedError, Run, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.verdict import ModelBehaviorError, Outcome, Result
-from tla_py.walks import DrawsMatterError, KeyOrderMattersError, NamesMatterError, WalkAgainError, Walker
+from tla_py.walks import (
+    DrawsMatterError,
+    KeyOrderMattersError,
+    NamesMatterError,
+    OpenWorkMattersError,
+    WalkAgainError,
+    Walker,
+)
 
 # What tla-py raises on code it can't check.
 UNCHECKABLE = (
@@ -82,6 +89,7 @@ class Assumptions:
     names_matter: bool = False
     draws_matter: bool = False
     key_order_matters: bool = False
+    open_work_matters: bool = False
 
     def correct(self, error: WalkAgainError) -> None:
         match error:
@@ -90,6 +98,8 @@ class Assumptions:
                 self.draws_matter |= isinstance(error, DrawsMatterError)
             case KeyOrderMattersError():
                 self.key_order_matters = True
+            case OpenWorkMattersError():
+                self.open_work_matters = True
             case _:
                 raise error
 
@@ -209,6 +219,7 @@ class _Searches:
                 schedule=schedule,
                 keys_names=assumed.draws_matter,
                 shows_all=assumed.is_skipping,
+                counts_open_work=assumed.open_work_matters,
                 **self.limits,
             )
 
@@ -224,6 +235,7 @@ class _Searches:
             names_matter=assumed.names_matter,
             draws_matter=assumed.draws_matter,
             key_order_matters=assumed.key_order_matters,
+            open_work_matters=assumed.open_work_matters or assumed.is_skipping,
             named_state=self.named_state if assumed.is_skipping else None,
         )
         search = Search(self.model, tracker, walker, self.should_check_deadlock, self.max_states)

@@ -79,11 +79,14 @@ class StateWalk(_Walk):
         outer_context: contextvars.Context | None = None,
         *,
         shows_all: bool = False,
+        counts_open_work: bool = False,
     ) -> None:
         super().__init__(hook)
         # Whether to key what a key otherwise leaves out, such as an exception's notes, and to note who holds each
         # object whose key doesn't say which one it is. Without it, states that differ only in that are one state.
         self.shows_all = shows_all
+        # Whether to key how much of a queue's work is left to do.
+        self.counts_open_work = counts_open_work or shows_all
         self.task_name = task_name
         # The context every task's was copied from.
         self.outer_context = outer_context or contextvars.Context()
@@ -243,9 +246,9 @@ class StateWalk(_Walk):
     def beside_its_state(self, primitive: object) -> object:
         """Key what an asyncio lock or queue keeps that LockState or PrimitiveState leaves out: its owner, say.
 
-        How much of a queue is still to be done counts up in code that never says it is, so states would never repeat.
+        How much of a queue's work is left counts up in code that never says it is done, so states would never repeat.
         """
-        left_out = SHOWN_OF_PRIMITIVES if self.shows_all else SHOWN_OF_PRIMITIVES | {"_unfinished_tasks"}
+        left_out = SHOWN_OF_PRIMITIVES if self.counts_open_work else SHOWN_OF_PRIMITIVES | {"_unfinished_tasks"}
         fields = instance_fields(primitive)
         return self._attached([(name, fields[name]) for name in sorted(fields.keys() - left_out)])
 

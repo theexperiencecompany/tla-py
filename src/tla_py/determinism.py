@@ -31,7 +31,7 @@ import time
 import traceback
 import types
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from dataclasses import dataclass, field
 
 UUID_EPOCH_OFFSET = 0x01B21DD213814000  # 100ns intervals from 1582-10-15 to 1970-01-01
@@ -50,6 +50,8 @@ _REAL_THREAD_START = threading.Thread.start
 _REAL_SUBMIT = concurrent.futures.ThreadPoolExecutor.submit
 _REAL_AS_COMPLETED = asyncio.as_completed
 _REAL_ALL_TASKS = asyncio.all_tasks
+_REAL_JOIN = asyncio.Queue.join
+_REAL_TASK_DONE = asyncio.Queue.task_done
 
 
 # The logical clock starts at a fixed, realistic Unix time so code doing date arithmetic on it behaves.
@@ -333,6 +335,22 @@ def _all_tasks(loop: asyncio.AbstractEventLoop | None = None) -> set[asyncio.Tas
     return _REAL_ALL_TASKS(loop)
 
 
+class OpenWorkLookedAt:
+    """Whether code asked a queue for its work to be done, or said some of it is, and so depends on how much is left."""
+
+    is_read = False
+
+
+def _join(self: asyncio.Queue) -> Coroutine[object, object, None]:
+    OpenWorkLookedAt.is_read = True
+    return _REAL_JOIN(self)
+
+
+def _task_done(self: asyncio.Queue) -> None:
+    OpenWorkLookedAt.is_read = True
+    _REAL_TASK_DONE(self)
+
+
 def _refuse_thread(what: str) -> None:
     error = ThreadStartError(
         f"{_call_site()} starts a thread ({what}); tla-py doesn't interleave threads yet, so it can't check this "
@@ -460,11 +478,15 @@ def applied(*, has_datetimes: bool = True) -> Iterator[None]:
     random.Random.seed = _seed  # type: ignore[method-assign]
     threading.Thread.start = _thread_start  # type: ignore[method-assign]
     concurrent.futures.ThreadPoolExecutor.submit = _submit  # type: ignore[method-assign]
+    asyncio.Queue.join = _join  # type: ignore[method-assign]
+    asyncio.Queue.task_done = _task_done  # type: ignore[method-assign]
     _depth = 1
     try:
         yield
     finally:
         _depth = 0
+        asyncio.Queue.task_done = _REAL_TASK_DONE  # type: ignore[method-assign]
+        asyncio.Queue.join = _REAL_JOIN  # type: ignore[method-assign]
         concurrent.futures.ThreadPoolExecutor.submit = _REAL_SUBMIT  # type: ignore[method-assign]
         threading.Thread.start = _REAL_THREAD_START  # type: ignore[method-assign]
         random.Random.seed = _REAL_SEED  # type: ignore[method-assign]

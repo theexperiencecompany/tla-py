@@ -12,6 +12,7 @@ import dataclasses
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
+from tla_py.determinism import OpenWorkLookedAt
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.footprints import Footprint, Shared, StepNote, of_access
 from tla_py.guard import tentative
@@ -42,6 +43,10 @@ class DrawsMatterError(NamesMatterError):
 
 class KeyOrderMattersError(WalkAgainError):
     """A rule or a step looked at every key of a stand-in, so the order they were made in is part of the state."""
+
+
+class OpenWorkMattersError(WalkAgainError):
+    """A step waited for a queue's work or said some was done, so how much is left is part of the state."""
 
 
 class OrdersMatterError(WalkAgainError):
@@ -145,6 +150,7 @@ class Walker:
         names_matter: bool,
         draws_matter: bool = False,
         key_order_matters: bool = True,
+        open_work_matters: bool = False,
         named_state: NamedState | None = None,
     ) -> None:
         self.model = model
@@ -154,6 +160,7 @@ class Walker:
         self.names_matter = names_matter
         self.draws_matter = draws_matter
         self.key_order_matters = key_order_matters
+        self.open_work_matters = open_work_matters
         # State no key shows, watched while the steps are noted.
         self.named_state = named_state
         # Every place by its key, then by what the key leaves out that a later step may depend on.
@@ -233,10 +240,13 @@ class Walker:
         attempt = dataclasses.replace(branch.transition, choices=choices)
         stood = run.position(attempt)
         note = None if self.rules_read is None else StepNote(run, attempt)
+        OpenWorkLookedAt.is_read = False
         with noting_access() if note is None else note.watching() as access:
             outcome = run.apply(attempt, is_strict_throws=self.is_strict_throws)
         if note is None and access.whole and not self.key_order_matters:
             raise KeyOrderMattersError
+        if OpenWorkLookedAt.is_read and not self.open_work_matters:
+            raise OpenWorkMattersError
         if not self.draws_matter and run.has_drawn():
             raise DrawsMatterError
         if not self.names_matter and run.children:

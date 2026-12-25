@@ -244,12 +244,15 @@ class Run:
         every_order: bool = False,
         keys_names: bool = False,
         shows_all: bool = False,
+        counts_open_work: bool = False,
     ) -> None:
         self.model = model
         # Whether a task's name, which says what random numbers it draws, is part of the state.
         self.keys_names = keys_names
         # Whether keys also hold what they otherwise leave out: then a step shows all it changed (footprints.py).
         self.shows_all = shows_all
+        # Whether how much of a queue's work is left is part of the state.
+        self.counts_open_work = counts_open_work
         self.every_order = every_order
         self.own_code = str(package_root(model.path))
         self.loop = loop
@@ -801,7 +804,14 @@ class Run:
         task inherits, the rest.
         """
         # Module state and the tasks are keyed in one walk, so a list a task's local and state both hold is one list.
-        walk = StateWalk(self._hook, self.task_name, self._frame_contents, self.outer_context, shows_all=self.shows_all)
+        walk = StateWalk(
+            self._hook,
+            self.task_name,
+            self._frame_contents,
+            self.outer_context,
+            shows_all=self.shows_all,
+            counts_open_work=self.counts_open_work,
+        )
         inherited = walk.key(self.outer_context)
         module = self._module_keys(walk)
         tasks = tuple(self._slot_key(slot, task, walk) for slot, task in enumerate(self.tasks, start=1))

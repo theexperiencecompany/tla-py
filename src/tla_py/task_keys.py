@@ -14,6 +14,7 @@ import enum
 import functools
 import gc
 import io
+import itertools
 import logging
 import re
 import sys
@@ -293,8 +294,17 @@ class StateWalk(_Walk):
         )
 
     def _iterator(self, value: object) -> object:
+        kind = type(value).__qualname__
+        if isinstance(value, itertools.count):
+            return ("iterator", kind, repr(value))
         # enumerate, zip, map, a list's iterator: what they will yield is what their reduction names.
-        return ("iterator", type(value).__qualname__, self.key(value.__reduce__()[1:]))  # type: ignore[attr-defined]
+        try:
+            parts = value.__reduce__()[1:]  # type: ignore[attr-defined]
+        except TypeError as error:
+            raise UnsupportedValueError(
+                f"tla-py can't compare an itertools.{kind} on Python 3.14 and later, which don't say where it stands"
+            ) from error
+        return ("iterator", kind, self.key(parts))
 
     def _traceback(self, value: types.TracebackType) -> object:
         entries = []

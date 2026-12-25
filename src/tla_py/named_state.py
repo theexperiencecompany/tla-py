@@ -8,6 +8,7 @@ What a library keeps for itself is not watched: declare it with tla_py.state(...
 import asyncio
 import functools
 import io
+import itertools
 import random
 import sys
 import types
@@ -112,7 +113,7 @@ class NamedState:
         elif isinstance(value, random.Random):
             self._remember(name, value.getstate, value.setstate)  # type: ignore[arg-type]
         elif type(value).__module__ == "itertools" or isinstance(value, ITERATORS):
-            self._remember(name, lambda: repr(value.__reduce__()))
+            self._remember(name, lambda: _progress(value))
         elif isinstance(value, types.GeneratorType):
             yield from ((name, item) for item in self._remember(name, lambda: _held_by_generator(value)))
         elif isinstance(value, io.StringIO | io.BytesIO):
@@ -189,6 +190,16 @@ def _set_error(error: BaseException, args: tuple[object, ...], notes: list[str] 
         error.__notes__ = notes
     elif hasattr(error, "__notes__"):
         del error.__notes__
+
+
+def _progress(iterator: object) -> object:
+    """Where an iterator stands; something new each time when Python doesn't say, so it counts as changed."""
+    if isinstance(iterator, itertools.count):
+        return repr(iterator)
+    try:
+        return repr(iterator.__reduce__())
+    except TypeError:
+        return object()
 
 
 def _held_by_generator(generator: types.GeneratorType) -> tuple[object, ...]:

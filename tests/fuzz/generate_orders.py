@@ -386,7 +386,7 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         shape in ("cancels", "shares") or rng.random() < 0.8
     ):
         rules = ["_peek('bad') is None"]
-    if shape == "watched":
+    if shape == "watched" and len(used) > 1:
         # Each statement takes a key for K and then one for J, of which these use the first.
         both = {"K": used[0], "J": used[-2]}
         rules = [re.sub(r"\b[KJ]\b", lambda found: both[found[0]], rng.choice(RULES_ON_TWO))]

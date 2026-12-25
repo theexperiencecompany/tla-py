@@ -27,8 +27,16 @@ from tla_py.fingerprint import HEAP_TYPE, VALUE_TYPES, Hook, UnsupportedValueErr
 
 THREAD_LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
 GENERATOR_TYPES = (types.CoroutineType, types.GeneratorType, types.AsyncGeneratorType)
-# The iterators asyncio and Python make to await a future, a coroutine or an async generator, which each holds.
-AWAIT_ITERATORS = frozenset({"FutureIter", "coroutine_wrapper", "async_generator_asend", "async_generator_athrow"})
+# What Python and asyncio put between a coroutine and what it awaits: each passes on to the first thing it holds.
+GO_BETWEENS = frozenset(
+    {
+        ("_asyncio", "FutureIter"),
+        ("builtins", "coroutine_wrapper"),
+        ("builtins", "async_generator_asend"),
+        ("builtins", "async_generator_athrow"),
+        ("builtins", "anext_awaitable"),
+    }
+)
 PIPELINE_ITERATORS = (enumerate, zip, map, filter, reversed)
 SEQUENCE_ITERATORS = tuple(
     type(iterator)
@@ -216,11 +224,12 @@ class StateWalk(_Walk):
         return (*keyed, value.cancelling(), given, self._attached(value, attributes))
 
     def _future(self, value: asyncio.Future) -> object:
-        return ("future", self._numbered(value, lambda: self._outcome(value)))
+        return ("future", self._numbered(value, lambda: (self._outcome(value), self.key(wired_to(value)))))
 
     def _handle(self, value: asyncio.Handle) -> object:
         callback = value._callback  # type: ignore[attr-defined]
-        return ("handle", getattr(callback, "__qualname__", type(callback).__qualname__), value.cancelled())
+        when = value.when() if isinstance(value, asyncio.TimerHandle) else None
+        return ("handle", getattr(callback, "__qualname__", type(callback).__qualname__), value.cancelled(), when)
 
     def _context(self, value: contextvars.Context) -> object:
         items = sorted(value.items(), key=lambda item: item[0].name)
@@ -252,10 +261,6 @@ class StateWalk(_Walk):
         if frame is None or self.frame_contents is None:
             return (kind, value.__qualname__, None if frame is None else frame.f_lasti)  # type: ignore[attr-defined]
         # What it does next goes by what its frame holds, and by what it waits for: the generator it yields from, say.
-        awaited = next(
-            (getattr(value, name) for name in ("cr_await", "gi_yieldfrom", "ag_await") if getattr(value, name, None)),
-            None,
-        )
         return self._numbered(
             value,
             lambda: (
@@ -263,21 +268,9 @@ class StateWalk(_Walk):
                 value.__qualname__,  # type: ignore[attr-defined]
                 frame.f_lasti,
                 self.frame_contents(value, self),  # type: ignore[misc]
-                self._awaited(awaited),
+                self.key(awaited_by(value)),
             ),
         )
-
-    def _awaited(self, value: object) -> object:
-        if value is None or isinstance(value, GENERATOR_TYPES):
-            return self.key(value)
-        self.notice_awaited(value)
-        held = [item for item in gc.get_referents(value) if isinstance(item, (asyncio.Future, *GENERATOR_TYPES))]
-        return (type(value).__name__, tuple(self.key(item) for item in held))
-
-    def notice_awaited(self, value: object) -> None:
-        """Note what suspended code waits in when it is an iterator of the code's own, whose state isn't keyed."""
-        if not isinstance(value, (asyncio.Future, *GENERATOR_TYPES)) and type(value).__name__ not in AWAIT_ITERATORS:
-            self.unseen = f"a {type(value).__qualname__}"
 
     def _iterator(self, value: object) -> object:
         # enumerate, zip, map, a list's iterator: what they will yield is what their reduction names.
@@ -398,6 +391,34 @@ def _cached_properties(cls: type) -> frozenset[str]:
     return frozenset(
         name for base in cls.__mro__ for name, item in vars(base).items() if isinstance(item, functools.cached_property)
     )
+
+
+def suspended_in(value: object) -> object:
+    """What a suspended coroutine or generator awaits or yields from, as Python holds it."""
+    found = (getattr(value, name, None) for name in ("cr_await", "gi_yieldfrom", "ag_await"))
+    return next((item for item in found if item is not None), None)
+
+
+def awaited_by(value: object) -> tuple[object, ...]:
+    """What a suspended coroutine or generator waits for, then what else the go-betweens on the way there hold."""
+    found, others = suspended_in(value), ()
+    while (type(found).__module__, type(found).__name__) in GO_BETWEENS:
+        found, *more = (item for item in gc.get_referents(found) if not isinstance(item, type))
+        others = (*others, *more)
+    return found, *others
+
+
+def wired_to(future: asyncio.Future) -> tuple[object, ...]:
+    """What a future still to come goes by: the tasks a gather waits for, and what is called once it is done.
+
+    Less the calls that make the tasks awaiting it go on: the key of each says what it waits for.
+    """
+    if future.done():
+        return ()
+    callbacks = (callback for callback, _context in future._callbacks or ())  # type: ignore[attr-defined]
+    called = [item for item in callbacks if not isinstance(getattr(item, "__self__", None), asyncio.Task)]
+    gathered = (future._children, future._cancel_requested) if hasattr(future, "_children") else ()  # type: ignore[attr-defined]
+    return (*gathered, *called)
 
 
 def _slots(cls: type) -> tuple[str, ...]:

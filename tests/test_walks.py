@@ -123,7 +123,8 @@ def test_a_task_created_late_is_named_as_on_the_shortest_way_there(tmp_path: Pat
     """The state before it is reached with no request run or with some, and a walk may come either way."""
     result = run(tmp_path, LATE_TASKS)
     assert result.outcome is Outcome.PASSED
-    assert result.distinct == 145
+    # As many as with no walking ahead at all.
+    assert result.distinct == 209
 
 
 def test_a_call_refused_ahead_of_its_turn_is_forgotten():

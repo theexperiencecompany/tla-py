@@ -51,12 +51,18 @@ jobs:
           - {name: shared containers, first: 500000, count: 100, mode: heap, accept: agree}
           - {name: properties, first: 300000, count: 100, mode: props, accept: agree}
           - {name: async properties, first: 400000, count: 20, mode: props-async, accept: agree|refused}
-          - {name: skipped orders 1, first: 720000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 2, first: 721000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 3, first: 722000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 4, first: 723000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 5, first: 724000, count: 1000, mode: orders, accept: agree|refused|bound}
-          - {name: skipped orders 6, first: 725000, count: 1000, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 1, first: 900000, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 2, first: 900500, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 3, first: 901000, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 4, first: 901500, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 5, first: 902000, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 6, first: 902500, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 7, first: 903000, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 8, first: 903500, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 9, first: 904000, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 10, first: 904500, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 11, first: 905000, count: 500, mode: orders, accept: agree|refused|bound}
+          - {name: skipped orders 12, first: 905500, count: 500, mode: orders, accept: agree|refused|bound}
     name: fuzz (${{ matrix.name }})
     runs-on: ubuntu-latest
     steps:

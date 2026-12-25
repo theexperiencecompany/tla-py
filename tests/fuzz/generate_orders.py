@@ -1,10 +1,10 @@
 """Generate random async models whose steps share state in every way two steps can, or in none.
 
-Each request does a few things to keys of its own, to keys another request uses, to module state, to an object two
-requests hold, to a stand-in, to the clock, to a lock, to its own tasks (which it may cancel while they wait), or to
-the whole database. Some rules read a
-key only while something else holds. The search that skips equivalent orders and the one that takes them all must say
-the same about each model.
+Every model talks to a Redis stand-in, as orders are only skipped between calls to one. In a third of them one request
+changes something, waits and changes it back, while another looks at it: something of each kind of state tla-py
+keeps (STATE). In others a request cancels its own tasks while they wait, or a rule watches what two requests only set
+for a moment. The rest mix all of it. The search that skips orders and the one that takes them all must say the same
+about each model.
 """
 
 import random
@@ -13,6 +13,7 @@ from collections.abc import Callable
 
 HEADER = """import asyncio
 import contextlib
+import contextvars
 import random
 import time
 import uuid
@@ -21,6 +22,7 @@ from typing import Literal
 import fakeredis
 from redis.exceptions import RedisError, WatchError
 
+import tests.fuzz.orders_app as app
 import tla_py as tla
 
 server = fakeredis.FakeServer()
@@ -41,10 +43,23 @@ class Store:
         self.data[k] = (self.data.get(k, 0) + 1) % 3
 
 
+class Shelf:
+    def __init__(self) -> None:
+        self.items: list[int] = []
+
+
 store = Store()
 ledger: list[int] = []
+book: dict[str, int] = {}
+marks: set[int] = set()
+shelf = Shelf()
 tla.environment(r, store)
 tla.state(ledger, name="ledger")
+tla.state(book, name="book")
+tla.state(marks, name="marks")
+tla.state(shelf, name="shelf")
+tla.state(app.items, app.by_name, app.service)
+note = contextvars.ContextVar("note", default=())
 START = 1_767_225_600.0
 lock = asyncio.Lock()
 slots = asyncio.Semaphore(1)
@@ -61,6 +76,7 @@ things: dict[str, object] = {}
 
 class Limits:
     most = 0
+    names: list[str] = []
 
 
 def _peek(key: str) -> str | None:
@@ -92,6 +108,30 @@ async def _end(task: asyncio.Future) -> None:
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
+
+
+async def _change_note(key: str) -> None:
+    await r.get(key)
+    note.get().append(1)
+    await r.get(key)
+    note.get().clear()
+
+
+async def _set_note(key: str) -> None:
+    await r.get(key)
+    note.set([1])
+    await r.get(key)
+    note.set([])
+
+
+async def _look_at_note(key: str, was_changed: bool) -> None:
+    await r.get(key)
+    if bool(note.get()) is was_changed:
+        await r.set("bad", "1")
+
+
+def _all(seen=[]):
+    return seen
 
 
 def _counting():
@@ -171,30 +211,84 @@ SHARED = [
     "ledger.append(V)\nawait r.get(K)\nledger.clear()",
     "await r.get(K)\nif ledger:\n    await r.set('bad', '1')",
 ]
-# How to make something a key shows only part of, or shows as another that is equal; to change it; to see it changed.
-THINGS = [
-    ("ValueError('a')", "thing.add_note('b')", "hasattr(thing, '__notes__')"),
-    ("ValueError('a')", "thing.args = ('b',)", "thing.args == ('b',)"),
-    ("(lambda: 0)", "thing.seen = 1", "hasattr(thing, 'seen')"),
-    ("_counting()", "thing('b')", "bool(thing())"),
-    ("[].append", "thing(1)", "bool(thing.__self__)"),
-    ("type('Made', (), {'n': 0})", "thing.n = 1", "thing.n == 1"),
-    ("asyncio.Event()", "thing.set()", "thing.is_set()"),
-    ("Limits", "Limits.most = 1", "Limits.most == 1"),
-    ("ledger", "ledger.append(1)\nawait r.get('x')\nledger.clear()", "bool(ledger)"),
-]
-CHANGE = """thing = things.setdefault('t', {make})
-await r.get(K)
-{change}
-await r.get(K)"""
-LOOK = """if 't' not in things:
-    return
-thing = things.pop('t')
-await r.get(K)
-has_changed = {has_changed}
-await r.get(K)
-if has_changed is (V == 1):
-    await r.set('bad', '1')"""
+# Something of each kind of state: how one request changes it, how it changes it back, and how another sees it changed.
+STATE = {
+    "a Redis key": [
+        ("await r.set('s', '1')", "await r.delete('s')", "await r.get('s') is not None"),
+        ("await r.hset('h', 'f', '1')", "await r.hdel('h', 'f')", "await r.hlen('h') > 0"),
+        ("await r.rpush('l', '1')", "await r.lpop('l')", "await r.llen('l') > 0"),
+    ],
+    "a variable": [
+        ("n = 1", "n = 0", "n == 1"),
+        ("flag = True", "flag = False", "flag"),
+        ("counts['a'] = 1", "counts.pop('a', None)", "'a' in counts"),
+    ],
+    "a stand-in": [("await store.put('a', 1)", "await store.put('a', 0)", "await store.get('a') == 1")],
+    "declared state": [
+        ("ledger.append(1)", "ledger.clear()", "bool(ledger)"),
+        ("book['a'] = 1", "book.clear()", "bool(book)"),
+        ("marks.add(1)", "marks.clear()", "bool(marks)"),
+        ("shelf.items.append(1)", "shelf.items.clear()", "bool(shelf.items)"),
+    ],
+    "another module": [
+        ("app.items.append(1)", "app.items.clear()", "bool(app.items)"),
+        ("app.by_name['a'] = 1", "app.by_name.clear()", "bool(app.by_name)"),
+        ("app.service.jobs.append(1)", "app.service.jobs.clear()", "bool(app.service.jobs)"),
+    ],
+    "something only a name reaches": [
+        ("app.count = 1", "app.count = 0", "app.count == 1"),
+        ("Limits.most = 1", "Limits.most = 0", "Limits.most == 1"),
+        ("Limits.names.append('a')", "Limits.names.clear()", "bool(Limits.names)"),
+        ("_all().append(1)", "_all().clear()", "bool(_all())"),
+    ],
+    "a queue": [("inbox.put_nowait(1)", "if not inbox.empty():\n    inbox.get_nowait()", "not inbox.empty()")],
+    "a lock": [
+        ("await lock.acquire()", "lock.release()", "lock.locked()"),
+        ("await slots.acquire()", "slots.release()", "slots.locked()"),
+        ("ready.set()", "ready.clear()", "ready.is_set()"),
+    ],
+    "the clock": [("await r.set('s', '1', ex=60)", "await r.get('s')", "time.time() > START + 10")],
+    "random numbers": [
+        ("await r.set('id', uuid.uuid1().time)", "await r.get('id')", "uuid.uuid1().time < int(await r.get('id') or 0)")
+    ],
+    # Two tasks share these alone: a key shows only part of each, or shows it as another that is equal.
+    "an object two tasks hold": [
+        ("ValueError('a')", "thing.add_note('b')", "hasattr(thing, '__notes__')"),
+        ("ValueError('a')", "thing.args = ('b',)", "thing.args == ('b',)"),
+        ("(lambda: 0)", "thing.seen = 1", "hasattr(thing, 'seen')"),
+        ("_counting()", "thing('b')", "bool(thing())"),
+        ("[].append", "thing(1)", "bool(thing.__self__)"),
+        ("type('Made', (), {'n': 0})", "thing.n = 1", "thing.n == 1"),
+        ("asyncio.Event()", "thing.set()", "thing.is_set()"),
+    ],
+    # A request's own tasks share these: each request has a context of its own.
+    "a context variable": [
+        ("note.set([])\nawait asyncio.gather(_change_note(K), _look_at_note(J, V == 1))", "", ""),
+        (
+            "held = contextvars.copy_context()\nawait asyncio.gather(\n"
+            "    asyncio.create_task(_set_note(K), context=held),\n"
+            "    asyncio.create_task(_look_at_note(J, V == 1), context=held),\n)",
+            "",
+            "",
+        ),
+    ],
+}
+# How to tell from a model's code that it uses each.
+USES = {
+    "a Redis key": r"await r\.",
+    "a variable": r"\b(n|flag|counts|running|baskets) ?(=|\[|\+=)",
+    "a stand-in": r"\bstore\.",
+    "declared state": r"\b(ledger|book|marks|shelf)\b",
+    "another module": r"\bapp\.(items|by_name|service)",
+    "something only a name reaches": r"\bLimits\b|_all\(\)|app\.count",
+    "a queue": r"\binbox\.",
+    "a lock": r"\b(lock|slots|ready)\b",
+    "the clock": r"time\.time|ex=60|asyncio\.(sleep\(3|timeout|wait_for)|\.expire",
+    "random numbers": r"uuid1|random\.",
+    "an object two tasks hold": r"\bthing\b|baskets",
+    "a context variable": r"_note\(",
+    "a task cancelled while it waits": r"_claim\(",
+}
 WHOLE = [
     "n = await r.dbsize() % 4",
     "found = await r.keys('*')\nif found[:1] == [K]:\n    flag = True",
@@ -318,15 +412,19 @@ SHARED_KEYS = ["'s'", "'t'"]
 MAX_STATES = 1_500
 
 
+def uses(source: str) -> list[str]:
+    """The kinds of state a model's requests use, and whether one cancels a task that waits."""
+    code = source.removeprefix(HEADER)
+    return [kind for kind, pattern in USES.items() if re.search(pattern, code)]
+
+
 def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
     """Return the source of one random model and the settings to check it with."""
     rng = random.Random(seed)
     # How likely a key is one other requests use: in some models never, in some always.
     sharing = rng.choice([0.0, 0.2, 0.2, 0.5, 1.0])
-    make, change, has_changed = rng.choice(THINGS)
-    one_thing = [CHANGE.format(make=make, change=change), LOOK.format(has_changed=has_changed)]
-    families = [*(family for family, _ in FAMILIES), one_thing]
-    weights = [*(weight for _, weight in FAMILIES), 8]
+    families = [family for family, _ in FAMILIES]
+    weights = [weight for _, weight in FAMILIES]
     focus = rng.random()
     if focus < 0.3:
         families, weights = [KEYS], [1]
@@ -334,16 +432,20 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         # Two requests that do the same kind of thing to the same keys.
         families, weights, sharing = [rng.choice(families)], [1], 1.0
     # Some shapes are too rare among all these to count on, and most models of one that also does more are too large.
-    shape = rng.choices(["any", "cancels", "tasks", "watched", "shares"], [60, 16, 8, 8, 8])[0]
-    if shape in ("cancels", "tasks"):
+    shape = rng.choices(["any", "shares", "cancels", "tasks", "watched"], [38, 36, 12, 7, 7])[0]
+    bodies: list[str] = []
+    if shape == "shares":
+        kind = rng.choice(list(STATE))
+        bodies, sharing = _sharing_bodies(kind, rng), 0.0
+    elif shape in ("cancels", "tasks"):
         # One request and its own tasks.
         families, weights = [CANCELLED if shape == "cancels" else TASKS, KEYS], [6, 1]
     elif shape == "watched":
         families, weights, sharing = [MOMENTS], [1], 0.0
-    is_alone = shape in ("cancels", "tasks")
+    is_alone = shape in ("cancels", "tasks") or len(bodies) == 1
     count = 1 if is_alone else rng.choice([1, 2, 2, 2, 3]) if shape == "any" else 2
     # Requests that do nothing unless the first is under way only ever meet it half done.
-    is_gated = count > 1 and rng.random() < {"any": 0.3, "watched": 0.5}.get(shape, 0)
+    is_gated = count > 1 and rng.random() < (0.3 if shape == "any" else 0.5)
     lines = [HEADER]
     used: list[str] = []
     for index in range(count):
@@ -357,10 +459,9 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
                 used.append(chosen)
             return chosen
 
-        body = []
-        for _ in range(rng.choice([1, 1, 2]) if count < 3 and shape != "shares" else 1):
-            statement = one_thing[index] if shape == "shares" else rng.choice(rng.choices(families, weights)[0])
-            body += _filled(statement, rng, key).split("\n")
+        many = rng.choice([1, 1, 2]) if count < 3 else 1
+        body = [] if bodies else [rng.choice(rng.choices(families, weights)[0]) for _ in range(many)]
+        body = [line for item in bodies[index : index + 1] or body for line in _filled(item, rng, key).split("\n")]
         lines += ["", "", f"@tla.max_calls({2 if (count == 1 and not is_alone) or rng.random() < 0.15 else 1})"]
         lines += [f"async def act{index}({'user: Literal[1, 2]' if has_user else ''}) -> None:"]
         lines += ["    global n, flag, running, is_first_under_way"]
@@ -385,7 +486,7 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         return rng.choice(used or SHARED_KEYS)
 
     rules = [_filled(rng.choice(RULES), rng, any_key) for _ in range(rng.choice([1, 1, 2]))]
-    if any("'bad'" in line or "_claim(" in line for line in lines[1:]) and (
+    if any(re.search(r"'bad'|_claim\(|_look_at_note\(", line) for line in lines[1:]) and (
         shape in ("cancels", "shares") or rng.random() < 0.8
     ):
         rules = ["_peek('bad') is None"]
@@ -405,9 +506,27 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         "max_tasks": count if count > 1 else 2,
         # A call that fails leaves the same behind as one that is cancelled before it is made.
         "max_faults": 0 if shape == "cancels" else rng.choice([0, 0, 1]),
-        "max_clock_steps": 1 if shape == "cancels" else rng.choice([0, 1]),
+        "max_clock_steps": 1 if shape in ("cancels", "shares") else rng.choice([0, 1]),
     }
     return "\n".join(lines) + "\n", settings
+
+
+def _sharing_bodies(kind: str, rng: random.Random) -> list[str]:
+    """What the request that changes something does, and the one that looks at it; or one request with tasks of both."""
+    change, undo, has_changed = rng.choice(STATE[kind])
+    if not has_changed:
+        return [change]
+    looks_for_thing = ""
+    if kind == "an object two tasks hold":
+        change, undo = f"thing = things.setdefault('t', {change})\nawait r.get(K)\n{undo}", ""
+        looks_for_thing = "if 't' not in things:\n    return\nthing = things.pop('t')\n"
+    if kind == "something only a name reaches":
+        # No replay puts it back, so the request does, however it ends.
+        change, undo = f"try:\n    {change}\n    await r.get(K)\nfinally:\n    {undo}", ""
+    waits = [rng.choice(["", "await r.get(K)\n", "await r.set(K, 'V')\nawait r.get(J)\n"]) for _ in range(3)]
+    changes = f"{waits[0]}{change}\nawait r.get(K)" + (f"\n{undo}" if undo and rng.random() < 0.8 else "")
+    looks = f"{looks_for_thing}{waits[1]}has_changed = {has_changed}\n{waits[2]}if has_changed is (V == 1):\n"
+    return [changes, f"{looks}    await r.set('bad', '1')"]
 
 
 def _filled(statement: str, rng: random.Random, key: Callable[[], str]) -> str:

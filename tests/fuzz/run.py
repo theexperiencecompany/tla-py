@@ -9,9 +9,10 @@ it must match its desugared twin's, and the twin is cross-checked against TLC as
 With objects, the models hold class instances, dataclasses and Enums, and use keywords and decorators.
 With heap, the models share lists, dicts and sets between names, containers and calls and change them in
 place; heap-async does the same in async actions that await while they hold a shared container.
-With orders, async models of every kind are searched twice by the Python engine, taking every order of steps and
+With orders, async models that talk to Redis are searched twice by the Python engine, taking every order of steps and
 skipping the orders that can't matter: the verdict and the trace must be the same. Then every two steps it takes to
-share nothing are looked up in both orders (diamonds.py).
+share nothing are looked up in both orders (diamonds.py). At the end it prints how many models used each kind of
+state, how many of those had orders skipped, and how many had a bug that some orders miss, which skipping could lose.
 Writes one line per seed to OUTPUT_DIR/results.tsv and keeps the source of every
 seed that disagrees, fails to translate, or crashes, so it can be replayed.
 """
@@ -20,25 +21,30 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from unittest import mock
 
 from tests.fuzz.diamonds import misjudged_pairs
 from tests.fuzz.generate import generate, generate_async, generate_objects
 from tests.fuzz.generate_env import generate_env
 from tests.fuzz.generate_heap import generate_heap
-from tests.fuzz.generate_orders import generate_orders
+from tests.fuzz.generate_orders import USES, generate_orders, uses
 from tests.fuzz.generate_properties import generate_with_properties
+from tests.fuzz.one_order import some_orders_miss_it
+from tla_py import async_check, orders
 from tla_py.checker import check
 from tla_py.crosscheck import find_differences
 from tla_py.fingerprint import UnsupportedValueError
 from tla_py.model import Model, load_model
 from tla_py.outside import forgetting_imports
-from tla_py.tasks import UnkeyableValueError, UnschedulableAwaitError
+from tla_py.search import Search
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TranslationGapError, run_tlc
 from tla_py.translate import TranslationError, translate
 from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
 # How much of a model's states the check of pairs of steps goes through.
 MAX_PAIRED_STATES = 400
+REFUSALS = (UnschedulableAwaitError, UnsupportedValueError, ModelBehaviorError)
 SETTINGS = {"is_strict_throws": False, "should_check_deadlock": False, "max_states": 20_000, "max_tasks": 2}
 
 
@@ -62,7 +68,7 @@ def main() -> None:
             source.parent.mkdir(exist_ok=True)
             settings = SETTINGS
             if mode == "orders":
-                source_text, settings = _orders_model(seed)
+                source_text, settings = generate_orders(seed)
                 source.write_text(source_text)
             elif mode == "env":
                 env_source, twin_source = generate_env(seed)
@@ -87,32 +93,27 @@ def main() -> None:
                 twin.unlink(missing_ok=True)
             results.write(f"{seed}\t{verdict}\t{time.monotonic() - started:.2f}\t{detail}\n")
             results.flush()
+    if mode == "orders":
+        _tally(output / "results.tsv")
     (output / "DONE").touch()
-
-
-def _orders_model(seed: int) -> tuple[str, dict[str, object]]:
-    """An async model and how to check it: mostly one that shares state in many ways, or one of another lane's."""
-    bounded = {**SETTINGS, "max_states": 1_500}
-    match seed % 8:
-        case 0:
-            return generate_env(seed)[0], bounded
-        case 1:
-            return generate_heap(seed, is_async=True), bounded
-        case 2:
-            return generate_with_properties(seed, is_async=True), bounded
-        case 3:
-            return generate_async(seed), bounded
-    return generate_orders(seed)
 
 
 def _compare_orders(source: Path, settings: dict[str, object]) -> tuple[str, str]:
     """Search a model with every order of its steps and without those that can't matter; both must say the same."""
     found: list[Result | Exception] = []
+    # What the search that skips orders found by itself: check() asks the other one whenever that isn't a pass.
+    alone: list[Outcome] = []
+
+    def search_fewer_orders(search: Search) -> Result:
+        result = orders.search_fewer_orders(search)
+        alone.append(result.outcome)
+        return result
+
     for skip_orders in (False, True):
         try:
-            with forgetting_imports():
+            with forgetting_imports(), mock.patch.object(async_check, "search_fewer_orders", search_fewer_orders):
                 found.append(check(load_model(source), **settings, skip_orders=skip_orders))
-        except (UnschedulableAwaitError, UnsupportedValueError, UnkeyableValueError, ModelBehaviorError) as error:
+        except (*REFUSALS, UnkeyableValueError, ReplayDivergedError) as error:
             found.append(error)
     every, fewer = found
     if isinstance(every, Exception) or isinstance(fewer, Exception):
@@ -127,7 +128,28 @@ def _compare_orders(source: Path, settings: dict[str, object]) -> tuple[str, str
     if wrong:
         return "MISJUDGED", f"{len(wrong)} of {pairs} pairs of steps: {wrong[0]}"
     states = f"{every.distinct} states, {fewer.distinct} with {fewer.skipped_steps} steps skipped"
-    return "bound" if is_bound else "agree", f"{every.outcome} {states}, {pairs} pairs"
+    bug = "no bug"
+    if not is_bound and every.outcome is not Outcome.PASSED:
+        with forgetting_imports():
+            bug = SOME if some_orders_miss_it(lambda: load_model(source), settings) else "a bug in every order tried"
+    skipping = f"skipping alone: {alone[-1]}" if alone else "took every order"
+    drawn = ", ".join(uses(source.read_text()))
+    return "bound" if is_bound else "agree", f"{every.outcome} {states}, {pairs} pairs; {bug}; {skipping}; {drawn}"
+
+
+SOME = "a bug some orders miss"
+
+
+def _tally(results: Path) -> None:
+    """Print, for each kind of state, how many models use it, skip orders, have a bug some orders miss, or both."""
+    compared = [line.split("\t")[3].split("; ") for line in results.read_text().splitlines() if "\tagree\t" in line]
+    rows = [("all", [(bug, how) for _, bug, how, _ in compared])]
+    rows += [(kind, [(bug, how) for _, bug, how, drawn in compared if kind in drawn]) for kind in USES]
+    for kind, models in rows:
+        missed = sum(bug == SOME for bug, _ in models)
+        skipped = sum(how.startswith("skipping alone") for _, how in models)
+        both = sum(bug == SOME and how.startswith("skipping alone") for bug, how in models)
+        print(f"TALLY\t{kind}\t{len(models)}\t{skipped}\t{missed}\t{both}")
 
 
 def _said(found: Result | Exception) -> str:

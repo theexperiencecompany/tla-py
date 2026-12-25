@@ -16,8 +16,9 @@ from tla_py.checker import check
 from tla_py.model import load_model
 from tla_py.named_state import NamedState
 from tla_py.outside import forgetting_imports
-from tla_py.tasks import UnkeyableValueError
-from tla_py.verdict import Outcome, Result
+from tla_py.task_keys import StateWalk
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
+from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
 HEADER = f"""{IMPORTS}
 
@@ -120,6 +121,64 @@ def test_without_who_holds_what_a_look_at_it_as_it_was_is_lost(tmp_path: Path, m
         if run(tmp_path, source_of(kind, TWO_REQUESTS, seen=False)).outcome is Outcome.PASSED
     }
     assert lost >= {"a list", "a queue", "an error's notes", "an error's number", "a lambda's attribute"}
+
+
+# --------------------------------------------------------- a module variable
+
+ONE_NAME = """
+{made}
+is_under_way = False
+
+
+@tla.max_calls(1)
+async def change() -> None:
+    global is_under_way
+    is_under_way = True
+    await r.get("x")
+    {change}
+    await r.get("x")
+
+
+@tla.max_calls(1)
+async def look() -> None:
+    if not is_under_way:
+        return
+    await r.get("y")
+    has_changed = {has_changed}
+    await r.get("y")
+    if has_changed is {seen}:
+        await r.set("seen", "1")
+"""
+# What only a call can make.
+MADE_IN_A_CALL = ("await", "current_task", "get_running_loop", "name.set")
+AT_THE_TOP = {name: kind for name, kind in KINDS.items() if not any(item in kind.make for item in MADE_IN_A_CALL)}
+
+
+def answer(tmp_path: Path, kind: Kind, *, seen: bool, skip_orders: bool) -> str:
+    """The outcome, or that the check stopped, for whatever reason."""
+    made = kind.make.replace("; ", "\n")
+    source = ONE_NAME.format(made=made, change=kind.change, has_changed=kind.has_changed, seen=seen)
+    try:
+        return run(tmp_path, f"{kind.helpers}\n{source}", skip_orders=skip_orders).outcome
+    except (ModelBehaviorError, ReplayDivergedError, UnkeyableValueError, AssertionError):
+        return "stopped"
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["changed", "as it was"])
+@pytest.mark.parametrize("kind", AT_THE_TOP.values(), ids=AT_THE_TOP.keys())
+def test_a_change_to_a_module_variable_gets_the_same_answer(kind: Kind, seen: bool, tmp_path: Path):
+    every = answer(tmp_path, kind, seen=seen, skip_orders=False)
+    # The variables of a context can't be put back for a second search, and the message says so.
+    fewer = "stopped" if kind is KINDS["a context"] else every
+    assert answer(tmp_path, kind, seen=seen, skip_orders=True) == fewer
+
+
+def test_a_queue_as_it_was_is_lost_without_its_open_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression: a queue's key left out how much of it is still to be done, so nothing seemed to change."""
+    queue = KINDS["a queue's open work"]
+    assert answer(tmp_path, queue, seen=False, skip_orders=True) == Outcome.INVARIANT
+    monkeypatch.setattr(StateWalk, "beside_its_state", lambda *_: None)
+    assert answer(tmp_path, queue, seen=False, skip_orders=True) == Outcome.PASSED
 
 
 # ------------------------------------------------------------------- declared
@@ -308,6 +367,21 @@ NAMED = {
     "where a file is read": Named(
         'class Kept:\n    file = io.StringIO("ab")', "Kept.file.read(1)", "Kept.file.tell()", "Kept.file.seek(0)"
     ),
+    "an attribute of a partial": Named(
+        "class Kept:\n    call = functools.partial(int)\n    call.seen = 0",
+        "Kept.call.seen = 1",
+        "Kept.call.seen == 1",
+        "Kept.call.seen = 0",
+    ),
+    "the list of a bound method": Named(
+        "class Kept:\n    add = [].append", "Kept.add(1)", "Kept.add.__self__", "Kept.add.__self__.clear()"
+    ),
+    "what a weak reference leads to": Named(
+        "class Key:\n    n = 0\n\n\nkey = Key()\n\n\nclass Kept:\n    ref = weakref.ref(key)",
+        "Kept.ref().n = 1",
+        "Kept.ref().n == 1",
+        "Kept.ref().n = 0",
+    ),
     "what a decorator keeps": Named(
         "def _kept(run):\n    kept = []\n    return lambda: kept\n\n\n@_kept\ndef _all(): ...",
         "_all().append(1)",
@@ -360,6 +434,28 @@ async def take() -> None:
         await r.set("seen", "1")
 """
     with forgetting_imports(), pytest.raises(UnkeyableValueError, match="can't put back"):
+        run(tmp_path, source)
+
+
+def test_a_context_a_step_changed_stops_the_check(tmp_path: Path):
+    """Regression: the second search started with the variable set, so nobody saw it unset, and it passed."""
+    source = """
+class Kept:
+    context = contextvars.copy_context()
+
+
+@tla.max_calls(1)
+async def change() -> None:
+    Kept.context.run(name.set, "ana")
+
+
+@tla.max_calls(1)
+async def look() -> None:
+    await r.get("y")
+    if not Kept.context.run(name.get):
+        await r.set("seen", "1")
+"""
+    with pytest.raises(UnkeyableValueError, match="can't put back"):
         run(tmp_path, source)
 
 

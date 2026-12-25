@@ -5,6 +5,7 @@ import time
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 from tla_py.liveness import Tracker, Unit
 from tla_py.model import Model
@@ -26,6 +27,7 @@ class Search:
     walker: Walker
     should_check_deadlock: bool
     max_states: int
+    doing: ClassVar[str] = "Progress"
     seen: dict[object, Node] = field(default_factory=dict)
     queue: deque[Node] = field(default_factory=deque)
     # States a constraint excludes: their invariants held, and the search goes no further from them.
@@ -35,8 +37,6 @@ class Search:
     # The actions that changed state somewhere.
     stepped: set[str] = field(default_factory=set)
     generated: int = 0
-    # Why no order of steps was skipped, though skipping was asked for.
-    why_every_order: str = ""
 
     def run(self) -> Result:
         for index in range(len(self.model.initial_states)):
@@ -122,11 +122,11 @@ class Search:
         depth = max((node.depth for node in self.seen.values()), default=0)
         replay = format_schedule(at.initial, at.schedule) if at is not None else ""
         counts = (self.generated, len(self.seen), depth, len(self.queue))
-        return Result(outcome, message, trace or [], *counts, silent, replay, why_every_order=self.why_every_order)
+        return Result(outcome, message, trace or [], *counts, silent, replay)
 
     def _say_progress(self, seconds: float) -> None:
         print(
-            f"Progress ({seconds:.0f}s): {self.generated:,} states generated, {len(self.seen):,} "
+            f"{self.doing} ({seconds:.0f}s): {self.generated:,} states generated, {len(self.seen):,} "
             f"distinct, {len(self.queue):,} on queue, depth {self.queue[0].depth}.",
             file=sys.stderr,
             flush=True,

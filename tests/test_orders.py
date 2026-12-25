@@ -888,7 +888,7 @@ def test_a_rule_about_more_than_one_state_turns_skipping_off(rule: str, marks: s
     result = run(tmp_path, source)
     assert result.outcome is Outcome.PASSED
     assert (result.skipped_steps, result.why_every_order) == (
-        0,
+        None,
         "the model declares a property about steps or about the future",
     )
 

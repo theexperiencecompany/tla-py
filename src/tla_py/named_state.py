@@ -1,7 +1,7 @@
 """State code reaches by name and no key shows: a counter on a class, a list a default holds, another file's lock.
 
 Two requests can share it without holding anything in common, and a replay doesn't put it back. So a search that
-skips orders watches it. Once a step changes any of it, it is put back, and the search starts again with every order.
+skips orders watches it. Once a step changes any of it, it is put back, and a search of every order starts instead.
 What a library keeps for itself is not watched: declare it with tla_py.state(...), as for any search.
 
 Each object is watched for which objects it holds, and in which order, and each of those in turn. So one list put in
@@ -9,12 +9,14 @@ the place of an equal one is a change, as code that holds the first would no lon
 """
 
 import asyncio
+import contextvars
 import functools
 import io
 import itertools
 import random
 import sys
 import types
+import weakref
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -29,8 +31,6 @@ from tla_py.task_keys import PIPELINE_ITERATORS, SEQUENCE_ITERATORS
 SHARING_MODULES = frozenset({"asyncio", "collections", "itertools", "random", "threading", "_thread", "weakref"})
 CONTAINERS = (dict, list, set, deque, bytearray)
 ITERATORS = (*PIPELINE_ITERATORS, *SEQUENCE_ITERATORS)
-# They never run out, so a search that starts further along sees what one from the start would.
-ENDLESS = (itertools.count, itertools.cycle, itertools.repeat)
 PLAIN = frozenset({type(None), bool, int, str, bytes})
 # What Python itself fills in or changes on a module, class or function as code looks at it.
 OWN_TO_PYTHON = frozenset(
@@ -51,8 +51,6 @@ class _Watched:
     was: object
     # None for what can't be put back: an iterator that moved on, a generator, a thread's lock.
     put_back: Callable[[], None] | None = None
-    # Whether a search may as well start from what it is now.
-    is_endless: bool = False
 
 
 class NamedState:
@@ -84,18 +82,14 @@ class NamedState:
 
     def put_back(self) -> str:
         """Undo what the steps changed, so another search starts from the same; the name of what can't be."""
-        stuck = ""
         for item in self.watched:
-            if item.look() == item.was:
-                continue
-            if item.put_back is not None:
+            if item.put_back is not None and item.look() != item.was:
                 item.put_back()
-            elif item.is_endless:
-                item.was = item.look()
-        for item in self.watched:
-            if item.look() != item.was:
-                stuck = stuck or item.name
-        return stuck
+        return next((item.name for item in self.watched if item.look() != item.was), "")
+
+    def has_new_modules(self) -> bool:
+        """Whether the project has modules now that weren't there to watch before the first step."""
+        return any(id(module) not in self.seen for module in project_modules(self.model.module))
 
     def _watch_new_modules(self) -> None:
         self.modules = len(sys.modules)
@@ -131,6 +125,15 @@ class NamedState:
             yield from ((name, function) for function in (value.fget, value.fset, value.fdel))
         elif isinstance(value, functools.partial):
             yield from ((name, item) for item in (value.func, value.args, value.keywords))
+            yield from self._watch_attributes(name, value)
+        elif isinstance(value, types.MethodType | types.BuiltinMethodType):
+            yield (name, value.__self__)
+        elif isinstance(value, weakref.ref):
+            yield (name, value())
+        elif isinstance(value, contextvars.Context):
+            # Not put back: that would take a call in it for each variable, and none can be taken out again.
+            self._remember(name, lambda: _told_apart(value.keys(), value.values()))
+            yield from ((name, item) for item in value.values())
         elif isinstance(value, tuple | frozenset):
             yield from ((name, item) for item in value)
         elif isinstance(value, CONTAINERS):
@@ -230,14 +233,14 @@ class NamedState:
     def _watch_iterator(self, name: str, iterator: object) -> None:
         if isinstance(iterator, itertools.count):
             # Its text says where it is; since Python 3.14 nothing else does.
-            self._remember(name, lambda: repr(iterator), is_endless=True)
+            self._remember(name, lambda: repr(iterator))
             return
         try:
             iterator.__reduce__()
         except TypeError:
             self.unseen = self.unseen or name
             return
-        self._remember(name, lambda: repr(iterator.__reduce__()), is_endless=isinstance(iterator, ENDLESS))
+        self._remember(name, lambda: repr(iterator.__reduce__()))
 
     def _is_shared_object(self, value: object) -> bool:
         """Whether an object is of a class of the project's, or one of those code shares on purpose."""
@@ -250,15 +253,8 @@ class NamedState:
             self.own_modules[name] = module is not None and is_project_module(module)  # type: ignore[index]
         return self.own_modules[name]  # type: ignore[index]
 
-    def _remember(
-        self,
-        name: str,
-        look: Callable[[], object],
-        put_back: Callable[[], None] | None = None,
-        *,
-        is_endless: bool = False,
-    ) -> None:
-        self.watched.append(_Watched(name, look, look(), put_back, is_endless))
+    def _remember(self, name: str, look: Callable[[], object], put_back: Callable[[], None] | None = None) -> None:
+        self.watched.append(_Watched(name, look, look(), put_back))
 
 
 def _told_apart(*groups: Iterable[object]) -> tuple[object, ...]:

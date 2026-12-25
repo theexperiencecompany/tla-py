@@ -52,13 +52,15 @@ def check(
     expected: tuple[type[BaseException], ...] = (),
     every_order: bool = False,
     skip_orders: bool = False,
+    looks_past_bound: bool = False,
 ) -> Result:
     """Call every action with every argument list from every reachable state.
 
     crashes reports any error an action ends with that is neither injected nor in expected (nor declared with
     tla_py.expected on the action); it always runs on the task engine, which knows each action's expectations.
     every_order lets tasks running library code overtake each other too, which asyncio itself never does.
-    skip_orders leaves out orders of async steps that can't change the verdict, so fewer states are counted.
+    skip_orders leaves out orders of async steps that shouldn't change the verdict; a pass is weaker for it.
+    looks_past_bound looks for bugs that way too, once max_states stopped the search of every order.
     """
     if needs_task_engine(model) or crashes:
         return check_async(
@@ -73,6 +75,7 @@ def check(
             expected=expected,
             every_order=every_order,
             skip_orders=skip_orders,
+            looks_past_bound=looks_past_bound,
         )
     tracker = Tracker(model)
     seen: dict[object, _Node] = {}

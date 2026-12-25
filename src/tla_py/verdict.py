@@ -68,9 +68,12 @@ class Result:
     property_name: str = ""
     # Whether the search for the shortest trace stopped at --max-states, so there may be a shorter one.
     may_be_shorter: bool = False
-    # How many steps a search that skips orders never took, and, when it took them all, why.
-    skipped_steps: int = 0
+    # How many steps a passing search that skips orders never took; None when it took every step.
+    skipped_steps: int | None = None
+    # Why the search took every order though it was asked to skip some.
     why_every_order: str = ""
+    # Whether, after this search stopped at --max-states, one that skips orders found no bug further on.
+    skipping_found_nothing: bool = False
     # The direct engine's state graph when the model has liveness properties, to check another engine's lasso.
     graph: object = field(default=None, repr=False, compare=False)
     # The module state in each distinct state a passing search reached, for the cross-check; None when not kept.

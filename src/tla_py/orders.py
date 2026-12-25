@@ -1,4 +1,4 @@
-"""Skip the orders of steps that can't change any result.
+"""Skip the orders of steps that can't change any result, going by what tla-py sees of what each step touches.
 
 Where whatever one task can do next meets nothing any other task does from there on, that task's steps alone stand
 for every order: taking them later would lead to the same states. The search takes them first and leaves the others
@@ -16,6 +16,7 @@ hasn't seen is one it has, taken in another order.
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 from tla_py.footprints import CATCH_ALL, Footprint, Shared
 from tla_py.schedule import Settle
@@ -216,6 +217,7 @@ def _by_task(place: Place) -> list[list[Branch]]:
 class _FewerOrders(Search):
     """The search, stepping only the task Orders chooses for as long as its choice holds."""
 
+    doing: ClassVar[str] = "Progress, skipping orders"
     orders: Orders = field(default_factory=Orders)
 
     def _add(self, node: Node) -> Result | None:

@@ -10,6 +10,7 @@ import warnings
 from collections.abc import Callable
 from pathlib import Path
 
+from tla_py.async_check import UNCHECKABLE
 from tla_py.checker import check, uses_real_code_features
 from tla_py.classes import (
     ClassResult,
@@ -21,22 +22,18 @@ from tla_py.classes import (
     most_states,
 )
 from tla_py.crosscheck import find_differences
-from tla_py.determinism import ThreadStartError
 from tla_py.display import shortened, show
 from tla_py.doubts import SEARCH_SECONDS, check_rules, doubts_of, without_guesses
 from tla_py.evidence import Guess
-from tla_py.fingerprint import UnsupportedValueError
 from tla_py.frame import frame
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, silent
 from tla_py.manyan_run import SUPPORTED_OPTIONS as MANYAN_OPTIONS
 from tla_py.manyan_run import ManyanLaunchError, find_manyan
 from tla_py.model import Model, ModelError, load_model
-from tla_py.outside import UntrackedStateError, forgetting_imports, tracking_only_here
-from tla_py.realcode import EnvironmentDeclarationError
+from tla_py.outside import forgetting_imports, tracking_only_here
 from tla_py.recorded import Recorded
 from tla_py.release_cache import ReleaseError
 from tla_py.replay import ScheduleError, replay
-from tla_py.tasks import ReplayDivergedError, UnkeyableValueError, UnschedulableAwaitError
 from tla_py.tlc import TlcError, TranslationGapError, run_tlc
 from tla_py.tlc_options import ModelTlcSettings, TlcOption, TlcOptionError, for_python_model
 from tla_py.tlc_run import TlcLaunchError, find_java, java_identity
@@ -62,16 +59,6 @@ EXIT_CODES = {
     Outcome.EXCEPTION: 12,
     Outcome.TEMPORAL: 13,
 }
-
-UNCHECKABLE = (
-    UnschedulableAwaitError,
-    UnkeyableValueError,
-    ReplayDivergedError,
-    EnvironmentDeclarationError,
-    UnsupportedValueError,
-    ThreadStartError,
-    UntrackedStateError,
-)
 
 
 class _Stop(Exception):
@@ -449,8 +436,8 @@ def _settings(model: Model, options: argparse.Namespace) -> tuple[dict[str, obje
     real_code: dict[str, object] = {"max_faults": options.max_faults, "max_clock_steps": options.max_clock_steps}
     if options.every_order:
         real_code["every_order"] = True
-    if not options.every_state and options.replay is None:
-        real_code["skip_orders"] = True
+    if options.replay is None:
+        real_code |= {"skip_orders": options.skip_orders, "looks_past_bound": True}
     if options.crashes:
         try:
             expected = tuple(_exception_class(name, model) for name in options.expect)
@@ -588,13 +575,18 @@ def _report(
             f"{result.queued:,} states left on queue."
         )
     print(f"The depth of the state graph search is {result.depth}. Finished in {seconds:.2f}s.")
-    if result.skipped_steps:
+    if result.skipped_steps is not None:
         print(
-            f"Skipped {result.skipped_steps:,} steps, as the order they come in can't change any result. "
-            "--every-state takes them all."
+            f"Skipped orders that shouldn't matter ({result.skipped_steps:,} steps), so this is weaker than a pass "
+            "without --skip-orders."
         )
     if result.may_be_shorter:
-        print("There may be a shorter way there: the search for the shortest one stopped at --max-states.")
+        print(
+            "Found by skipping orders, after the search of every order stopped at --max-states: there may be a "
+            "shorter way there."
+        )
+    if result.skipping_found_nothing and result.outcome is Outcome.BOUND:
+        print("A search that skips orders which shouldn't matter found nothing either.")
     if result.why_every_order:
         print(f"Took async steps in every order: {result.why_every_order}.")
     if result.outcome is Outcome.PASSED and result.silent_actions:

@@ -23,6 +23,12 @@ from tla_py.recorded import TestsError
 RULES = (overlap, stopped)
 # The first word of a schedule, and the rule that reads the rest.
 VERBS = {verb: rule for rule in RULES for verb in rule.VERBS}
+# Started by name, so that what one such process pickles another can load.
+COMMAND = (sys.executable, "-c", "import sys; from tla_py.rerun import main; main(*sys.argv[1:])")
+# How long each of the two parts of the work (rerun.py) may take, in time that passes.
+PART_WAIT_SECONDS = 180.0
+# Then the process is ended from outside: on Windows it has no timer for a test that never ends.
+LIMIT_SECONDS = 2 * PART_WAIT_SECONDS + 120.0
 SHOWN_LINES = 3
 # One mistake shows in every call that makes it.
 MAX_SHOWN = 5
@@ -49,8 +55,11 @@ class Rehearsed:
     runs: int
     # The tests there was no time to look for calls in.
     tests_left: int
-    # Those whose copy of the process came to an end before they did.
+    # The tests, and the runs of a scene, whose copy of the process came to an end before they did.
     tests_broken: int
+    runs_broken: int
+    # What came to the process before it was done.
+    cut_short: str = ""
 
 
 def has_async_code(files: Sequence[Path]) -> bool:
@@ -64,8 +73,9 @@ def is_scene(schedule: str | None) -> bool:
 
 def rehearse(files: Sequence[Path], tests: Sequence[str], only_class: str, schedule: str) -> Rehearsed:
     """Run the tests again with every rule, or with the one schedule a finding named, and return what was found."""
-    with tempfile.TemporaryDirectory() as folder:
-        told = Path(folder, "found.json")
+    # A process that a test started may still hold a file in it.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        told, output = Path(folder, "found.json"), Path(folder, "output.txt")
         task = {
             "files": [str(file.resolve()) for file in files],
             "tests": list(tests),
@@ -73,17 +83,23 @@ def rehearse(files: Sequence[Path], tests: Sequence[str], only_class: str, sched
             "schedule": schedule,
         }
         paths = os.pathsep.join(entry or os.getcwd() for entry in sys.path)
-        ended = subprocess.run(
-            [sys.executable, "-m", "tla_py.rerun", json.dumps(task), str(told)],
-            env={**os.environ, "PYTHONPATH": paths},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        command = [*COMMAND, json.dumps(task), str(told)]
+        # The same order of every set, in each process that makes a run, and when a finding is replayed.
+        environment = {"PYTHONHASHSEED": "0", **os.environ, "PYTHONPATH": paths}
+        # Not a pipe, which such a process would keep open.
+        with output.open("wb") as said:
+            try:
+                ended = subprocess.run(
+                    command, env=environment, stdout=said, stderr=said, timeout=LIMIT_SECONDS, check=False
+                )
+                how = f"ended with exit code {ended.returncode}"
+            except subprocess.TimeoutExpired:
+                how = f"was stopped after {LIMIT_SECONDS:.0f} seconds"
         if not told.exists():
-            last = "\n".join(f"  {line}" for line in ended.stderr.splitlines()[-SHOWN_LINES:])
-            raise TestsError(f"running the tests again ended with exit code {ended.returncode}:\n{last}")
+            last = "".join(f"\n  {line}" for line in output.read_text(errors="replace").splitlines()[-SHOWN_LINES:])
+            raise TestsError(f"running the tests again {how}, before it tried any calls{last}")
         found = json.loads(told.read_text())
+        found["cut_short"] = "" if found.pop("is_over") else how
     findings = tuple(Finding(**{**item, "lines": tuple(item["lines"])}) for item in found.pop("findings"))
     return Rehearsed(findings, **found)
 
@@ -97,6 +113,10 @@ def tell(rehearsed: Rehearsed, *, is_replay: bool) -> None:
         missed = f"; no time for {rehearsed.tests_left:,} of the tests" if rehearsed.tests_left else ""
         if rehearsed.tests_broken:
             missed += f"; {rehearsed.tests_broken:,} of the tests broke off when run again"
+        if rehearsed.runs_broken:
+            missed += f"; {rehearsed.runs_broken:,} of the runs broke off"
+        if rehearsed.cut_short:
+            missed += f"; it {rehearsed.cut_short}, so this is what it found until then"
         what = f"ran the tests again to make their async calls at once ({tried} pairs, {rehearsed.runs:,} runs{missed})"
         if rehearsed.findings:
             print(f"Worth a look: tla-py also {what}. These don't fail the check, as no rule says they may not happen.")

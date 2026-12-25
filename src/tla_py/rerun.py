@@ -12,14 +12,16 @@ import os
 import pickle
 import select
 import signal
+import subprocess
 import sys
+import tempfile
 import time
 import types
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import pytest
 from _pytest.runner import runtestprotocol
@@ -30,8 +32,9 @@ from tla_py.display import show
 from tla_py.fingerprint import stored
 from tla_py.guard import CALL_ERRORS
 from tla_py.model import package_root
-from tla_py.recorded import loaded_once, pytest_options
-from tla_py.rehearsal import RULES, VERBS, Finding, Rehearsed
+from tla_py.project_pytest import run_tests
+from tla_py.recorded import loaded_once
+from tla_py.rehearsal import COMMAND, PART_WAIT_SECONDS, RULES, VERBS, Finding, Rehearsed
 from tla_py.scenes import Director, End, is_own_file
 from tla_py.stage import Call, Stage, StuckError, on_stage, time_limit, watched
 from tla_py.stand_ins import StandInFinder
@@ -39,15 +42,16 @@ from tla_py.stand_ins import StandInFinder
 # Processor time, which a busy machine doesn't stretch: to run every test once, for all the scenes, and for one run.
 PART_SECONDS = 60.0
 RUN_SECONDS = 5.0
-# The same in time that passes: a run that waits for something other than its event loop uses no processor time.
-PART_WAIT_SECONDS = 180.0
+# In time that passes, as a run that waits for something other than its event loop uses no processor time.
 RUN_WAIT_SECONDS = 10.0
-# A copy that hangs where no timer reaches it is killed.
+# A run that hangs where no timer reaches it is killed.
 COPY_WAIT_SECONDS = 60.0
 # Places tried for one pair of calls, each after other calls than the ones before it.
 MAX_PLACES = 30
 # How often what a scene shows must come out the same before it is reported.
 TIMES_AGAIN = 2
+# After any other exit code pytest broke off, or this plugin did, and finding nothing would mean nothing.
+GOT_THROUGH = (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED, pytest.ExitCode.NO_TESTS_COLLECTED)
 SHOWN_CALL = 80
 SHOWN_STEPS = 12
 # The methods Python itself calls for a test: calling an object, async with and async for.
@@ -114,6 +118,17 @@ class _Made:
     is_built: bool
 
 
+@dataclass(frozen=True)
+class _Run:
+    """One run of a test, with or without a scene in it: all that another process has to know to make it."""
+
+    test: str
+    scene: SceneOfRule | None = None
+    at: int = -1
+    delay: float = 0.0
+    choices: tuple[int, ...] = ()
+
+
 class _Budget:
     """The time for one part of the work, which begins as this is made."""
 
@@ -129,7 +144,7 @@ class _Budget:
 class Rehearsal:
     """The pytest plugin that runs each test again for the rules, and what a rule asks of it."""
 
-    def __init__(self, files: Sequence[Path], tests: Sequence[str], only_class: str, schedule: str) -> None:
+    def __init__(self, files: Sequence[Path], tests: Sequence[str], only_class: str, schedule: str, told: Path) -> None:
         # The files under check as they were imported, once they are.
         self.modules: dict[Path, types.ModuleType] = {}
         self.own_root = str(package_root(files[0]))
@@ -139,11 +154,19 @@ class Rehearsal:
         # The classes under check, and the file of each.
         self.classes: dict[type, str] = {}
         self.schedule = schedule.split()
+        # Where to leave what was found.
+        self.results = told
+        # Whether copies of this process break off, and new ones don't.
+        self.needs_new_processes = False
+        # In such a new process: the one run to make, and what came of it.
+        self.only_run: _Run | None = None
+        self.outcome: object = None
         self.made: list[tuple[pytest.Item, list[_Made]]] = []
         self.findings: list[Finding] = []
         # What the findings so far are about, where a rule needs only one of each.
         self.known: set[str] = set()
-        self.pairs = self.pairs_tried = self.runs = self.tests_left = self.tests_broken = 0
+        self.pairs = self.pairs_tried = self.runs = 0
+        self.tests_left = self.tests_broken = self.runs_broken = 0
         self.budget = _Budget()
 
     # ------------------------------------------------------------- the tests
@@ -166,20 +189,14 @@ class Rehearsal:
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_protocol(self, item: pytest.Item) -> bool:
-        if self.budget.is_spent:
+        if self.only_run is not None:
+            self.outcome = self._make(item, self.only_run)
+        elif self.budget.is_spent:
             self.tests_left += 1
-            return True
-
-        def run() -> list[_Made]:
-            stage = Stage(self.finder.files, self.own_root)
-            has_passed = _run(item, stage)
-            return [self._made(call, stage) for call in stage.calls] if has_passed and stage.awaited else []
-
-        made = apart(run)
-        if made is None:
+        elif (ended := self._apart(item, _Run(_name_of(item)))) is None:
             self.tests_broken += 1
-        elif made:
-            self.made.append((item, made))
+        elif ended[0]:
+            self.made.append((item, ended[0]))
         return True
 
     @pytest.hookimpl(wrapper=True)
@@ -190,7 +207,7 @@ class Rehearsal:
         result = yield
         if self.schedule:
             self._replay()
-        else:
+        elif self.only_run is None:
             self._look()
         return result
 
@@ -210,6 +227,7 @@ class Rehearsal:
         self.pairs = len(pairs)
         self.budget = _Budget()
         found: set[tuple[tuple[str, ...], object]] = set()
+        self.save(is_over=False)
         for turn in range(MAX_PLACES):
             for pair, places in pairs.items():
                 if self.budget.is_spent:
@@ -219,6 +237,15 @@ class Rehearsal:
                         found.add((pair, rule))
                         self.findings.append(finding)
                 self.pairs_tried += turn == 0
+                self.save(is_over=False)
+
+    def save(self, *, is_over: bool) -> None:
+        """Leave what was found until now, as this process may be stopped or broken off at any time."""
+        counts = self.pairs, self.pairs_tried, self.runs, self.tests_left, self.tests_broken, self.runs_broken
+        found = dataclasses.asdict(Rehearsed(tuple(self.findings), *counts))
+        beside = self.results.with_suffix(".new")
+        beside.write_text(json.dumps({**found, "is_over": is_over}))
+        beside.replace(self.results)
 
     def _places(self) -> dict[tuple[str, ...], list[Place]]:
         """The places of each pair of calls, those after other calls and with other arguments than any before first."""
@@ -255,18 +282,53 @@ class Rehearsal:
     ) -> Played | None:
         """Run the place's test up to its call and play the scene there; None when that shows nothing."""
         self.runs += 1
+        ended = self._apart(place.item, _Run(_name_of(place.item), scene, place.at, delay, choices))
+        if ended is None:
+            self.runs_broken += 1
+            return None
+        return ended[0]
 
-        def run() -> Played | None:
-            stage = Stage(self.finder.files, self.own_root, scene, place.at, delay, choices)
-            started = time.monotonic()
-            _run(place.item, stage)
-            if stage.is_disturbed or scene.director is None or scene.director.end is None:
-                return None
-            stand_ins = tuple(dict.fromkeys(stage.stand_ins))
-            seconds = time.monotonic() - started
-            return Played(scene.director.end, tuple(stage.story), tuple(stage.options), stand_ins, seconds, scene.facts)
+    def _make(self, item: pytest.Item, run: _Run) -> object:
+        """Make one run here and now: the calls the test makes, or how the scene in it was played."""
+        stage = Stage(self.finder.files, self.own_root, run.scene, run.at, run.delay, run.choices)
+        started = time.monotonic()
+        has_passed = _run(item, stage)
+        if run.scene is None:
+            return [self._made(call, stage) for call in stage.calls] if has_passed and stage.awaited else []
+        director = run.scene.director
+        if stage.is_disturbed or director is None or director.end is None:
+            return None
+        stand_ins = tuple(dict.fromkeys(stage.stand_ins))
+        seconds = time.monotonic() - started
+        return Played(director.end, tuple(stage.story), tuple(stage.options), stand_ins, seconds, run.scene.facts)
 
-        return apart(run)
+    def _apart(self, item: pytest.Item, run: _Run) -> tuple[Any] | None:
+        """Make one run where nothing it changes reaches the next one; None when it breaks off.
+
+        A copy of this process is ready at once. But where the project started a thread or used one of macOS's own
+        libraries as it was imported, a copy may hang or crash, so then each run gets a new process.
+        """
+        ended = None if self.needs_new_processes else in_a_copy(lambda: self._make(item, run))
+        if ended is None:
+            ended = self._in_a_new_process(run)
+            self.needs_new_processes |= ended is not None
+        return ended
+
+    def _in_a_new_process(self, run: _Run) -> tuple[Any] | None:
+        task = {"files": [str(file) for file in self.modules], "tests": [run.test], "only_class": self.only_class}
+        with tempfile.TemporaryDirectory() as folder:
+            asked, told = Path(folder, "run.pickle"), Path(folder, "outcome.pickle")
+            asked.write_bytes(pickle.dumps(run))
+            command = [*COMMAND, json.dumps({**task, "schedule": ""}), str(told), str(asked)]
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=COPY_WAIT_SECONDS,
+                    check=False,
+                )
+            return pickle.loads(told.read_bytes()) if told.exists() else None  # noqa: S301 - from this very program
 
     def is_certain(self, played: Played, play: Callable[[], Played | None]) -> bool:
         """Whether playing it again ends the same way each time."""
@@ -276,7 +338,7 @@ class Rehearsal:
 
     def finding(self, place: Place, title: str, lines: Sequence[str], schedule: str, about: str = "") -> Finding:
         self.known.add(about)
-        return Finding(place.file, title, tuple(lines), place.item.nodeid, schedule)
+        return Finding(place.file, title, tuple(lines), _name_of(place.item), schedule)
 
     def told(self, played: Played, first: str) -> list[str]:
         """What happened in a scene, step by step, and which stand-ins paused for it."""
@@ -314,19 +376,24 @@ def _run(item: pytest.Item, stage: Stage) -> bool:
     return all(report.passed for report in reports)
 
 
-def apart[Found](run: Callable[[], Found]) -> Found | None:
-    """Run it in a copy of this process, so that nothing it changes reaches the next run; None when that breaks.
+def _name_of(item: pytest.Item) -> str:
+    """The test as the command line takes it here; its own name for itself starts at the project's root."""
+    return "::".join((os.path.relpath(item.path), *item.nodeid.split("::")[1:]))
+
+
+def in_a_copy[Found](run: Callable[[], Found]) -> tuple[Found] | None:
+    """Run it in a copy of this process, so that nothing it changes reaches the next run; None when the copy breaks off.
 
     Every run then starts from the same state, whatever a test, the code or a scene leaves in a module.
     """
     if not hasattr(os, "fork"):
-        return run()
+        return (run(),)
     reading, writing = os.pipe()
     copy = os.fork()
     if copy == 0:
         try:
             with os.fdopen(writing, "wb") as told:
-                pickle.dump(run(), told)
+                pickle.dump((run(),), told)
         finally:
             # Past everything the parent set up to run at its own end.
             os._exit(0)
@@ -356,26 +423,21 @@ def _shown(value: object) -> str:
         return type(value).__name__
 
 
-def main(task: str, told: str) -> None:
+def main(task: str, told: str, only_run: str | None = None) -> None:
+    """Look for races and leave what was found, or make one run and leave its outcome."""
     asked = json.loads(task)
     files = [Path(file) for file in asked["files"]]
-    rehearsal = Rehearsal(files, asked["tests"], asked["only_class"], asked["schedule"])
+    rehearsal = Rehearsal(files, asked["tests"], asked["only_class"], asked["schedule"], Path(told))
+    if only_run is not None:
+        rehearsal.only_run = pickle.loads(Path(only_run).read_bytes())  # noqa: S301 - from this very program
     sys.meta_path.insert(0, rehearsal.finder)
-    # Every scene cuts its test short: nobody reads how that failed, and telling it takes longer than the test.
-    options = [*pytest_options(), "--assert=plain", "--tb=no"]
     with loaded_once(files) as modules:
         rehearsal.modules = modules
-        pytest.main([*options, *asked["tests"]], plugins=[rehearsal])
-    found = Rehearsed(
-        tuple(rehearsal.findings),
-        rehearsal.pairs,
-        rehearsal.pairs_tried,
-        rehearsal.runs,
-        rehearsal.tests_left,
-        rehearsal.tests_broken,
-    )
-    Path(told).write_text(json.dumps(dataclasses.asdict(found)))
-
-
-if __name__ == "__main__":
-    main(*sys.argv[1:])
+        # Every scene cuts its test short: nobody reads how that failed, and telling it takes longer than the test.
+        code = run_tests(asked["tests"], rehearsal, "--assert=plain", "--tb=no")
+    if code not in GOT_THROUGH:
+        sys.exit(code)
+    if only_run is None:
+        rehearsal.save(is_over=True)
+    else:
+        Path(told).write_bytes(pickle.dumps((rehearsal.outcome,)))

@@ -121,7 +121,7 @@ class _Recorder:
         self.is_copying = False
 
     def run(self, tests: Sequence[str]) -> None:
-        pytest = importlib.import_module("pytest")
+        project_pytest = importlib.import_module("tla_py.project_pytest")
         for module in self.found.modules.values():
             self._watch(module)
             self.found.held[module] = {name: held for name, held in vars(module).items() if Snapshot([held]).nodes}
@@ -129,7 +129,7 @@ class _Recorder:
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as said:
             with self._listening(), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
                 try:
-                    pytest.main([*pytest_options(), *tests], plugins=[self])
+                    project_pytest.run_tests(tests, self)
                 except Exception as error:
                     raise TestsError(f"pytest itself failed: {type(error).__name__}: {error}") from error
             said.seek(0)
@@ -289,21 +289,6 @@ class _Recorder:
         # One that can't be compared is no state.
         if made is not None and (size := self._size_if_new(item, made, self.object_keys.setdefault(cls, {}))):
             self.objects.setdefault(cls, []).append(_Seen(made, self.test, size))
-
-
-def pytest_options() -> list[str]:
-    """Run the tests in this process, past a file that can't be imported, and leave nothing in the project."""
-    # Without its cache plugin, pytest refuses the cache options a project may set.
-    cache = Path(tempfile.gettempdir(), "tla-py-pytest-cache")
-    options = ["-q", "-o", f"cache_dir={cache}", "--continue-on-collection-errors"]
-    # The files under check are imported already; a project that is a pytest plugin itself is warned of that.
-    options += ["-W", "ignore::pytest.PytestAssertRewriteWarning"]
-    if importlib.util.find_spec("xdist") is not None:
-        # Its workers are other processes, where nothing could be seen.
-        options.append("-n0")
-    if importlib.util.find_spec("pytest_cov") is not None:
-        options.append("--no-cov")
-    return options
 
 
 def _is_inside_a_call_on(value: object, frame: types.FrameType | None) -> bool:

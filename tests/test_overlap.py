@@ -100,25 +100,85 @@ def test_a_project_that_takes_warnings_for_errors_is_looked_at_too(project, firs
     assert "Two calls at once end in a way that making them one after the other never does" in out
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="without fork every run shares one process")
-def test_a_test_that_ends_the_copy_it_runs_in_is_told(project):
+needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="without fork every run shares one process")
+# As a library may that keeps a thread, or a connection to the system.
+IN_A_COPY = "import os\nimport sys\n\nIMPORTED_IN = os.getpid()\n"
+RUN_AGAIN = "os.getpid() != IMPORTED_IN or 'tla_py.rerun' in str(sys.orig_argv)"
+
+
+@needs_fork
+def test_code_that_breaks_every_copy_of_its_process_gets_new_processes(project):
     files = bank("Wallet")
-    files["test_bank.py"] += """
+    ends = "        if os.getpid() != IMPORTED_IN:\n            os.abort()\n        left = await"
+    files["bank.py"] = IN_A_COPY + files["bank.py"].replace("        left = await", ends)
+    _, out = project(files, "bank.py", "--tests", "test_bank.py")
+    assert "Two calls at once end in a way that making them one after the other never does" in out
+    assert "broke off" not in out
 
-IMPORTED_IN = os.getpid()
 
-
-def test_break():
-    if os.getpid() != IMPORTED_IN:
-        os.abort()
-"""
-    files["test_bank.py"] = "import os\n" + files["test_bank.py"]
+@needs_fork
+def test_a_test_that_breaks_off_in_any_process_is_told(project):
+    files = bank("Wallet")
+    files["test_bank.py"] = (
+        IN_A_COPY + files["test_bank.py"] + f"\n\ndef test_break():\n    ({RUN_AGAIN}) and os.abort()\n"
+    )
     _, out = project(files, "bank.py", "--tests", "test_bank.py")
     assert "1 of the tests broke off when run again" in out
     assert "Two calls at once end in a way that making them one after the other never does" in out
 
 
-# macOS ends a copy of a process that asks the system for its proxies in both.
+@needs_fork
+def test_calls_that_break_off_in_any_process_are_told(project):
+    files = bank("Wallet")
+    ends = f"        if left < amount and ({RUN_AGAIN}):\n            os.abort()\n        if left < amount:"
+    files["bank.py"] = IN_A_COPY + files["bank.py"].replace("        if left < amount:", ends)
+    _, out = project(files, "bank.py", "--tests", "test_bank.py")
+    assert " of the runs broke off): nothing to report." in out
+
+
+def test_a_finding_replays_from_the_folder_it_was_found_in(project):
+    files = {f"lib/{name}": text for name, text in bank("Wallet").items()}
+    there = "import os; os.chdir('lib')"
+    _, out = project({"pytest.ini": "[pytest]\n", **files}, "bank.py", "--tests", "test_bank.py", first=there)
+    test, schedule = out.splitlines()[-1].partition("--tests ")[2].split(" --replay ")
+    code, out = project({}, "bank.py", "--tests", test, "--replay", schedule.strip("'"), first=there)
+    assert out.startswith("Replayed.") and code == 12
+
+
+NEVER_ENDS = "def pytest_sessionfinish():\n    is_again and time.sleep(600)\n"
+EXITS = "def pytest_sessionfinish():\n    is_again and os._exit(7)\n"
+# As an error in tla-py's own part would.
+BREAKS_PYTEST = "@pytest.hookimpl(wrapper=True)\ndef pytest_runtestloop():\n    yield\n    return is_again and 1 / 0\n"
+
+
+@pytest.mark.parametrize(
+    ("hook", "how"),
+    [
+        (NEVER_ENDS, "was stopped after 12 seconds"),
+        (EXITS, "ended with exit code 7"),
+        (BREAKS_PYTEST, "ended with exit code 3"),
+    ],
+)
+def test_what_was_found_is_told_even_if_the_process_never_gets_to_its_end(project, hook, how):
+    conftest = f"import os, sys, time\nimport pytest\n\nis_again = 'found.json' in str(sys.argv)\n\n{hook}"
+    limit = "from tla_py import rehearsal; rehearsal.LIMIT_SECONDS = 12"
+    files = {"conftest.py": conftest, **bank("Wallet")}
+    _, out = project(files, "bank.py", "--tests", "test_bank.py", first=limit)
+    assert f"it {how}, so this is what it found until then" in out
+    assert "Two calls at once end in a way that making them one after the other never does" in out
+
+
+def test_tests_that_hang_when_run_again_end_in_one_line(project):
+    conftest = "import sys, time\n\nif 'found.json' in str(sys.argv):\n    time.sleep(600)\n"
+    limit = "from tla_py import rehearsal; rehearsal.LIMIT_SECONDS = 3"
+    code, out = project({"conftest.py": conftest, **bank("Wallet")}, "bank.py", "--tests", "test_bank.py", first=limit)
+    assert out.splitlines()[-1] == (
+        "tla-py: running the tests again was stopped after 3 seconds, before it tried any calls"
+    )
+    assert code == 3
+
+
+# On macOS that ends a copy of the process, unless Python is an older build.
 def test_code_that_asks_the_system_for_its_proxies_is_looked_at_too(project):
     files = bank("Wallet")
     asks = "import urllib.request\nurllib.request.getproxies()\n"
@@ -205,7 +265,7 @@ def test_get():
     assert out.count("one after the other: the first gives datetime.datetime(") == 1
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="without fork every run shares one process")
+@needs_fork
 def test_every_run_starts_from_what_the_modules_hold_at_first(project):
     tests = """
 import asyncio

@@ -183,6 +183,8 @@ Real async code rarely awaits one thing at a time. It calls `asyncio.gather`, op
 
 tla-py runs your code on real asyncio, on an event loop it controls. Every task the code starts, yours or a framework's, is a task tla-py schedules. Whenever more than one task could run next, tla-py tries each one.
 
+It also follows a task into the code it waits for, through whatever asyncio puts in between: `wait_for`, `gather`, `shield`, `wait`, a `TaskGroup`, an async generator or an object with `__await__`. If a task awaits something tla-py can't compare, the check stops and names it.
+
 ```python
 # fan_out.py
 import asyncio

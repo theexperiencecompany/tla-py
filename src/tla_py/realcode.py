@@ -412,6 +412,7 @@ async def _io(point: Point, original: Callable[..., object], arguments: tuple, k
         return _perform(point, original, arguments, keywords)
     pending = Pending(point, original, arguments, keywords)
     pending.future = asyncio.get_running_loop().create_future()
+    pending.future.__tla_pending__ = pending  # type: ignore[attr-defined]
     await pending.future
     return pending.deliver()
 

@@ -197,7 +197,7 @@ An order is only skipped when nothing could tell it from the one that was tried:
 - **A step your rules can see is tried in every order.** If a rule reads a key, a write to that key is never skipped over.
 - **When tla-py isn't sure, it tries every order.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), a `functools` cache in the model, and a change to something only a name reaches, such as an attribute of a class or a list in a function's default. The run says why.
 
-A broken rule still comes with the shortest path to it: once tla-py knows a rule breaks, it looks for the shortest way there in every order. To check a model without skipping anything, pass `--every-state`. The answer is the same, and it takes longer.
+A broken rule still comes with the shortest path to it: once tla-py knows a rule breaks, it looks for the shortest way there in every order. It also tries every order when the search reaches `--max-states`, so you never miss a bug that `--every-state` finds within the same limit. To check a model without skipping anything, pass `--every-state`. The answer is the same, and it takes longer.
 
 ## Code that starts its own tasks
 

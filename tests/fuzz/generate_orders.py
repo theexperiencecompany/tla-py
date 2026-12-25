@@ -88,7 +88,7 @@ async def _claim(key: str, was_made: bool) -> None:
         raise
 
 
-async def _end(task: asyncio.Task) -> None:
+async def _end(task: asyncio.Future) -> None:
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
@@ -234,10 +234,6 @@ WAITING = [
 TASKS = [
     "await asyncio.gather(_touch(K), _touch(J))",
     "child = asyncio.create_task(_touch(K))\nawait asyncio.sleep(0)\nchild.cancel()",
-    "child = asyncio.create_task(_claim(K, V == 1))\nawait r.get('x')\nawait _end(child)",
-    "_, late = await asyncio.wait(\n    {asyncio.create_task(_claim(K, V == 1)), asyncio.create_task(r.get(J))},\n"
-    "    return_when=asyncio.FIRST_COMPLETED,\n)\nfor child in [*late]:\n    await _end(child)",
-    "try:\n    async with asyncio.timeout(5):\n        await _claim(K, V == 1)\nexcept TimeoutError:\n    n = 3",
     "asyncio.create_task(_touch(K))",
     "await asyncio.gather(r.set(K, 'V'), r.get(J))",
     "turns = _turns()\nawait asyncio.gather(_take_turn(turns, K), _take_turn(turns, J))",
@@ -246,6 +242,17 @@ TASKS = [
     "try:\n    async with asyncio.TaskGroup() as group:\n        group.create_task(_touch(K))\n"
     "        group.create_task(_fail(J))\nexcept* LookupError:\n    flag = True",
     "try:\n    await asyncio.wait_for(r.incr(K), 5)\nexcept TimeoutError:\n    n = 3",
+]
+# A task cancelled while its call waits: the call was made or it wasn't, and _claim looks which.
+CANCELLED = [
+    "child = asyncio.create_task(_claim(K, V == 1))\nawait r.get('x')\nawait _end(child)",
+    "_, late = await asyncio.wait(\n    {asyncio.create_task(_claim(K, V == 1)), asyncio.create_task(r.get(J))},\n"
+    "    return_when=asyncio.FIRST_COMPLETED,\n)\nfor child in [*late]:\n    await _end(child)",
+    "both = asyncio.gather(_claim(K, V == 1), r.get('x'))\nawait r.get(J)\nawait _end(both)",
+    "try:\n    async with asyncio.TaskGroup() as group:\n        group.create_task(_claim(K, V == 1))\n"
+    "        group.create_task(_fail('x'))\nexcept* LookupError:\n    flag = True",
+    "try:\n    async with asyncio.timeout(5):\n        await _claim(K, V == 1)\nexcept TimeoutError:\n    n = 3",
+    "try:\n    await asyncio.wait_for(_claim(K, V == 1), 5)\nexcept TimeoutError:\n    n = 3",
 ]
 ERRORS = [
     "if n == 3:\n    raise ValueError('three')",
@@ -261,7 +268,8 @@ FAMILIES = [
     (CLOCK, 4),
     (RANDOM, 3),
     (WAITING, 8),
-    (TASKS, 10),
+    (TASKS, 8),
+    (CANCELLED, 2),
     (ERRORS, 6),
 ]  # fmt: skip
 RULES = [
@@ -306,9 +314,10 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         # Two requests that do the same kind of thing to the same keys.
         families, weights, sharing = [rng.choice(families)], [1], 1.0
     # One request and its own tasks: beside a second one, most such models have too many states to compare.
-    is_alone = rng.random() < 0.12
+    cancels = rng.random() < 0.2
+    is_alone = cancels or rng.random() < 0.08
     if is_alone:
-        families, weights = [TASKS, KEYS], [3, 1]
+        families, weights = [CANCELLED if cancels else TASKS, KEYS], [6, 1]
     count = 1 if is_alone else rng.choice([1, 2, 2, 2, 3])
     # Requests that do nothing unless the first is under way only ever meet it half done.
     is_gated = count > 1 and rng.random() < 0.3
@@ -365,8 +374,9 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         "crashes": rng.random() < 0.15,
         "max_states": MAX_STATES,
         "max_tasks": count if count > 1 else 2,
-        "max_faults": rng.choice([0, 0, 1]),
-        "max_clock_steps": rng.choice([0, 1]),
+        # A call that fails leaves the same behind as one that is cancelled before it is made.
+        "max_faults": 0 if cancels else rng.choice([0, 0, 1]),
+        "max_clock_steps": 1 if cancels else rng.choice([0, 1]),
     }
     return "\n".join(lines) + "\n", settings
 

@@ -30,21 +30,12 @@ GOES_BY_THE_LOOP = Footprint(writes=frozenset({Shared.LOOP}))
 
 
 def search_fewer_orders(search: Search) -> Result:
-    """The search's verdict, found by a search that skips orders; a broken rule comes with the shortest trace."""
+    """What the search finds when it skips orders; a trace to a broken rule may not be the shortest."""
     fewer = _FewerOrders(search.model, search.tracker, search.walker, search.should_check_deadlock, search.max_states)
-    walker = search.walker
-    walker.prefer, walker.rules_read = fewer.orders.prefer, Footprint()
+    search.walker.prefer, search.walker.rules_read = fewer.orders.prefer, Footprint()
     found = fewer.run()
-    if found.outcome in (Outcome.PASSED, Outcome.BOUND):
+    if found.outcome is Outcome.PASSED:
         found.skipped_steps = fewer.orders.skipped()
-        return found
-    # The shortest way to a broken rule may be one of the orders skipped.
-    walker.prefer, walker.rules_read = Place.next_branch, None
-    shortest = search.run()
-    if shortest.outcome not in (Outcome.PASSED, Outcome.BOUND):
-        return shortest
-    # It gave up before it got there; the trace found first is as real.
-    found.may_be_shorter = True
     return found
 
 

@@ -13,7 +13,7 @@ from tla_py.realcode import environment_of
 from tla_py.schedule import Transition
 from tla_py.search import Search
 from tla_py.tasks import ReplayDivergedError, Run, UnkeyableValueError
-from tla_py.verdict import Result
+from tla_py.verdict import Outcome, Result
 from tla_py.walks import DrawsMatterError, KeyOrderMattersError, NamesMatterError, WalkAgainError, Walker
 
 
@@ -80,20 +80,34 @@ def check_async(
         every = Search(model, tracker, walker, should_check_deadlock, max_states, why_every_order=assumed.why)
         return search_fewer_orders(every) if assumed.is_skipping else every.run()
 
+    def search_until_sure() -> Result:
+        while True:
+            try:
+                return search()
+            except WalkAgainError as error:
+                assumed.correct(error)
+            except (ReplayDivergedError, UnkeyableValueError, UnsupportedValueError):
+                if not assumed.is_skipping:
+                    raise
+                # It may be about something only a search that skips orders keys; the other one tells.
+                assumed.stop_skipping("some of the state can't be compared as closely as that takes")
+
     try:
         with warnings.catch_warnings():
             # A discarded replay drops coroutines the code made to await later; that is no warning about the code.
             warnings.filterwarnings("ignore", "coroutine .* was never awaited", RuntimeWarning)
-            while True:
-                try:
-                    return search()
-                except WalkAgainError as error:
-                    assumed.correct(error)
-                except (ReplayDivergedError, UnkeyableValueError, UnsupportedValueError):
-                    if not assumed.is_skipping:
-                        raise
-                    # It may be about something only a search that skips orders keys; the other one tells.
-                    assumed.stop_skipping("some of the state can't be compared as closely as that takes")
+            found = search_until_sure()
+            if not assumed.is_skipping or found.outcome is Outcome.PASSED:
+                return found
+            # The shortest way to a broken rule may be one of the orders skipped, and so may be the one way there
+            # that is short enough for max_states.
+            assumed = Assumptions(is_skipping=False)
+            every = search_until_sure()
+            if found.outcome is Outcome.BOUND or every.outcome not in (Outcome.PASSED, Outcome.BOUND):
+                return every
+            # It gave up before it got there; the trace found first is as real.
+            found.may_be_shorter = True
+            return found
     finally:
         loop.close()
         # Leave the module and its stand-ins as loading found them, so loading it again starts from the same state.

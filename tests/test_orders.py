@@ -938,3 +938,36 @@ def test_a_trace_found_first_is_reported_when_the_shortest_is_out_of_reach(tmp_p
     result = run(tmp_path, source, max_states=120)
     assert result.outcome is Outcome.INVARIANT
     assert result.may_be_shorter
+
+
+def test_a_bug_every_order_finds_within_the_limit_is_found(tmp_path: Path):
+    """The first request's many steps meet nothing at first, so they are taken alone, past all the limit allows."""
+    source = """
+is_saving = False
+is_broken = False
+
+
+@tla.max_calls(1)
+async def save() -> None:
+    global is_saving
+    is_saving = True
+    for i in range(40):
+        await r.set(f"a{i}", "1")
+    is_saving = False
+
+
+@tla.max_calls(1)
+async def look() -> None:
+    global is_broken
+    if is_saving:
+        await r.get("b")
+        is_broken = is_saving
+
+
+def works() -> bool:
+    return not is_broken
+"""
+    every = run(tmp_path, source, skip_orders=False, max_states=60)
+    fewer = run(tmp_path, source, max_states=60)
+    assert every.outcome is fewer.outcome is Outcome.INVARIANT
+    assert labels(every) == labels(fewer)

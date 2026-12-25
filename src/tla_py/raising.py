@@ -3,9 +3,14 @@
 import ast
 import dis
 import functools
+import types
 from pathlib import Path
 
 RAISE = dis.opmap["RAISE_VARARGS"]
+
+
+class NotAStepError(Exception):
+    """Raised in place of an error that says nothing of the code: the call is no step, as a refused one is none."""
 
 
 @functools.lru_cache(maxsize=2_000)
@@ -26,10 +31,21 @@ def is_raised_by_statement(error: BaseException) -> bool:
     """
     if isinstance(error, SystemExit):
         return True
-    trace = error.__traceback__
-    while trace is not None and trace.tb_next is not None:
-        trace = trace.tb_next
+    trace = _innermost(error)
     if trace is None or trace.tb_frame.f_code.co_code[trace.tb_lasti] != RAISE:
         return False
     # A failed assert runs the same instruction.
     return trace.tb_lineno in raise_lines(trace.tb_frame.f_code.co_filename)
+
+
+def place_of(error: BaseException) -> tuple[str, int]:
+    """The file and line an error was raised at."""
+    trace = _innermost(error)
+    return ("", 0) if trace is None else (trace.tb_frame.f_code.co_filename, trace.tb_lineno)
+
+
+def _innermost(error: BaseException) -> types.TracebackType | None:
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    return trace

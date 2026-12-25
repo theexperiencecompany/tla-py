@@ -2,14 +2,30 @@
 
 import functools
 import io
+import logging
+import re
 import types
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 
-from tla_py.fingerprint import NOT_INSTANCES, instance_slots, stream_state
+from tla_py.fingerprint import (
+    BUILT_IN,
+    NOT_INSTANCES,
+    NOTHING,
+    PLAIN_TYPES,
+    VALUE_TYPES,
+    instance_slots,
+    slots_filled,
+    stored,
+    stream_state,
+)
 
 # Not state themselves, but what they hold may be.
 HOLDERS = (types.MethodType, functools.partial)
+# What never changes, or shows every change by what it holds; an empty one holds nothing yet.
+_SEEN_THROUGH = (
+    *PLAIN_TYPES, *VALUE_TYPES, *BUILT_IN, type(None), type(...), re.Pattern, range, slice, bytearray, logging.Logger
+)  # fmt: skip
 
 
 class Snapshot:
@@ -22,16 +38,32 @@ class Snapshot:
     def __init__(self, roots: Iterable[object]) -> None:
         self.nodes: dict[int, object] = {}
         self._refills: list[Callable[[], None]] = []
+        self._held: list[tuple[Callable[[], list[object]], list[object]]] = []
+        # Whether everything in reach is of a kind whose changes show: an iterator moves on and looks the same.
+        self._is_all_seen = True
         pending = list(roots)
         while pending:
             value = pending.pop()
             if id(value) in self.nodes or (isinstance(value, NOT_INSTANCES) and not isinstance(value, HOLDERS)):
                 continue
             children, refills = _contents(value)
+            self._is_all_seen &= bool(children or refills) or isinstance(value, _SEEN_THROUGH) or type(value) is object
             if children or refills:
                 self.nodes[id(value)] = value
                 self._refills += refills
                 pending += children
+            if refills:
+                self._held.append((functools.partial(_changeable, value), _changeable(value)))
+
+    def is_unchanged(self) -> bool:
+        """Whether every object surely holds the very same things: quick, where comparing contents reads them all."""
+        if not self._is_all_seen:
+            return False
+        for read, held in self._held:
+            now = read()
+            if len(now) != len(held) or any(one is not other for one, other in zip(now, held, strict=True)):
+                return False
+        return True
 
     def restore(self) -> None:
         """Put everything back; what can't be, a file whose buffer is in use say, is raised after all the rest is."""
@@ -75,17 +107,36 @@ def _contents(value: object) -> tuple[list[object], list[Callable[[], None]]]:
     elif isinstance(value, io.BytesIO | io.StringIO) and (state := stream_state(value)) is not None:
         refills.append(lambda: _refill_stream(value, state))
     # The attributes themselves, past any __setattr__ of the class: a frozen or validating one must go back too.
-    attributes = getattr(value, "__dict__", None)
+    attributes = stored(value, "__dict__")
     if isinstance(attributes, dict):
         held = dict(attributes)
         children += held.values()
         refills.append(lambda: _refill(dict, attributes, held))
     slots = instance_slots(value)
     if slots:
-        filled = {name: getattr(value, name) for name in slots if hasattr(value, name)}
+        filled = slots_filled(value)
         children += filled.values()
         refills.append(lambda: _refill_slots(value, slots, filled))
     return children, refills
+
+
+def _changeable(value: object) -> list[object]:
+    """Everything in a value that a change in place would replace, in order."""
+    found: list[object] = []
+    if isinstance(value, dict):
+        # An OrderedDict moves a key to the end in an order of its own.
+        items = OrderedDict.items(value) if isinstance(value, OrderedDict) else dict.items(value)
+        found += [item for pair in items for item in pair]
+    elif isinstance(value, list | set | deque):
+        found += value
+    elif isinstance(value, bytearray):
+        found.append(bytes(value))
+    elif isinstance(value, io.BytesIO | io.StringIO):
+        found.append(stream_state(value))
+    attributes = stored(value, "__dict__")
+    if isinstance(attributes, dict):
+        found += [item for pair in attributes.items() for item in pair]
+    return found + [stored(value, name) for name in instance_slots(value)]
 
 
 def _refill(base: type[set] | type[deque] | type[dict], value: object, held: object) -> None:
@@ -114,5 +165,5 @@ def _refill_slots(value: object, slots: list[str], filled: dict[str, object]) ->
     for name in slots:
         if name in filled:
             object.__setattr__(value, name, filled[name])
-        elif hasattr(value, name):
+        elif stored(value, name) is not NOTHING:
             object.__delattr__(value, name)

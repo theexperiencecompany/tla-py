@@ -144,6 +144,27 @@ Worth a look: tla-py also called 1 more, whose inputs it worked out from the cod
 
 A file where everything is guessed exits with 3, like one that couldn't be checked. Add a type hint to make a function part of the verdict. Guessed calls never write files, use the network or start a process.
 
+## Inputs from your tests
+
+Your tests already make the objects and values that no type hint describes. `--tests` runs them once with pytest and uses what they pass:
+
+```shell
+tla-py shop/cart.py --tests tests/test_cart.py
+```
+
+```text
+Ran 12 tests to see what they call the code with.
+Worth a look: tla-py also called 4 of Cart with what the tests pass, varied. These don't fail the check, as no rule or test says they may not happen.
+  IndexError: list index out of range at cart.py:9
+    after Cart.take(), then Cart.newest()
+```
+
+- **What it takes from them:** the arguments of every call that returned, and the objects your methods were called on. A call that raised was a test of the error, so it is left out.
+- **What it tries:** those calls in other orders, and with small changes that keep each value's type: `"rgb(1, 2, 3)"` also becomes `"rgb()"`. A change is kept when it runs a line no other call ran, or fails in a new way.
+- **What decides the verdict:** only the rules you marked with `@tla.invariant`, since in a project's own code `is_open()` is an answer and not a promise. A crash that no rule forbids is listed under "Worth a look", once for each line that fails. Errors every caller expects are left out: one the code raises itself, a missing file, `pop` with nothing left, an index or a value the caller chose that can't be right.
+- **Safety:** a call that would write a file, use the network or start a process is left out, even when a test made it. The tests themselves run as they always do.
+- **Limits:** the code is checked by running the Python, not with TLC. An object that can't be copied, one holding an open socket say, is left out, and so is a function that no test calls and no type hint describes. The search for crashes in a file or class stops after 15 seconds, and says so. pytest must be installed beside tla-py. `--tests` can be given more than once, and takes anything pytest does: a folder, a file or one test.
+
 ## Checking a class
 
 tla-py checks a class as it is. It makes every object the constructor accepts, leaves out (and counts) any it can't copy and compare, then calls the public methods in every order:

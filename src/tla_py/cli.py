@@ -10,6 +10,7 @@ from pathlib import Path
 from tla_py import cli_model, tlapm
 from tla_py.model import load_model
 from tla_py.outside import forgetting_imports
+from tla_py.recorded import Recorded, TestsError, record
 from tla_py.release_cache import ReleaseError
 from tla_py.spec import config_shown, resolve_spec, run_spec
 from tla_py.tlc_options import TlcOption, TlcOptionError, split_tlc_options
@@ -35,11 +36,21 @@ def main(argv: list[str] | None = None) -> None:
         for file in files:
             print(json.dumps({"file": file, **_explain_file(Path(file).resolve())}), flush=True)
         return
+    recorded = None
+    if options.tests:
+        if options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
+            parser.error("--tests checks by running the Python directly; options about TLA+ and TLC don't go with it")
+        options.engine = "python"
+        try:
+            recorded = _run_tests([Path(file) for file in files if file.endswith(PYTHON_SUFFIX)], options.tests)
+        except TestsError as error:
+            print(f"tla-py: {error}")
+            sys.exit(cli_model.EXIT_COMMAND_LINE)
     codes = []
     for file in files:
         if len(files) > 1:
             print(f"Checking {file}" if file.endswith(PYTHON_SUFFIX) else _spec_header(file, tlc_options), flush=True)
-        codes.append(_check_file(file, options, tlc_options))
+        codes.append(_check_file(file, options, tlc_options, recorded))
     sys.exit(next((code for code in codes if code != 0), 0))
 
 
@@ -56,6 +67,13 @@ def _parser() -> argparse.ArgumentParser:
         "--max-states", type=int, help="stop after this many distinct states (default 1,000,000; 20,000 for a class)"
     )
     parser.add_argument("--class", dest="only_class", metavar="NAME", help="check only this class of the file")
+    parser.add_argument(
+        "--tests",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="run these pytest tests first, and check the code with what they call it with; repeatable",
+    )
     parser.add_argument("--max-tasks", type=int, default=2, help="async calls in flight at once (default 2)")
     parser.add_argument(
         "--max-faults", type=int, default=1, help="injected I/O failures per behaviour (default 1; 0 turns faults off)"
@@ -118,9 +136,18 @@ def _spec_header(file: str, tlc_options: list[TlcOption]) -> str:
     return f"Checking {resolve_spec(file).name} with {config_shown(resolve_spec(file), tlc_options)}"
 
 
-def _check_file(file: str, options: argparse.Namespace, tlc_options: list[TlcOption]) -> int:
+def _run_tests(files: list[Path], tests: list[str]) -> Recorded:
+    recorded = record(files, tests)
+    failed = [f"{recorded.failed} failed"] * bool(recorded.failed)
+    failed += [f"{recorded.unloaded} files of tests couldn't be loaded"] * bool(recorded.unloaded)
+    said = f" ({', '.join(failed)})" if failed else ""
+    print(f"Ran {recorded.ran:,} tests{said} to see what they call the code with.", flush=True)
+    return recorded
+
+
+def _check_file(file: str, options: argparse.Namespace, tlc_options: list[TlcOption], recorded: Recorded | None) -> int:
     if file.endswith(PYTHON_SUFFIX):
-        return cli_model.check_model(Path(file), options, tlc_options)
+        return cli_model.check_model(Path(file), options, tlc_options, recorded)
     try:
         return run_spec(resolve_spec(file), tlc_options)
     except (TlcLaunchError, ReleaseError) as error:

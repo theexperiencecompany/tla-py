@@ -221,13 +221,15 @@ class StateWalk(_Walk):
     def _task(self, value: asyncio.Task) -> object:
         # Someone asked it to stop, which it only learns when it goes on.
         asked = 0 if value.done() else value.cancelling()
-        keyed = ("task", self.task_name(value), self._outcome(value), asked)
+        if name := self.task_name(value):
+            keyed: tuple[object, ...] = ("task", name, self._outcome(value), asked)
+        else:
+            keyed = ("task", self._numbered(value, lambda: self._outcome(value)))
         if not self.shows_all:
             return keyed
-        name = value.get_name()
         attributes = [(name, item) for name, item in sorted(_attributes(value).items()) if name != "order"]
         # asyncio's own names count up over the whole process.
-        given = None if name.startswith("Task-") else name
+        given = None if value.get_name().startswith("Task-") else value.get_name()
         return (*keyed, value.cancelling(), given, self._attached(attributes))
 
     def _future(self, value: asyncio.Future) -> object:

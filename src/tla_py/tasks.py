@@ -350,8 +350,16 @@ class Run:
         ]
 
     def task_name(self, task: asyncio.Task) -> str:
+        """What a key calls a task; empty for a request that has ended, whose slot another may have taken.
+
+        A request goes by its slot, not by how many ran before it: two ways to one state can differ in that.
+        """
         found = self._by_task.get(id(task))
-        return "<outside>" if found is None else found.name
+        if found is None:
+            return "<outside>"
+        if found.is_child:
+            return found.name
+        return "" if task.done() else f"slot {found.number}"
 
     # ------------------------------------------------------------- transitions
 

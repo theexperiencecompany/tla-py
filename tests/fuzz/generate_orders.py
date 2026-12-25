@@ -243,8 +243,11 @@ TASKS = [
     "        group.create_task(_fail(J))\nexcept* LookupError:\n    flag = True",
     "try:\n    await asyncio.wait_for(r.incr(K), 5)\nexcept TimeoutError:\n    n = 3",
 ]
-# Something that is only there for a moment, and rules that see the moments of two requests meet.
+# Something that is only there for a moment, or late, and rules that see how two requests' moments meet. Some look at
+# a key only once a flag is set, long after the first steps were judged by the keys the rules had read till then.
 MOMENTS = [
+    "await r.set(K, '1')",
+    "for _ in range(V * 3):\n    await r.get('x')\nflag = True",
     "await r.set(K, '1')\nawait r.delete(K)",
     "await r.incr(K)\nawait r.get('x')\nawait r.delete(K)",
     "await r.get('x')\nawait r.set(K, '1', nx=True)\nawait r.delete(K)",
@@ -254,7 +257,8 @@ RULES_ON_TWO = [
     "_peek(K) is None or _peek(J) is None",
     "_peek(K) is None or _peek(J) is None",
     "not flag or _peek(K) is None",
-    "not flag or _peek(J) is None",
+    "not flag or _peek(K) is not None",
+    "not flag or _peek(J) is not None",
 ]
 # A task cancelled while its call waits: the call was made or it wasn't, and _claim looks which.
 CANCELLED = [
@@ -336,7 +340,7 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
     is_alone = shape in ("cancels", "tasks")
     count = 1 if is_alone else rng.choice([1, 2, 2, 2, 3]) if shape == "any" else 2
     # Requests that do nothing unless the first is under way only ever meet it half done.
-    is_gated = count > 1 and shape == "any" and rng.random() < 0.3
+    is_gated = count > 1 and rng.random() < {"any": 0.3, "watched": 0.5}.get(shape, 0)
     lines = [HEADER]
     used: list[str] = []
     for index in range(count):

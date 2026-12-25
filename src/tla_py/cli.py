@@ -11,11 +11,13 @@ from tla_py import cli_model, tlapm
 from tla_py.model import load_model
 from tla_py.outside import forgetting_imports
 from tla_py.recorded import Recorded, TestsError, record
+from tla_py.rehearsal import has_async_code, is_scene, rehearse, tell
 from tla_py.release_cache import ReleaseError
 from tla_py.spec import config_shown, resolve_spec, run_spec
 from tla_py.tlc_options import TlcOption, TlcOptionError, split_tlc_options
 from tla_py.tlc_run import TlcLaunchError
 from tla_py.translate import explain
+from tla_py.verdict import Outcome
 
 PYTHON_SUFFIX = ".py"
 GLOB_CHARACTERS = frozenset("*?[")
@@ -37,12 +39,15 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps({"file": file, **_explain_file(Path(file).resolve())}), flush=True)
         return
     recorded = None
+    models = [Path(file) for file in files if file.endswith(PYTHON_SUFFIX)]
     if options.tests:
         if options.engine in ("tlc", "manyan") or options.emit_tla or tlc_options:
             parser.error("--tests checks by running the Python directly; options about TLA+ and TLC don't go with it")
         options.engine = "python"
         try:
-            recorded = _run_tests([Path(file) for file in files if file.endswith(PYTHON_SUFFIX)], options.tests)
+            if is_scene(options.replay):
+                sys.exit(_rehearse(models, options))
+            recorded = _run_tests(models, options.tests)
         except TestsError as error:
             print(f"tla-py: {error}")
             sys.exit(cli_model.EXIT_COMMAND_LINE)
@@ -51,6 +56,11 @@ def main(argv: list[str] | None = None) -> None:
         if len(files) > 1:
             print(f"Checking {file}" if file.endswith(PYTHON_SUFFIX) else _spec_header(file, tlc_options), flush=True)
         codes.append(_check_file(file, options, tlc_options, recorded))
+    if options.tests and options.replay is None:
+        try:
+            _rehearse(models, options)
+        except TestsError as error:
+            print(f"tla-py: {error}")
     sys.exit(next((code for code in codes if code != 0), 0))
 
 
@@ -143,6 +153,15 @@ def _run_tests(files: list[Path], tests: list[str]) -> Recorded:
     said = f" ({', '.join(failed)})" if failed else ""
     print(f"Ran {recorded.ran:,} tests{said} to see what they call the code with.", flush=True)
     return recorded
+
+
+def _rehearse(files: list[Path], options: argparse.Namespace) -> int:
+    """Run the tests again to see what the files' async calls do at once; the exit code of a replayed scene."""
+    if not has_async_code(files):
+        return 0
+    rehearsed = rehearse(files, options.tests, options.only_class or "", options.replay or "")
+    tell(rehearsed, is_replay=options.replay is not None)
+    return cli_model.EXIT_CODES[Outcome.INVARIANT] if rehearsed.findings else 0
 
 
 def _check_file(file: str, options: argparse.Namespace, tlc_options: list[TlcOption], recorded: Recorded | None) -> int:

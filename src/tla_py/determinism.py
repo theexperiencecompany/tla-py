@@ -415,8 +415,11 @@ _depth = 0
 
 
 @contextlib.contextmanager
-def applied() -> Iterator[None]:
-    """Make the clock, randomness and ids deterministic, and threads refused, while the block runs."""
+def applied(*, has_datetimes: bool = True) -> Iterator[None]:
+    """Make the clock, randomness and ids deterministic, and threads refused, while the block runs.
+
+    Without has_datetimes the datetime classes stay real: a library that looks one up in the block keeps what it finds.
+    """
     global _depth
     if _depth:
         _depth += 1
@@ -425,7 +428,7 @@ def applied() -> Iterator[None]:
         finally:
             _depth -= 1
         return
-    bindings = _bindings.current()
+    bindings = [found for found in _bindings.current() if has_datetimes or id(found[2]) not in _DATETIME_FAKES]
     for namespace, name, _real, fake in bindings:
         namespace[name] = fake
     random.Random.seed = _seed  # type: ignore[method-assign]

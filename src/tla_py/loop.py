@@ -15,6 +15,7 @@ import threading
 import types
 from collections.abc import Callable, Iterator
 
+from tla_py.copying import never_copied, shown_when_alive
 from tla_py.determinism import clock, streams
 from tla_py.guard import time_limit
 from tla_py.realcode import EnvironmentDeclarationError
@@ -234,6 +235,10 @@ class CheckedFuture(asyncio.Future):  # type: ignore[misc]
 
     def __hash__(self) -> int:
         return 0
+
+
+shown_when_alive(CheckedTask, CheckedFuture)
+never_copied(CheckedLoop)
 
 
 def close_async_generator(generator: types.AsyncGeneratorType) -> None:

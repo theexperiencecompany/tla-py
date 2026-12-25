@@ -10,10 +10,11 @@ import pytest
 
 from tla_py.checker import check
 from tla_py.determinism import CLOCK_EPOCH, ThreadStartError
+from tla_py.display import show
 from tla_py.model import load_model
 from tla_py.replay import replay
 from tla_py.tasks import ReplayDivergedError, UnschedulableAwaitError
-from tla_py.verdict import Outcome, Result
+from tla_py.verdict import ModelBehaviorError, Outcome, Result
 
 LOOP = Path(__file__).parent / "models" / "loop"
 TLA_PY = str(Path(sys.executable).parent / "tla-py")
@@ -121,6 +122,123 @@ def test_what_stands_at_one_line_is_told_apart_by_what_it_holds(body: str, met: 
     result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
     assert result.outcome is Outcome.INVARIANT
     assert replay(load_model(path), result.replay).outcome is Outcome.INVARIANT
+
+
+CANCEL_THE_REST = """import asyncio
+import tla_py as tla
+
+done: list[int] = []
+cleaned: list[int] = []
+
+
+async def _work(n: int) -> None:
+    try:
+        await asyncio.sleep(0)
+        done.append(n)
+    except asyncio.CancelledError:
+        cleaned.append(n)
+        raise
+
+
+@tla.max_calls(1)
+async def race() -> None:
+    tasks = {asyncio.create_task(_work(n)) for n in (1, 2, 3)}
+    _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+def rule() -> bool:
+    return RULE
+"""
+
+
+@pytest.mark.parametrize("wanted", ["done == [2] and cleaned == [1, 3]", "done == [1, 2] and cleaned == [3]"])
+def test_a_loop_over_a_set_may_wait_for_each_of_the_tasks_in_it(wanted: str, tmp_path: Path):
+    path = tmp_path / "race.py"
+    path.write_text(CANCEL_THE_REST.replace("RULE", f"not ({wanted})"))
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
+    assert result.outcome is Outcome.INVARIANT
+    assert replay(load_model(path), result.replay).outcome is Outcome.INVARIANT
+
+
+def test_a_loop_over_a_set_raises_once_another_task_grows_it(tmp_path: Path):
+    path = tmp_path / "grows.py"
+    path.write_text(
+        "import asyncio\nimport tla_py as tla\n\nseen = {1, 2}\n\n\n"
+        "@tla.max_calls(1)\nasync def walk() -> None:\n    for _ in seen:\n        await asyncio.sleep(0)\n\n\n"
+        "@tla.max_calls(1)\ndef add() -> None:\n    seen.add(3)\n"
+    )
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
+    assert result.outcome is Outcome.EXCEPTION
+    assert "Set changed size during iteration" in result.message
+
+
+BACKGROUND = """import asyncio
+import tla_py as tla
+
+background: set[asyncio.Task] = set()
+saved = 0
+
+
+async def _save(n: int) -> None:
+    global saved
+    await asyncio.sleep(0)
+    saved += n
+
+
+@tla.max_calls(1)
+async def request() -> None:
+    for n in (1, 2):
+        task = asyncio.create_task(_save(n))
+        background.add(task)
+        task.add_done_callback(background.discard)
+    await asyncio.sleep(0)
+
+
+def saved_in_order() -> bool:
+    return saved != 2
+"""
+
+
+def test_tasks_a_module_holds_are_shown_as_what_they_are(tmp_path: Path):
+    path = tmp_path / "background.py"
+    path.write_text(BACKGROUND)
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
+    assert result.outcome is Outcome.INVARIANT
+    assert show(result.trace[1].state["background"]) == "{<task _save() pending>, <task _save() pending>}"
+    assert show(result.trace[-1].state["background"]) == "{<task _save() pending>}"
+
+
+def test_a_rule_may_ask_a_task_a_module_holds_whether_it_is_done(tmp_path: Path):
+    path = tmp_path / "job.py"
+    path.write_text(
+        "import asyncio\nimport tla_py as tla\n\njobs: dict[str, asyncio.Task] = {}\nis_over = False\n\n\n"
+        "async def _work() -> None:\n    await asyncio.sleep(0)\n\n\n"
+        "@tla.max_calls(1)\nasync def run() -> None:\n    global is_over\n"
+        "    jobs['a'] = asyncio.create_task(_work())\n    await asyncio.sleep(0)\n    is_over = True\n\n\n"
+        "def done_when_over() -> bool:\n    return not is_over or jobs['a'].done()\n"
+    )
+    result = check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
+    assert result.outcome is Outcome.INVARIANT
+    assert show(result.trace[-1].state["jobs"]) == "{'a': <task _work() pending>}"
+
+
+def test_a_rule_that_cancels_a_task_is_told_that_it_changes_state(tmp_path: Path):
+    path = tmp_path / "job.py"
+    path.write_text(
+        "import asyncio\nimport tla_py as tla\n\njobs: dict[str, asyncio.Task] = {}\n\n\n"
+        "async def _work() -> None:\n    await asyncio.sleep(0)\n\n\n"
+        "@tla.max_calls(1)\nasync def run() -> None:\n    jobs['a'] = asyncio.create_task(_work())\n"
+        "    await asyncio.sleep(0)\n\n\n"
+        "def is_fine() -> bool:\n    return all(job.cancel() or True for job in jobs.values())\n"
+    )
+    with pytest.raises(ModelBehaviorError, match="is_fine changed state"):
+        check(load_model(path), is_strict_throws=False, should_check_deadlock=False, max_states=50_000)
 
 
 def test_an_event_waiter_never_runs_before_it_is_set():

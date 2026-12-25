@@ -218,7 +218,9 @@ class StateWalk(_Walk):
         return tuple(found)
 
     def _task(self, value: asyncio.Task) -> object:
-        keyed = ("task", self.task_name(value), self._outcome(value))
+        # Someone asked it to stop, which it only learns when it goes on.
+        asked = 0 if value.done() else value.cancelling()
+        keyed = ("task", self.task_name(value), self._outcome(value), asked)
         if not self.shows_all:
             return keyed
         name = value.get_name()

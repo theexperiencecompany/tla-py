@@ -14,7 +14,9 @@ from tla_py import footprints, orders
 from tla_py.checker import check
 from tla_py.footprints import Footprint, Shared, Slot
 from tla_py.model import load_model
-from tla_py.realcode import Access
+from tla_py.outside import forgetting_imports
+from tla_py.realcode import Access, EnvironmentDeclarationError
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
 SETTINGS = {
@@ -971,3 +973,25 @@ def works() -> bool:
     fewer = run(tmp_path, source, max_states=60)
     assert every.outcome is fewer.outcome is Outcome.INVARIANT
     assert labels(every) == labels(fewer)
+
+
+REALCODE = Path(__file__).parent / "models" / "realcode"
+# Not the application code the models check, nor the one whose stand-in never answers, which takes ten seconds to say.
+MODELS = [path for path in sorted(REALCODE.glob("*.py")) if not path.stem.endswith("_app") and "stuck" not in path.stem]
+
+
+def _said(path: Path, **settings: object) -> object:
+    try:
+        # The application code a model imports keeps what the check before left in it.
+        with forgetting_imports():
+            result = check(load_model(path), **{**SETTINGS, **settings})
+    except (ReplayDivergedError, UnkeyableValueError, EnvironmentDeclarationError) as error:
+        return type(error)
+    return result.outcome, result.message, labels(result)
+
+
+@pytest.mark.parametrize("path", MODELS, ids=lambda path: path.stem)
+def test_the_models_of_real_code_get_the_same_answer(path: Path):
+    for max_faults in (0, 1):
+        every = _said(path, max_faults=max_faults, skip_orders=False)
+        assert _said(path, max_faults=max_faults, skip_orders=True) == every

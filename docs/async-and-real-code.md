@@ -191,6 +191,8 @@ The depth of the state graph search is 19. Finished in 0.13s.
 Skipped 18 steps, as the order they come in can't change any result. --every-state takes them all.
 ```
 
+This works for calls to Redis, through fakeredis. In a model without it, every order is tried.
+
 An order is only skipped when nothing could tell it from the one that was tried:
 
 - **Two steps that share something are tried in both orders.** That is: the same Redis key, a variable, an object, a lock, the clock, or a key that can expire. tla-py sees which keys a Redis command touches. It can't see what Python code reads, so it assumes that code reads every variable and object there is.

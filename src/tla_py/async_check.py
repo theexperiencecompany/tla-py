@@ -37,10 +37,12 @@ def check_async(
     """
     environment = environment_of(model.module)
     loop = CheckedLoop()
-    # Each is taken to be so until a step or a rule shows it isn't; then the search starts again.
-    assumed = Assumptions(is_skipping=skip_orders and model.is_async)
+    # Each is taken to be so until a step or a rule shows it isn't; then the search starts again. Without a stand-in
+    # that tells its keys apart, any call may touch what any other does, and there is next to nothing to skip.
+    assumed = Assumptions(is_skipping=skip_orders and environment is not None and bool(environment.keyed()))
     if assumed.is_skipping:
         assumed.stop_skipping(_why_every_order(model))
+    named_state = NamedState(model) if assumed.is_skipping else None
 
     def new_run(initial: int, schedule: tuple[Transition, ...]) -> Run:
         return Run.replay(
@@ -75,13 +77,15 @@ def check_async(
             names_matter=assumed.names_matter,
             draws_matter=assumed.draws_matter,
             key_order_matters=assumed.key_order_matters,
-            named_state=NamedState(model) if assumed.is_skipping else None,
+            named_state=named_state if assumed.is_skipping else None,
         )
         every = Search(model, tracker, walker, should_check_deadlock, max_states, why_every_order=assumed.why)
         return search_fewer_orders(every) if assumed.is_skipping else every.run()
 
     def search_until_sure() -> Result:
         while True:
+            if named_state is not None:
+                named_state.put_back()
             try:
                 return search()
             except WalkAgainError as error:

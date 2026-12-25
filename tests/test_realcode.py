@@ -116,9 +116,10 @@ def test_faults_raise_the_classes_the_model_names():
     assert "raised RepositoryUnavailable (injected, before the call ran)" in labels(result)[2]
 
 
-def test_state_another_module_keeps_must_be_declared():
+@pytest.mark.parametrize("skip_orders", [False, True])
+def test_state_another_module_keeps_must_be_declared(skip_orders: bool):
     with pytest.raises(ReplayDivergedError, match=r"tla_py.state"):
-        run("hidden_state_undeclared")
+        run("hidden_state_undeclared", skip_orders=skip_orders)
     assert run("hidden_state_declared").outcome is Outcome.PASSED
 
 

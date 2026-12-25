@@ -243,6 +243,19 @@ TASKS = [
     "        group.create_task(_fail(J))\nexcept* LookupError:\n    flag = True",
     "try:\n    await asyncio.wait_for(r.incr(K), 5)\nexcept TimeoutError:\n    n = 3",
 ]
+# Something that is only there for a moment, and rules that see the moments of two requests meet.
+MOMENTS = [
+    "await r.set(K, '1')\nawait r.delete(K)",
+    "await r.incr(K)\nawait r.get('x')\nawait r.delete(K)",
+    "await r.get('x')\nawait r.set(K, '1', nx=True)\nawait r.delete(K)",
+    "flag = True\nawait r.set(K, '1')\nflag = False\nawait r.delete(K)",
+]
+RULES_ON_TWO = [
+    "_peek(K) is None or _peek(J) is None",
+    "_peek(K) is None or _peek(J) is None",
+    "not flag or _peek(K) is None",
+    "not flag or _peek(J) is None",
+]
 # A task cancelled while its call waits: the call was made or it wasn't, and _claim looks which.
 CANCELLED = [
     "child = asyncio.create_task(_claim(K, V == 1))\nawait r.get('x')\nawait _end(child)",
@@ -313,14 +326,17 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
     elif focus < 0.6:
         # Two requests that do the same kind of thing to the same keys.
         families, weights, sharing = [rng.choice(families)], [1], 1.0
-    # One request and its own tasks: beside a second one, most such models have too many states to compare.
-    cancels = rng.random() < 0.2
-    is_alone = cancels or rng.random() < 0.08
-    if is_alone:
-        families, weights = [CANCELLED if cancels else TASKS, KEYS], [6, 1]
-    count = 1 if is_alone else rng.choice([1, 2, 2, 2, 3])
+    # Some shapes are too rare among all these to count on, and most models of one that also does more are too large.
+    shape = rng.choices(["any", "cancels", "tasks", "watched", "shares"], [60, 16, 8, 8, 8])[0]
+    if shape in ("cancels", "tasks"):
+        # One request and its own tasks.
+        families, weights = [CANCELLED if shape == "cancels" else TASKS, KEYS], [6, 1]
+    elif shape == "watched":
+        families, weights, sharing = [MOMENTS], [1], 0.0
+    is_alone = shape in ("cancels", "tasks")
+    count = 1 if is_alone else rng.choice([1, 2, 2, 2, 3]) if shape == "any" else 2
     # Requests that do nothing unless the first is under way only ever meet it half done.
-    is_gated = count > 1 and rng.random() < 0.3
+    is_gated = count > 1 and shape == "any" and rng.random() < 0.3
     lines = [HEADER]
     used: list[str] = []
     for index in range(count):
@@ -335,8 +351,8 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
             return chosen
 
         body = []
-        for _ in range(rng.choice([1, 1, 2]) if count < 3 else 1):
-            statement = rng.choice(rng.choices(families, weights)[0])
+        for _ in range(rng.choice([1, 1, 2]) if count < 3 and shape != "shares" else 1):
+            statement = one_thing[index] if shape == "shares" else rng.choice(rng.choices(families, weights)[0])
             body += _filled(statement, rng, key).split("\n")
         lines += ["", "", f"@tla.max_calls({2 if (count == 1 and not is_alone) or rng.random() < 0.15 else 1})"]
         lines += [f"async def act{index}({'user: Literal[1, 2]' if has_user else ''}) -> None:"]
@@ -347,7 +363,7 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
                 if index == 0
                 else ["    if not is_first_under_way:", "        return"]
             )
-        if rng.random() < 0.3:
+        if shape in ("any", "tasks") and rng.random() < 0.3:
             lines += ["    running += 1", "    try:", *("        " + line for line in body)]
             lines += ["    finally:", "        running -= 1"]
         else:
@@ -362,8 +378,14 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         return rng.choice(used or SHARED_KEYS)
 
     rules = [_filled(rng.choice(RULES), rng, any_key) for _ in range(rng.choice([1, 1, 2]))]
-    if any("'bad'" in line or "_claim(" in line for line in lines[1:]) and rng.random() < 0.8:
+    if any("'bad'" in line or "_claim(" in line for line in lines[1:]) and (
+        shape in ("cancels", "shares") or rng.random() < 0.8
+    ):
         rules = ["_peek('bad') is None"]
+    if shape == "watched":
+        # Each statement takes a key for K and then one for J, of which these use the first.
+        both = {"K": used[0], "J": used[-2]}
+        rules = [re.sub(r"\b[KJ]\b", lambda found: both[found[0]], rng.choice(RULES_ON_TWO))]
     for index, rule in enumerate(rules):
         lines += ["", "", f"def rule{index}() -> bool:", f"    return {rule}"]
     if rng.random() < 0.08:
@@ -375,8 +397,8 @@ def generate_orders(seed: int) -> tuple[str, dict[str, object]]:
         "max_states": MAX_STATES,
         "max_tasks": count if count > 1 else 2,
         # A call that fails leaves the same behind as one that is cancelled before it is made.
-        "max_faults": 0 if cancels else rng.choice([0, 0, 1]),
-        "max_clock_steps": 1 if cancels else rng.choice([0, 1]),
+        "max_faults": 0 if shape == "cancels" else rng.choice([0, 0, 1]),
+        "max_clock_steps": 1 if shape == "cancels" else rng.choice([0, 1]),
     }
     return "\n".join(lines) + "\n", settings
 

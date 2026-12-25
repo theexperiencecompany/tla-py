@@ -8,6 +8,8 @@ Each copy is made as the call starts, before the call can change its arguments.
 import contextlib
 import copy
 import importlib
+import importlib.abc
+import importlib.machinery
 import importlib.util
 import inspect
 import io
@@ -16,7 +18,7 @@ import threading
 import time
 import types
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -26,7 +28,7 @@ from tla_py.classes import methods_of, own_bases, own_classes, put_back
 from tla_py.evidence import evidence_of
 from tla_py.fingerprint import fingerprint
 from tla_py.guard import CALL_ERRORS, RefusedCallError, guarded, time_limit
-from tla_py.model import OUTSIDE_PACKAGE, ModelError, import_file
+from tla_py.model import ModelError, import_file, package_root
 from tla_py.outside import Outside
 from tla_py.snapshot import Snapshot
 
@@ -94,12 +96,13 @@ def record(files: Sequence[Path], tests: Sequence[str]) -> Recorded:
     if importlib.util.find_spec("pytest") is None:
         raise TestsError("--tests runs them with pytest, which isn't installed beside tla-py")
     recorder = _Recorder()
-    with _by_their_own_names() as load:
-        for file in files:
-            path = file.resolve()
+    paths = [file.resolve() for file in files]
+    with _one_copy_of(paths) as copies:
+        for path in paths:
             # One that can't be imported says so when it is checked.
             with contextlib.suppress(ModelError, *CALL_ERRORS):
-                recorder.found.modules[path] = load(path)
+                # Another of the files may have imported it already.
+                recorder.found.modules[path] = copies.loaded(path) or import_file(path)
         with _left_as_they_were(list(recorder.found.modules.values())):
             recorder.run(tests)
     return recorder.found
@@ -312,26 +315,56 @@ def _parameter_count(code: types.CodeType) -> int:
     return code.co_argcount + code.co_kwonlyargcount + variadic
 
 
+class _OneCopy(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Gives a file that is loaded already under every other name it is imported by.
+
+    tla-py names a module by where its packages start, or after itself when the file is in none. The tests may know it
+    by another name: the file's own, or one that begins with a folder without an __init__.py, as google.auth does.
+    """
+
+    def __init__(self, files: Sequence[Path]) -> None:
+        self.folders = {package_root(file) for file in files}
+        # The other names given out, to take back at the end.
+        self.names: list[str] = []
+
+    def loaded(self, path: Path) -> types.ModuleType | None:
+        for module in list(sys.modules.values()):
+            file = getattr(module, "__file__", None) if isinstance(module, types.ModuleType) else None
+            if file and Path(file).name == path.name and Path(file).resolve() == path:
+                return module
+        return None
+
+    def find_spec(
+        self, name: str, path: Sequence[str] | None, target: types.ModuleType | None = None
+    ) -> importlib.machinery.ModuleSpec | None:
+        found = importlib.machinery.PathFinder.find_spec(name, path, target)
+        if found is None or not found.origin:
+            return None
+        file = Path(found.origin).resolve()
+        if self.folders.isdisjoint(file.parents) or self.loaded(file) is None:
+            return None
+        spec = importlib.machinery.ModuleSpec(name, self, origin=str(file))
+        spec.submodule_search_locations = found.submodule_search_locations
+        return spec
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType | None:
+        self.names.append(spec.name)
+        return self.loaded(Path(spec.origin))  # type: ignore[arg-type]
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        """It ran when it was loaded."""
+
+
 @contextlib.contextmanager
-def _by_their_own_names() -> Iterator[Callable[[Path], types.ModuleType]]:
-    """Import files so that the tests, and one another, get the copy under check of one outside any package."""
-    added: list[str] = []
-
-    def load(path: Path) -> types.ModuleType:
-        # Another of the files may have imported it already.
-        known = sys.modules.get(path.stem)
-        if known is not None and getattr(known, "__file__", None) and Path(known.__file__).resolve() == path:  # type: ignore[arg-type]
-            return known
-        module = import_file(path)
-        if known is None and module.__name__ == f"{OUTSIDE_PACKAGE}{path.stem}":
-            sys.modules[path.stem] = module
-            added.append(path.stem)
-        return module
-
+def _one_copy_of(files: Sequence[Path]) -> Iterator[_OneCopy]:
+    """While tests run, let them, and the files themselves, get the copy under check by whatever name they import."""
+    finder = _OneCopy(files)
+    sys.meta_path.insert(0, finder)
     try:
-        yield load
+        yield finder
     finally:
-        for name in added:
+        sys.meta_path.remove(finder)
+        for name in finder.names:
             sys.modules.pop(name, None)
 
 

@@ -626,6 +626,26 @@ def test_files_that_import_one_another_are_recorded_whatever_their_order(project
         assert "after top([])" in out
 
 
+@pytest.mark.parametrize("name", ["google.auth.names", "auth.names"])
+def test_a_package_in_a_folder_without_an_init_is_recorded_by_either_name(name: str, project):
+    files = {
+        "google/auth/__init__.py": "",
+        "google/auth/parts.py": "asked = []\n",
+        "google/auth/names.py": (
+            "from . import parts\n\ndef initial(row):\n    parts.asked.append(row)\n"
+            "    return row['name'].split()[0][0]\n"
+        ),
+        "conftest.py": "import sys\nsys.path.append('google')\n",
+        "test_names.py": (
+            f"from {name} import initial\nfrom {name.replace('names', 'parts')} import asked\n"
+            "def test_it():\n    assert initial({'name': 'Ada'}) == 'A'\n    assert len(asked) == 1\n"
+        ),
+    }
+    _, out = project(files, "google/auth/names.py", "--tests", "test_names.py")
+    assert "Ran 1 tests to see" in out
+    assert "IndexError: list index out of range at names.py:5" in out
+
+
 def test_arguments_that_call_themselves_equal_are_both_kept(project):
     code = (
         "import dataclasses\nimport tla_py as tla\n\nlast = 1\n\n"

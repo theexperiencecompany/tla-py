@@ -113,109 +113,116 @@ class NamedState:
 
     def _watch(self, name: str, value: object) -> Iterator[tuple[str, object]]:
         """Remember what a value holds now, and give what is in it, each by its name."""
-        if isinstance(value, types.ModuleType | type | types.FunctionType):
-            owner = value.__name__ if isinstance(value, types.ModuleType) else value.__module__
+        # Not isinstance, which also believes a proxy that says it is what it stands for.
+        kind = type(value)
+        if issubclass(kind, types.ModuleType | type | types.FunctionType):
+            owner = value.__name__ if issubclass(kind, types.ModuleType) else value.__module__
             if self._is_own_module(owner):
                 yield from self._watch_attributes(name, value)
-        elif isinstance(value, types.CellType):
+        elif issubclass(kind, types.CellType):
             yield from self._watch_cell(name, value)
-        elif isinstance(value, staticmethod | classmethod):
+        elif issubclass(kind, staticmethod | classmethod):
             yield (name, value.__func__)
-        elif isinstance(value, property):
+        elif issubclass(kind, property):
             yield from ((name, function) for function in (value.fget, value.fset, value.fdel))
-        elif isinstance(value, functools.partial):
+        elif issubclass(kind, functools.partial):
             yield from ((name, item) for item in (value.func, value.args, value.keywords))
             yield from self._watch_attributes(name, value)
-        elif isinstance(value, types.MethodType | types.BuiltinMethodType):
+        elif issubclass(kind, types.MethodType | types.BuiltinMethodType):
             yield (name, value.__self__)
-        elif isinstance(value, weakref.ref):
+        elif issubclass(kind, weakref.ref):
             yield (name, value())
-        elif isinstance(value, contextvars.Context):
+        elif issubclass(kind, contextvars.Context):
             # Not put back: that would take a call in it for each variable, and none can be taken out again.
             self._remember(name, lambda: _told_apart(value.keys(), value.values()))
             yield from ((name, item) for item in value.values())
-        elif isinstance(value, tuple | frozenset):
+        elif issubclass(kind, tuple | frozenset):
             yield from ((name, item) for item in value)
-        elif isinstance(value, CONTAINERS):
+        elif issubclass(kind, CONTAINERS):
             yield from self._watch_container(name, value)
-        elif isinstance(value, random.Random):
-            state = value.getstate()
-            self._remember(name, value.getstate, lambda: value.setstate(state))
-        elif type(value).__module__ == "itertools" or isinstance(value, ITERATORS):
+        elif issubclass(kind, random.Random):
+            # The built-in methods: SystemRandom has none of its own, and the project's would run.
+            state = random.Random.getstate(value)
+            self._remember(name, lambda: random.Random.getstate(value), lambda: random.Random.setstate(value, state))
+        elif kind.__module__ == "itertools" or issubclass(kind, ITERATORS):
             self._watch_iterator(name, value)
-        elif isinstance(value, types.GeneratorType):
+        elif issubclass(kind, types.GeneratorType):
             held = _held_by_generator(value)
             self._remember(name, lambda: _told_apart(_held_by_generator(value)))
             yield from ((name, item) for item in held)
-        elif isinstance(value, io.StringIO | io.BytesIO):
+        elif issubclass(kind, io.StringIO | io.BytesIO):
             stream = stream_state(value)
             self._remember(
                 name,
                 lambda: stream_state(value),
                 None if stream is None else lambda: value.__setstate__((*stream, None)),  # type: ignore[misc]
             )
-        elif isinstance(value, BaseException):
+        elif issubclass(kind, BaseException):
             args = value.args
-            self._remember(name, lambda: _told_apart(value.args), lambda: setattr(value, "args", args))
+            self._remember(
+                name, lambda: _told_apart(value.args), lambda: BaseException.__setattr__(value, "args", args)
+            )
             yield (name, args)
             yield from self._watch_attributes(name, value)
-        elif type(value).__module__ == "_thread" and hasattr(value, "locked"):
+        elif kind.__module__ == "_thread" and hasattr(value, "locked"):
             self._remember(name, value.locked)
-        elif not isinstance(value, asyncio.AbstractEventLoop) and self._is_shared_object(value):
+        elif not issubclass(kind, asyncio.AbstractEventLoop) and self._is_shared_object(value):
             yield from self._watch_attributes(name, value)
 
     def _watch_attributes(self, name: str, value: object) -> Iterator[tuple[str, object]]:
-        tracked = self.tracked.get(value.__name__, set()) if isinstance(value, types.ModuleType) else set()
+        is_class = issubclass(type(value), type)
+        is_module, is_function = isinstance(value, types.ModuleType), isinstance(value, types.FunctionType)
+        tracked = self.tracked.get(value.__name__, set()) if is_module else set()  # type: ignore[attr-defined]
+        # Past a method of the class's own: a frozen dataclass's raises.
+        owner = type if is_class else object
 
         def fields() -> dict[str, object]:
-            by_name = dict(vars(value)) if isinstance(value, types.ModuleType | type) else instance_fields(value)
-            if isinstance(value, types.FunctionType):
+            by_name = dict(vars(value)) if is_module or is_class else instance_fields(value)
+            if is_function:
                 by_name |= {key: getattr(value, key) for key in OF_A_FUNCTION}
             return {key: item for key, item in by_name.items() if key not in OWN_TO_PYTHON and key not in tracked}
 
         def put_back() -> None:
             now = fields()
             for key in now.keys() - was.keys():
-                delattr(value, key)
+                owner.__delattr__(value, key)  # type: ignore[arg-type]
             for key, item in was.items():
                 if key not in now or now[key] is not item:
-                    setattr(value, key, item)
+                    owner.__setattr__(value, key, item)  # type: ignore[arg-type]
 
         was = fields()
         self._remember(name, lambda: _told_apart(*zip(*sorted(fields().items()), strict=True)), put_back)
         yield from ((f"{name}.{key}", item) for key, item in was.items())
-        if isinstance(value, types.FunctionType):
-            yield from ((name, cell) for cell in value.__closure__ or ())
+        if is_function:
+            yield from ((name, cell) for cell in value.__closure__ or ())  # type: ignore[attr-defined]
 
     def _watch_container(self, name: str, value: object) -> Iterator[tuple[str, object]]:
-        items = value.copy()  # type: ignore[attr-defined]
-        factory = value.default_factory if isinstance(value, defaultdict) else None
+        # The built-in type's own methods, as those of a class made from it may do more than look.
+        kind = next(kind for kind in (OrderedDict, *CONTAINERS) if issubclass(type(value), kind))
+        is_dict, is_defaultdict = issubclass(kind, dict), issubclass(type(value), defaultdict)
+        items = list(kind.items(value) if is_dict else kind.__iter__(value))  # type: ignore[attr-defined]
 
         def look() -> object:
-            if isinstance(value, bytearray):
-                return bytes(value)
-            if isinstance(value, set):
-                return frozenset(_told_apart(value))
-            if isinstance(value, dict):
-                return _told_apart(value.keys(), value.values(), [getattr(value, "default_factory", None)])
-            return _told_apart(value)  # type: ignore[arg-type]
+            if is_dict:
+                factory = value.default_factory if is_defaultdict else None  # type: ignore[attr-defined]
+                return _told_apart(*zip(*kind.items(value), strict=True), [factory])  # type: ignore[attr-defined]
+            found = _told_apart(kind.__iter__(value))  # type: ignore[attr-defined]
+            return frozenset(found[0]) if kind is set else found  # type: ignore[arg-type]
 
         def put_back() -> None:
-            value.clear()  # type: ignore[attr-defined]
-            if isinstance(value, dict | set):
-                value.update(items)  # type: ignore[call-overload]
+            kind.clear(value)  # type: ignore[attr-defined]
+            if is_dict:
+                for key, item in items:
+                    kind.__setitem__(value, key, item)  # type: ignore[attr-defined]
             else:
-                value.extend(items)  # type: ignore[attr-defined]
-            if isinstance(value, defaultdict):
-                value.default_factory = factory
+                (kind.update if kind is set else kind.extend)(value, items)  # type: ignore[attr-defined]
+            if is_defaultdict:
+                value.default_factory = factory  # type: ignore[attr-defined]
 
+        factory = value.default_factory if is_defaultdict else None  # type: ignore[attr-defined]
         self._remember(name, look, put_back)
-        if isinstance(value, dict):
-            yield from ((name, item) for pair in items.items() for item in pair)
-            yield (name, factory)
-        elif not isinstance(value, bytearray):
-            yield from ((name, item) for item in items)
-        if type(value) not in {*CONTAINERS, defaultdict, OrderedDict} and hasattr(value, "__dict__"):
+        yield from ((name, item) for item in (*items, factory))
+        if type(value) not in {*CONTAINERS, defaultdict, OrderedDict}:
             yield from self._watch_attributes(name, value)
 
     def _watch_cell(self, name: str, cell: types.CellType) -> Iterator[tuple[str, object]]:

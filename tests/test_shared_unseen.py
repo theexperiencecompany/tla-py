@@ -364,6 +364,20 @@ NAMED = {
         "next(iter(Kept.by_key)).seen",
         "next(iter(Kept.by_key)).seen = False",
     ),
+    "a dict that does more than hold": Named(
+        "class Bag(dict):\n    def _fail(self, *_):\n        raise AssertionError('its code ran')\n\n"
+        "    copy = clear = update = keys = values = items = __iter__ = __setitem__ = _fail\n\n\n"
+        "class Kept:\n    bag = Bag(a=1)",
+        "Kept.bag.pop('a', None)",
+        "'a' not in Kept.bag",
+        "Kept.bag.setdefault('a', 1)",
+    ),
+    "a frozen dataclass": Named(
+        "@dataclasses.dataclass(frozen=True)\nclass Limits:\n    most: int = 0\n\n\nclass Kept:\n    limits = Limits()",
+        "object.__setattr__(Kept.limits, 'most', 1)",
+        "Kept.limits.most == 1",
+        "object.__setattr__(Kept.limits, 'most', 0)",
+    ),
     "where a file is read": Named(
         'class Kept:\n    file = io.StringIO("ab")', "Kept.file.read(1)", "Kept.file.tell()", "Kept.file.seek(0)"
     ),
@@ -419,6 +433,59 @@ def test_what_only_a_name_reaches_is_put_back(name: str, tmp_path: Path):
     assert kept.put_back() == ""
     assert not eval(NAMED[name].has_changed, vars(module))  # noqa: S307
     assert kept.changed() == ""
+
+
+ANYTHING = """
+import logging
+import types
+from unittest import mock
+
+
+# It says it is a dict, as a proxy for one does.
+class Proxy:
+    __class__ = property(lambda self: dict)
+
+
+class Refusing(type):
+    def __setattr__(cls, name, value):
+        raise AttributeError(name)
+
+
+class Closed(metaclass=Refusing):
+    items = []
+
+
+def _turns():
+    yield 1
+
+
+class Kept:
+    proxy = Proxy()
+    closed_class = Closed
+    dice = random.SystemRandom()
+    file = io.StringIO()
+    ended, turning = _turns(), _turns()
+    fake, log, local = mock.MagicMock(), logging.getLogger("a"), threading.local()
+    lock, waiting, words = threading.Lock(), threading.Condition(), types.MappingProxyType({"a": []})
+    dead = weakref.ref(set([1]))
+    error = None
+    nothing = {}, [], set(), collections.deque(), collections.OrderedDict(), collections.defaultdict(list)
+
+
+Kept.file.close()
+list(Kept.ended)
+next(Kept.turning)
+Kept.itself = Kept.nothing[1]
+Kept.itself.append(Kept)
+"""
+
+
+def test_whatever_a_module_holds_can_be_watched(tmp_path: Path):
+    """The search of every order takes this look too, before its first step, so it must run none of the code's own."""
+    path = tmp_path / "model.py"
+    path.write_text(f"{HEADER}\n{ANYTHING}\n")
+    kept = NamedState(load_model(path))
+    assert (kept.changed(), kept.put_back(), kept.unseen) == ("", "", "")
 
 
 def test_an_iterator_a_step_used_up_stops_the_check(tmp_path: Path):

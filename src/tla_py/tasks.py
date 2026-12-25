@@ -25,14 +25,13 @@ import sysconfig
 import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
 
 from tla_py import determinism
 from tla_py.determinism import CLOCK_EPOCH, clock, streams
 from tla_py.fingerprint import UnsupportedValueError, fingerprint, fingerprint_each
 from tla_py.guard import CALL_ERRORS
 from tla_py.loop import CheckedLoop
-from tla_py.model import Action, Model, State
+from tla_py.model import Action, Model, State, package_root
 from tla_py.realcode import (
     EXPECTED_ATTRIBUTE,
     IO_CODE,
@@ -226,7 +225,7 @@ class Run:
     ) -> None:
         self.model = model
         self.every_order = every_order
-        self.own_code = str(_package_root(model.path))
+        self.own_code = str(package_root(model.path))
         self.loop = loop
         self.max_tasks = max_tasks
         self.tasks: list[_Task | None] = [None] * max_tasks
@@ -959,14 +958,6 @@ TIME_NAME = "time"
 
 def _is_own_code(filename: str, own_code: str) -> bool:
     return filename.startswith(own_code) and not filename.startswith(LIBRARY_DIRECTORIES)
-
-
-def _package_root(path: Path) -> Path:
-    """The directory a model's own code lives under: the first above it that is not a package."""
-    root = path.parent
-    while (root / "__init__.py").exists():
-        root = root.parent
-    return root
 
 
 def _is_asyncio_code(code: types.CodeType) -> bool:

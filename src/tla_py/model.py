@@ -372,24 +372,20 @@ def _method_target(name: str, value: object, module: types.ModuleType, state_nam
     return Target(call, inspect.unwrap(method.__func__), "", runs_definition_only=False, kind=CallKind.METHOD)
 
 
-# What the module of a file outside any package is named, before the file's own name.
-OUTSIDE_PACKAGE = "tla_py_model_"
-
-
 def import_file(path: Path) -> types.ModuleType:
     """Import a file, by its dotted name when it is inside a package."""
-    package_root = _package_root(path)
-    if package_root != path.parent:
+    root = package_root(path)
+    if root != path.parent:
         # Inside a package: import it by its dotted name so relative imports resolve.
-        if str(package_root) not in sys.path:
-            sys.path.insert(0, str(package_root))
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
         place = path.parent if path.name == "__init__.py" else path.with_suffix("")
-        dotted = ".".join(place.relative_to(package_root).parts)
+        dotted = ".".join(place.relative_to(root).parts)
         return importlib.import_module(dotted)
     # As python model.py does: the files next to the model can be imported.
     if str(path.parent) not in sys.path:
         sys.path.insert(0, str(path.parent))
-    name = f"{OUTSIDE_PACKAGE}{path.stem}"
+    name = f"tla_py_model_{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ModelError(f"can't import {path}")
@@ -399,7 +395,7 @@ def import_file(path: Path) -> types.ModuleType:
     return module
 
 
-def _package_root(path: Path) -> Path:
+def package_root(path: Path) -> Path:
     """Return the first directory above the file that is not a package."""
     root = path.parent
     while (root / "__init__.py").exists():

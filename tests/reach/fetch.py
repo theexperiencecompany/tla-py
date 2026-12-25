@@ -66,6 +66,7 @@ def fetch(name: str, folder: Path) -> dict[str, object]:
             if not _download(url, archive):
                 continue
             _extract(archive, url, folder / "tree", name)
+            _make_readable(folder / "tree")
         finally:
             archive.unlink(missing_ok=True)
         _remove_source(folder / "tree", {file for file in installed if not NOT_PUBLIC.search(file)})
@@ -145,6 +146,13 @@ def _extract(archive: Path, url: str, tree: Path, name: str) -> None:
                     tar.extract(member, tree, filter="data")
                 except tarfile.FilterError:
                     continue
+
+
+def _make_readable(tree: Path) -> None:
+    """The tests run as another user than this one; some archives hold files only their owner may read."""
+    for item in tree.rglob("*"):
+        if not item.is_symlink():
+            item.chmod(item.stat().st_mode | (0o755 if item.is_dir() else 0o644))
 
 
 def _project_folder(tar: tarfile.TarFile, members: list[tarfile.TarInfo], name: str) -> str:

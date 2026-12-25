@@ -33,6 +33,19 @@ Read https://tla-py.com/llms.txt, then use tla-py to formally verify the Python 
 2. **Run tla-py.** It turns your Python into TLA+ and has TLC, the official TLA+ checker, try every input and every order of calls. You never need to read TLA+.
 3. **Get the steps.** If anything can make your rule return `False`, you get the shortest sequence of calls that does it.
 
+## No rule yet? Start from your tests
+
+```shell
+tla-py bank.py --tests tests/test_bank.py
+```
+
+tla-py runs your tests once to see what they pass, and goes on from there. There is nothing to write, and your code needs no type hints.
+
+- **Crashes:** it changes those inputs a little at a time and makes the calls in other orders.
+- **Races:** it makes two of your async calls at once, and stops one part way, as a timeout would.
+
+What it finds is listed as "worth a look", with a command to see it again. Only a rule you wrote can fail the check. Read more about [crashes](models.md#inputs-from-your-tests) and [races](async-and-real-code.md#races-found-from-your-tests-with-no-rule-written).
+
 ## What you can check
 
 - **Plain functions:** round trips, parsers, formatters, edge cases.

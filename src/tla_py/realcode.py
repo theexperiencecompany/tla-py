@@ -104,6 +104,9 @@ class KeyedStandIn(StandIn, Protocol):
     """A stand-in whose contents are keys, and which can note the ones a block of code touches."""
 
     def tell_keys_apart(self, is_on: bool, *, ignores_order: bool) -> None: ...
+    def watchers(self) -> frozenset[tuple[object, ...]]:
+        """Each key a transaction watches, as Access names it, then what tells the transaction from others."""
+        ...
 
 
 @dataclass
@@ -535,6 +538,10 @@ class Environment:
         for stand_in in self.stand_ins:
             if isinstance(stand_in, KeyedStandIn):
                 stand_in.tell_keys_apart(is_on, ignores_order=ignores_order)
+
+    def watchers(self) -> frozenset[tuple[object, ...]]:
+        """The keys transactions watch, each with who watches it."""
+        return frozenset().union(*(item.watchers() for item in self.stand_ins if isinstance(item, KeyedStandIn)))
 
     def keyed(self) -> frozenset[int]:
         """Which of the stand-ins, by position, can tell their keys apart."""

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fuzz.diamonds import misjudged_pairs
 from tla_py import footprints, orders
 from tla_py.checker import check
 from tla_py.footprints import Footprint, Shared, Slot
@@ -901,6 +902,35 @@ def test_a_rule_that_looks_at_all_keys_sees_every_write(tmp_path: Path):
     fewer = run(tmp_path, source)
     assert every.outcome is fewer.outcome is Outcome.INVARIANT
     assert labels(every) == labels(fewer)
+
+
+# ----------------------------------------------------- what two steps touch
+
+WATCHED = """
+@tla.max_calls(1)
+async def look() -> None:
+    async with r.pipeline() as pipe:
+        await pipe.watch("a")
+        await r.get("x")
+
+
+@tla.max_calls(1)
+async def write() -> None:
+    await r.set("a", "1")
+
+
+def holds() -> bool:
+    return True
+"""
+
+
+def test_letting_go_of_a_watched_key_touches_it(tmp_path: Path):
+    """Regression: a write told a transaction that still watched its key, and touched less once that one was over."""
+    path = tmp_path / "model.py"
+    path.write_text(HEADER + WATCHED)
+    pairs, wrong = misjudged_pairs(load_model(path), SETTINGS)
+    assert pairs
+    assert wrong == []
 
 
 # -------------------------------------------------------------- deadlock, limits

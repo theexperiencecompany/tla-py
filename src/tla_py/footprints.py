@@ -81,6 +81,7 @@ class StepNote:
         self.runs_unseen_code = run.runs_unseen_code(transition)
         self.reads_clock = isinstance(transition, Tick)
         self.held = run.holdings
+        self.watchers = self._watchers()
         self.looks_at_tasks = False
         # The random streams it drew from, by name.
         self.drawn: set[str] = set()
@@ -114,9 +115,14 @@ class StepNote:
             # What a new task holds is nobody's yet.
             reads |= own
             writes |= own
+        # A write to a key also tells whoever watches it, so to start or to stop watching one is to touch it.
+        reads |= {place[:-1] for place in self.watchers ^ self._watchers()}
         writes |= self._changed(before, after) - own
         writes |= self._changed_unseen(self.held, self.run.holdings)
         return Footprint(frozenset(reads), frozenset(writes))
+
+    def _watchers(self) -> frozenset[tuple[object, ...]]:
+        return frozenset() if self.run.environment is None else self.run.environment.watchers()
 
     def _changed(self, before: tuple[object, ...], after: tuple[object, ...]) -> set[object]:
         """What is different, but for the keys of stand-ins that tell theirs apart."""

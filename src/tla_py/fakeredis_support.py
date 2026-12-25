@@ -167,6 +167,14 @@ class RedisServerState:
             items = dict(dict.items(database._dict))
             database._dict = _NotingItems(items, (self.name, index)) if is_on else items
 
+    def watchers(self) -> frozenset[tuple[object, ...]]:
+        return frozenset(
+            (self.name, index, key, id(socket))
+            for index, database in self.server.dbs.items()
+            for key, sockets in database._watches.items()
+            for socket in sockets
+        )
+
     def capture(self) -> None:
         self.initial = {
             index: copy.deepcopy(dict(dict.items(database._dict))) for index, database in self.server.dbs.items()

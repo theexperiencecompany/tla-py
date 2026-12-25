@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.7.0](https://github.com/theexperiencecompany/tla-py/compare/v0.6.0...v0.7.0) (2026-12-25)
+
+
+### Features
+
+* a loop over a set may wait for each thing in it ([#88](https://github.com/theexperiencecompany/tla-py/issues/88)) ([f448089](https://github.com/theexperiencecompany/tla-py/commit/f448089b7734fae6e8550eade7b6578f9262e268))
+* check code that takes paths, files and callbacks ([#75](https://github.com/theexperiencecompany/tla-py/issues/75)) ([3ed968a](https://github.com/theexperiencecompany/tla-py/commit/3ed968af97ab18f9726619f328cfd390b663046f))
+* find races from your tests, with no rule written ([#91](https://github.com/theexperiencecompany/tla-py/issues/91)) ([3a1419f](https://github.com/theexperiencecompany/tla-py/commit/3a1419f9ff187c68a23c75d5fcaa9ea45be7e4fd))
+* take inputs from a project's own tests ([#78](https://github.com/theexperiencecompany/tla-py/issues/78)) ([c9e12f7](https://github.com/theexperiencecompany/tla-py/commit/c9e12f7595321809251119234e0af5d93a54b2f4))
+
+
+### Bug Fixes
+
+* a check leaves nothing behind in the temporary folder ([#83](https://github.com/theexperiencecompany/tla-py/issues/83)) ([8b22612](https://github.com/theexperiencecompany/tla-py/commit/8b22612bea4d14950472d785c912314fde7a5b28))
+* check code whose state holds a running task or a waiting queue ([#89](https://github.com/theexperiencecompany/tla-py/issues/89)) ([d420bf8](https://github.com/theexperiencecompany/tla-py/commit/d420bf82f207d90cbb17511f032c85daa56c5f34))
+* checks agree with Python 3.13 and 3.14 ([#85](https://github.com/theexperiencecompany/tla-py/issues/85)) ([ff3c973](https://github.com/theexperiencecompany/tla-py/commit/ff3c973167f1b4721ca431084d49f9b2cedb5331))
+* count what a held value holds, for every kind of value ([#94](https://github.com/theexperiencecompany/tla-py/issues/94)) ([7e38fd3](https://github.com/theexperiencecompany/tla-py/commit/7e38fd36fe60fb143e8b33cda3dc29ed3918af27))
+* follow a task into the code it waits for, through what asyncio puts in between ([#84](https://github.com/theexperiencecompany/tla-py/issues/84)) ([e8b1d74](https://github.com/theexperiencecompany/tla-py/commit/e8b1d747035e623e2eae5635d8ada495ab1c1a9e))
+* leave a slot hidden behind a property alone ([#87](https://github.com/theexperiencecompany/tla-py/issues/87)) ([785ed8f](https://github.com/theexperiencecompany/tla-py/commit/785ed8f803a33eb92c98785bd9ee6c853957bd78))
+* name a request by its slot, so a timeout around a call doesn't stop the check ([#92](https://github.com/theexperiencecompany/tla-py/issues/92)) ([d079dc5](https://github.com/theexperiencecompany/tla-py/commit/d079dc5c444a1cbb6743dcc2636822911c736951))
+* names of nested functions, tasks of earlier replays, and a stray warning ([#95](https://github.com/theexperiencecompany/tla-py/issues/95)) ([41d1f01](https://github.com/theexperiencecompany/tla-py/commit/41d1f0185c74ef64370187d14f4caccbc0d4b39e))
+* record the tests of a package in a folder without an __init__.py ([#86](https://github.com/theexperiencecompany/tla-py/issues/86)) ([17ec01d](https://github.com/theexperiencecompany/tla-py/commit/17ec01d263abf4c4bceab58cb400607cd988e548))
+* tell suspended code apart by everything it holds ([#82](https://github.com/theexperiencecompany/tla-py/issues/82)) ([8130de6](https://github.com/theexperiencecompany/tla-py/commit/8130de603ef58401ad0cd1bc2a9f2189fe1965a1))
+
+
+### Performance Improvements
+
+* go on from where the tasks stand instead of starting again for every step ([#80](https://github.com/theexperiencecompany/tla-py/issues/80)) ([71957fb](https://github.com/theexperiencecompany/tla-py/commit/71957fb0c9238939cfe7f881280b7a2ed525283c))
+
+
+### Documentation
+
+* give the navbar the tla-py mark and the site's own style ([#79](https://github.com/theexperiencecompany/tla-py/issues/79)) ([50c5ece](https://github.com/theexperiencecompany/tla-py/commit/50c5ece75d8352f5f099fa7ae27b0277701fd914))
+* make every page look like one site ([#77](https://github.com/theexperiencecompany/tla-py/issues/77)) ([a7e73da](https://github.com/theexperiencecompany/tla-py/commit/a7e73da32e219cd946804970029ed5bc2fd59710))
+* say up front that tla-py can start from a project's tests ([#93](https://github.com/theexperiencecompany/tla-py/issues/93)) ([e859eba](https://github.com/theexperiencecompany/tla-py/commit/e859eba8979205bc2782646fe77eb0dcce814168))
+
 ## [0.6.0](https://github.com/theexperiencecompany/tla-py/compare/v0.5.0...v0.6.0) (2026-12-24)
 
 

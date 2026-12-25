@@ -738,12 +738,9 @@ class Run:
             None if task is None else (task.action.name, fingerprint(task.arguments), self._task_key(task, walk))
             for task in self.tasks
         )
-        children = tuple(
-            sorted(
-                ((child.name, self._task_key(child, walk)) for child in self.children if not child.task.done()),
-                key=lambda item: item[0],
-            )
-        )
+        # By name, not in the order they were created, as the walk numbers what it meets.
+        unfinished = sorted((child for child in self.children if not child.task.done()), key=lambda child: child.name)
+        children: tuple[object, ...] = tuple((child.name, self._task_key(child, walk)) for child in unfinished)
         if later := self._called_later():
             children = (*children, ("later", self._keyed(later, "a call the loop makes later", walk)))
         module_key, tasks, children = walk.resolve((module, tasks, children))  # type: ignore[misc]

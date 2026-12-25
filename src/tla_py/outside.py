@@ -18,6 +18,7 @@ import sysconfig
 import types
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import accumulate
 from pathlib import Path
 
 from tla_py.fingerprint import fingerprint_each, is_instance, top_level_key
@@ -276,6 +277,26 @@ def project_modules(module: types.ModuleType) -> list[types.ModuleType]:
     return list(found.values())
 
 
+def imported_by_calls(modules: Iterable[types.ModuleType]) -> str:
+    """The name of a module of the project's own that isn't loaded yet, and that a function imports; empty if none."""
+    for module in modules:
+        for name in _imported_names(module, by_calls=True):
+            parents = name.split(".")
+            # The first of them that isn't loaded, as to look for one further in would load it.
+            missing = next((part for part in accumulate(parents, "{}.{}".format) if part not in sys.modules), None)
+            if missing is not None and _is_project_name(missing):
+                return missing
+    return ""
+
+
+def _is_project_name(name: str) -> bool:
+    try:
+        spec = importlib.util.find_spec(name)
+    except (ImportError, ValueError):
+        return False
+    return spec is not None and str(spec.origin).endswith(".py") and is_project_file(str(spec.origin))
+
+
 def is_project_module(module: types.ModuleType) -> bool:
     """True for a module whose source is neither the standard library's, an installed package's nor tla-py's."""
     source = getattr(module, "__file__", None)
@@ -335,13 +356,14 @@ def _is_changeable(value: object) -> bool:
     return bool(Snapshot([value]).nodes)
 
 
-def _imported_names(module: types.ModuleType) -> Iterator[str]:
-    """The absolute name of every module an import statement in the module's source may bind."""
+def _imported_names(module: types.ModuleType, *, by_calls: bool = False) -> Iterator[str]:
+    """The absolute name of every module an import statement in the module's source, or in its functions, may bind."""
     try:
         tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
     except (OSError, SyntaxError, ValueError):
         return
-    for node in ast.walk(tree):
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+    for node in (node for part in (functions if by_calls else [tree]) for node in ast.walk(part)):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield alias.name

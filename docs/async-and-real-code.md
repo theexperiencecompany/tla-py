@@ -199,7 +199,7 @@ Two steps count as sharing something in these cases:
 
 - **They touch the same thing.** That is: the same Redis key, a variable, an object, a lock, the clock, or a key that can expire. tla-py sees which keys a Redis command touches. It can't see what Python code reads, so it assumes that code reads every variable and object there is.
 - **Your rules can see it.** If a rule reads a key, a write to that key is never skipped over.
-- **tla-py can't tell.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), a `functools` cache in the model, and a change to something only a name reaches, such as an attribute of a class or a list in a function's default. The run says why.
+- **tla-py can't tell.** One command that may touch any key (`SCAN`, `KEYS`, `FLUSHDB`, a Lua script, a command tla-py doesn't know) switches skipping off for the whole model. So does a rule about steps or about the future (`@tla.always`, `@tla.eventually` and the others), a `functools` cache in the model, a look at `asyncio.all_tasks()`, a module of yours that only a function imports, and a change to something only a name reaches, such as an attribute of a class or a list in a function's default. The run says why.
 
 When `--skip-orders` finds a broken rule, tla-py also tries every order, so you get the shortest path to it.
 

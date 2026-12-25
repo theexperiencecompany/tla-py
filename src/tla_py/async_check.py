@@ -158,7 +158,7 @@ class _Searches:
 
     def past_bound(self, every: Result) -> Result:
         """Look for a bug further on by skipping orders. Whatever that says, the search of every order is incomplete."""
-        if self.why_every_order or self.named_state is None or self.named_state.has_new_modules():
+        if self.why_every_order or self.named_state is None:
             return every
         # Where it can't be done, what there is to say has been said.
         with contextlib.suppress(WalkAgainError, ModelBehaviorError, *UNCHECKABLE):

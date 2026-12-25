@@ -11,7 +11,7 @@ from tla_py.cli import main
 from tla_py.cli_model import EXIT_CODES
 from tla_py.model import load_model
 from tla_py.outside import forgetting_imports
-from tla_py.tasks import ReplayDivergedError
+from tla_py.tasks import ReplayDivergedError, UnkeyableValueError
 from tla_py.verdict import Outcome, Result
 
 WEAKER = "so this is weaker than a pass without --skip-orders."
@@ -156,3 +156,20 @@ def test_what_the_first_search_left_behind_breaks_no_rule(where: tuple[str, str]
     result = past_the_limit(tmp_path, source, max_states=8)
     assert result.outcome is Outcome.BOUND
     assert not result.skipping_found_nothing
+
+
+def test_a_module_only_a_call_imports_turns_skipping_off(tmp_path: Path):
+    """What it holds before the first call is there to be seen only once a step has loaded it, and maybe changed it."""
+    (tmp_path / "ready_app.py").write_text("is_ready = False\n")
+    source = FLAG_ELSEWHERE.format(at_the_top="", in_a_step="import ready_app as app")
+    result = past_the_limit(tmp_path, source, max_states=2_000, skip_orders=True)
+    assert "ready_app, which only a call imports" in result.why_every_order
+
+
+def test_a_module_loaded_by_its_name_stops_a_check_that_skips_orders(tmp_path: Path):
+    (tmp_path / "ready_app.py").write_text("is_ready = False\n")
+    source = FLAG_ELSEWHERE.format(
+        at_the_top="import importlib", in_a_step='app = importlib.import_module("ready_app")'
+    )
+    with pytest.raises(UnkeyableValueError, match="a step changed ready_app, loaded as it ran, which tla-py can't put"):
+        past_the_limit(tmp_path, source, max_states=2_000, skip_orders=True)

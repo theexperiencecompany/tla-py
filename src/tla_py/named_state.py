@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from tla_py.fingerprint import instance_fields, stream_state
 from tla_py.model import Model
-from tla_py.outside import is_project_module, project_modules
+from tla_py.outside import imported_by_calls, is_project_module, project_modules
 from tla_py.realcode import environment_of
 from tla_py.task_keys import PIPELINE_ITERATORS, SEQUENCE_ITERATORS
 
@@ -71,31 +71,36 @@ class NamedState:
         self.held: list[object] = []
         # The name of something that changes in a way Python doesn't show.
         self.unseen = ""
-        self.modules = 0
-        self._watch_new_modules()
+        modules = (model.module, *project_modules(model.module))
+        if late := imported_by_calls(modules):
+            self.unseen = f"{late}, which only a call imports: import it in the model too"
+        # A module of the project that was loaded since: what it held before its first step isn't known.
+        self.late = ""
+        self.loaded = set(sys.modules)
+        self.modules = len(self.loaded)
+        for module in modules:
+            self._watch_all(module)
 
     def changed(self) -> str:
         """The name of something a step changed; empty when nothing did."""
-        if len(sys.modules) != self.modules:
-            self._watch_new_modules()
-        return self.unseen or next((item.name for item in self.watched if item.look() != item.was), "")
+        return self.unseen or self._look_for_modules() or self._first_changed()
 
     def put_back(self) -> str:
         """Undo what the steps changed, so another search starts from the same; the name of what can't be."""
         for item in self.watched:
             if item.put_back is not None and item.look() != item.was:
                 item.put_back()
+        return self._look_for_modules() or self._first_changed()
+
+    def _first_changed(self) -> str:
         return next((item.name for item in self.watched if item.look() != item.was), "")
 
-    def has_new_modules(self) -> bool:
-        """Whether the project has modules now that weren't there to watch before the first step."""
-        return any(id(module) not in self.seen for module in project_modules(self.model.module))
-
-    def _watch_new_modules(self) -> None:
-        self.modules = len(sys.modules)
-        for module in (self.model.module, *project_modules(self.model.module)):
-            if id(module) not in self.seen:
-                self._watch_all(module)
+    def _look_for_modules(self) -> str:
+        if len(sys.modules) != self.modules:
+            self.modules = len(sys.modules)
+            new = [name for name in sys.modules.keys() - self.loaded if is_project_module(sys.modules[name])]
+            self.late = self.late or (f"{min(new)}, loaded as it ran" if new else "")
+        return self.late
 
     def _watch_all(self, module: types.ModuleType) -> None:
         short = module.__name__.rpartition(".")[2]
